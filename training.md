@@ -1,96 +1,81 @@
 # How the training works
 
-This describes what the code does today (`Training.c`, `Simulation.c`, `NeuralLogic.c`), not what it is meant to do.
-Constants are from `Config.h`.
+Describes the current code (`Training.c`, `Simulation.c`, `NeuralLogic.c`). All constants are in `Config.h`.
 
 ## Overview
 
-Training is a mix of two things:
-
-1. **Reinforcement learning inside an epoch.** Every agent has its own actor network ("brain") and its own critic network. Both are updated online, one sample at a time, while the epoch runs (n-step advantage actor-critic).
-2. **Evolution between epochs.** Hunters and preys each have a hall of fame (HOF) of 16 networks. At the start of every epoch all agent brains are overwritten with HOF brains. What an agent learned during an epoch survives only if its brain makes it into the HOF.
-
-So the RL part acts as a local improvement step inside an evolutionary loop.
+- **Population.** Every agent owns an actor network ("brain") and a critic. Brains are persistent: an agent keeps its brain and critic from epoch to epoch and keeps learning.
+- **Reinforcement learning** inside every epoch: online n-step advantage actor-critic, one update per agent per step.
+- **Evolution** every `STICHPROBEN_GROESSE` (8) epochs per group (hunters, preys): the worst `MERZ_FAKTOR` (25 %) of the group are replaced by copies of the best 25 % (actor and critic together, every second copy mutated).
+- **Hall of fame (HOF).** At each generation end the best agent of the group is stored (16 slots, then random replacement). The HOF is only used as opponent pool: in `HOF_EPOCH_PROBABILITY` (20 %) of the epochs one group plays entirely with frozen HOF brains, so the other group keeps training against old strategies and cannot forget how to beat them.
 
 ## One epoch
 
-1. **Reset.** All agents get random positions. Hunters are agents `0 .. HUNTER_COUNT-1`, preys are the rest.
-2. **Clone.** Agent `i` gets a copy of HOF slot `i % 16` of its group. Critics are not touched; critic `i` stays with agent slot `i` for the whole run.
-3. **Schedules.** Both run linearly from epoch 1 to the "Action-STD Cutoff Epoche" and are constant afterwards:
-   - exploration noise `current_action_std`: 0.20 -> 0.01
-   - step limit `current_step_limit`: `START_STEPS_PER_EPOCH` (100) -> `MAX_STEPS_PER_EPOCH` (5000)
-4. **Step loop** until the step limit is reached or at most one prey is alive:
-   - simulation step (below)
-   - training step (below)
-5. **Flush.** All transitions still in the n-step buffers are trained.
-6. **Scores and hall of fame** (below).
+1. Random positions for all agents.
+2. Schedules, linear from epoch 1 to the "Action-STD Cutoff Epoche": exploration noise 0.20 -> 0.10, step limit 100 -> `MAX_STEPS_PER_EPOCH`.
+3. Epoch kind: normal, HOF hunters or HOF preys. Frozen agents act but do not learn and are not scored.
+4. Step loop until the step limit or until all preys are caught: simulation step, then training step.
+5. Remaining n-step buffers are trained, then fitness and (at generation end) evolution.
 
 ## Simulation step
 
-- **Observation (28 inputs):** 5 neighbour slots x (distance, rel. x, rel. y, speed), 4 wall distances, 4 memory values.
-  - Hunter: the 3 nearest preys and the 2 nearest other hunters, each only within `SIGHT_RADIUS`.
-  - Prey: the nearest hunter, plus up to 4 other preys if "Preys als Team" is on.
-- **Action (7 outputs, tanh):** direction x/y, speed, 4 memory values that are fed back as inputs in the next step.
-  The executed action is `mean + noise`, clamped to [-1, 1]. Noise is Gaussian with `current_action_std` and is also added to the memory outputs.
-- **Movement:** `pos += direction * speed * DT`, clamped to the arena.
-- **Catching:** a prey is caught if a hunter is within `EAT_TOLERANCE` after the move.
+- **Observation (28 inputs):** 5 neighbour slots x (distance, rel. x, rel. y, speed), 4 wall distances, 4 memory values. Hunters see the 3 nearest preys and 2 nearest hunters, preys the nearest hunter and (team mode) up to 4 preys, all within `SIGHT_RADIUS`.
+- **Action (7 tanh outputs):** direction x/y, speed, 4 memory values. Executed action = mean + Gaussian noise, clamped.
+- **Catching:** a prey is caught if a hunter came within `EAT_TOLERANCE` at any point of the step (swept test on the relative movement), so fast hunters cannot jump over preys.
 
-### Scores and rewards
+### Rewards (all of order 1)
 
-Hunter, when it catches a prey (added to `hunter_score`; the per-step reward is the score difference):
-
-- `initial_prey_count / alive_prey` (later catches are worth more)
-- `+` number of times *other* hunters had this prey enter their sight
-- `+ initial_prey_count` if the hunter caught it on its first sight contact
-
-Hunters also get `-0.001` per step.
+Hunter:
+- `-STEP_REWARD` per step, `+HUNTER_MOVE_REWARD` x (distance actually moved / max distance). Standing still or pushing into a wall costs, free movement pays slightly.
+- per catch: `CATCH_REWARD` + `RARITY_BONUS` x (fraction of preys already caught) + `ASSIST_BONUS` x sight contacts of *other* hunters with that prey (max `ASSIST_CAP`) + `FIRST_CONTACT_BONUS` if caught on the catcher's first sight contact.
 
 Prey:
+- `+STEP_REWARD` per step alive.
+- when caught: `-(CATCH_REWARD + RARITY_BONUS x (fraction still alive) + FIRST_CONTACT_BONUS if caught on first contact) + ASSIST_BONUS x sight contacts of all hunters`.
 
-- `+0.001` per step while alive
-- when caught, a single reward (also its epoch score): `-alive_prey + sight contacts of all hunters - initial_prey_count (if caught on the catcher's first contact)`
-- preys that survive get the elapsed time in seconds (`steps * DT`) as epoch score
+The **score** of an agent is the sum of these rewards over the epoch.
 
-## Training step (per agent, every step)
+**Shaping** (learning aid, not part of the score): potential `Phi` = closeness to the nearest visible opponent (hunters `+`, preys `-`); extra reward `SHAPING_REWARD x (gamma Phi_new - Phi_old)`. Potential-based, so it does not change which strategy is optimal. Set `SHAPING_REWARD` to 0 to switch it off.
 
-Each agent stores its transitions in a ring buffer of length `RL_N_STEP`. When the buffer is full, the oldest transition is trained and removed:
+## Training step
 
-- **Target:** `G = r_0 + gamma r_1 + ... + gamma^(n-1) r_(n-1) + gamma^n V(s_n)`, with `gamma = 0.99`. No bootstrap after a terminal transition.
-- **Critic:** output 0 of the critic network, scaled by `VALUE_CLIP` (20). Trained towards `G` clamped to [-20, 20], learning rate 0.001.
-- **Advantage:** `A = G - V(s_0)`, clamped to [-20, 20].
-- **Actor:** gradient on all 7 outputs is `-A * (action - mean) / std^2`, clamped per output to +-`GRAD_CLIP` (5), learning rate 0.0004.
+Ring buffer of `RL_N_STEP` transitions per agent (default 10); the oldest is trained when the buffer is full:
 
-A transition is terminal when the prey was caught, or for everybody when at most one prey is left. Hitting the step limit is not terminal; the remaining transitions bootstrap from the critic.
+- **Target:** n-step return + `gamma^n V(s_n)`, no bootstrap after a terminal transition (prey caught, or all preys caught). The step limit is not terminal.
+- **Critic:** output 0 x `VALUE_CLIP` (5), squared error, `CRITIC_LR`.
+- **Advantage:** target - V(s), divided by a running RMS of the agent's advantages. The actor step size therefore does not depend on the reward scale.
+- **Actor:** output gradient `-A x z x (std / ACTION_STD)` with `z = (action - mean) / std` clipped to +-`ACTION_Z_CLIP`. Steps shrink together with the exploration noise.
+- **Regularisers:** the length of the direction vector (outputs 0, 1) is pulled to `DIRECTION_RADIUS`; only its direction matters and it otherwise drifts into tanh saturation, where only the four diagonals are left. Memory outputs are pulled weakly to 0.
+- **Initialisation:** Xavier, small output layer, zero biases.
 
-## Hall of fame (after every epoch, separately for hunters and preys)
+## Fitness and evolution
 
-1. **Statistics.** Every agent's epoch score is added to the HOF slot it was cloned from (`score_sum`, `descendant_count`).
-2. **Queue.** The best agent of the group is copied into a candidate queue if its score beats the HOF average from *before* this epoch (always, if the HOF has no statistics yet). The copy is the brain *after* this epoch's RL updates.
-3. **Cull ("merzen")** happens only when *every* one of the 16 slots has at least `STICHPROBEN_GROESSE` (4) descendants:
-   - slots are ranked by average descendant score; the worst 8 (`MERZ_FAKTOR` 0.5) are replaced:
-     - 4 by the best queue entries (clones of the top slots if the queue is too short)
-     - 2 by clones of the top slots
-     - 2 by mutated queue entries (uniform noise +-0.05 on every weight)
-   - then *all* slot statistics and the queue are reset.
+- **Fitness per epoch:** z-score of the agent's score within its group. Epochs of different length, prey count or opponent strength are comparable this way. A group that played frozen gets no fitness for that epoch.
+- **Generation end** (after 8 scored epochs of the group): rank by summed fitness; best agent -> HOF; worst 25 % replaced by copies of random agents from the best 25 %. Works for any group size (with 4 hunters: 1 replaced).
+- "Hunters/Preys GEMERZT" in the console marks a generation end with replacements. `evolution_log.csv` lists every copy and HOF entry.
 
-The reported Hunter-AVG / Prey-AVG is the average descendant score over all slots including the current epoch, taken before a cull resets it.
+## Reading the numbers
 
-## Checkpoints
+- **Fangquote** (catch rate) is the main progress number, split in the dashboard by epoch kind: normal, against HOF preys, HOF hunters against current preys. Current hunters should beat old preys (and current preys escape old hunters) if both sides really improve.
+- **Hunter-AVG / Prey-AVG** are average scores of the epoch; they depend on the opponent and on the epoch length, so they are not a progress measure on their own.
 
-Every 20 epochs and at the end: both HOFs, both queues, all agent brains, all critics (`README.md` has the file format). Loading a checkpoint restores the HOF brains (and critics if agent and hunter count match). The epoch counter, and with it both schedules, start again at 1.
+## What was changed (the eleven points)
 
-## Things that look wrong or weak
+1. Groups < 16 never evolved -> evolution works on the population itself, any group size.
+2. Large groups culled every epoch on 1 sample -> fixed 8 epochs per generation, 25 % replaced.
+3. RL progress thrown away every epoch -> brains are persistent.
+4. Critics not belonging to their brain -> actor and critic are copied together.
+5. Rewards far outside the critic range -> all rewards of order 1, `VALUE_CLIP` 5.
+6. Actor gradient always clipped -> normalised gradient (z-score x normalised advantage).
+7. Hunters jumping over preys -> swept catch test.
+8. Scores not comparable across epochs -> selection on within-group z-scores.
+9. HOF slots judged by changing copies -> HOF only stores champions and serves as frozen opponents.
+10. Last prey never hunted -> epoch runs until all preys are caught.
+11. Dead code removed; the wall penalty became the movement reward.
 
-Found while reading the code; none of these are changed.
+## Known limits
 
-1. **Groups smaller than 16 never evolve.** Agent `i` clones slot `i % 16`, so with 7 hunters slots 7-15 never get descendants, the cull condition is never met and the hunter HOF stays at its random initial networks forever. Hunters then start every epoch from the same random brains; only what they learn within one epoch counts. The same holds for fewer than 16 preys.
-2. **Large groups cull every epoch.** With 64+ agents in a group the cull condition is met after one epoch. Slots are then ranked on 4-12 single noisy episodes, the queue holds exactly one candidate, and half the HOF is replaced every epoch.
-3. **RL progress is mostly thrown away.** All brains are overwritten at the start of each epoch. Per group at most one RL-trained brain per epoch reaches the queue, selected by one episode's score.
-4. **Critics do not belong to the brain they judge.** Critic `i` stays with agent slot `i`, but the brain in that slot is replaced whenever its HOF slot is culled.
-5. **Rewards are far outside the critic's range.** Catch rewards and penalties scale with the prey count (hundreds with 200 preys), while values and advantages are clipped to +-20.
-6. **The actor gradient is almost always clipped.** With `std = 0.01` the factor `1/std^2` is 10000, so nearly every output gradient saturates at +-5 and only its sign is used.
-7. **Hunters can jump over preys.** At full speed an agent moves `500 * 0.01 = 5` units per step, the catch radius is 2. Catching is only tested at the end positions.
-8. **Scores are not comparable across epochs.** They scale with prey count and, for surviving preys, with epoch length (1 at 100 steps, 50 at 5000 steps). With the step schedule, HOF statistics and "Rekord" mix epochs of different length.
-9. **HOF slots are judged while their copies are changing.** Descendant scores are earned with exploration noise and ongoing weight updates, not by the stored network.
-10. **The last prey is never hunted.** The epoch ends when one prey is left.
-11. **Dead code:** `hunter_wall_penalty` and `hunter_catches` are computed but never used; `MUT_RATE`, `PUSH_AWAY`, the `worst_*_hof` arrays, `all_time_best_hunter_brain` and several helper functions in `Training.c` are unused.
+- Tuned by short runs on 60 agents only (constants in `Config.h` are first guesses that worked there). Long runs and 500 agents are untested.
+- The learner is plain per-sample SGD per agent. It learns slowly; with only a few hunters each one sees little data. A better optimiser (Adam) or shared experience within a group would be the next step.
+- `RL_N_STEP` should stay small (about 10). With 100 the effect of a single action drowns in the noise of the following steps.
+- Hunters and preys have the same top speed by default; a single hunter cannot run down a prey that flees well.

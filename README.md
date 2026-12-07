@@ -6,16 +6,17 @@ A ML-Project that revolves around a game of hunters and prey, where hunters try 
 Every training run creates `network_persistent/session_<date>_<time>/` with:
 
 - `session_config.cfg`, `session_info.txt`: runtime settings, seed, compile-time constants
-- `training_log.csv`: one row per epoch (steps, seconds, scores, losses, updates, ...)
-- `agents_log.csv`: one row per agent per epoch (role, hall-of-fame parent, score, alive)
-- `hof_log.csv`: hall-of-fame state after every epoch
+- `training_log.csv`: one row per epoch (steps, epoch kind, catch fraction, scores, losses, ...)
+- `agents_log.csv`: one row per agent per epoch (role, frozen, score, fitness, alive)
+- `evolution_log.csv`: every hall-of-fame entry and every replaced agent
 - `checkpoint_epoch_<n>.bin`: all networks, written every `SAVE_EVERY_EPOCHS` (20) epochs and at the end
 
-On startup the latest checkpoint of each of the last sessions is listed and can be loaded as starting point (hall of fame, plus critics if agent and hunter count match).
+On startup the latest checkpoint of each of the last sessions is listed and can be loaded as starting point (agent brains, critics, hall of fame; distributed round-robin if the agent counts differ). Old version-1 checkpoints load their hall of fame as population.
 
-Checkpoint layout (little endian): `checkpoint_header` (see `Persistence.c`), then network records in this order:
-hunter hall of fame (`hof_size`), prey hall of fame (`hof_size`), hunter queue (`hunter_queue_count`), prey queue (`prey_queue_count`),
-all-time best hunter (only if `all_time_best_valid`), agent brains (`count_agents`), critics (`count_agents`).
-Each record is `double score; int32 descendant_count; int32 origin;` followed by `param_count` doubles in the order
+Checkpoint layout, version 2 (little endian): `checkpoint_header` (see `Persistence.c`), then network records in this order:
+hunter hall of fame (`hunter_hof_count`), prey hall of fame (`prey_hof_count`), agent brains (`count_agents`, hunters first), critics (`count_agents`).
+Each record is `double score; int32 number; int32 origin;` followed by `param_count` doubles in the order
 `w_in[hidden][input] | w_h[layers-1][hidden][hidden] | b_h[layers][hidden] | w_out[output][hidden] | b_out[output]`.
-For agent brains `descendant_count` holds the hall-of-fame parent index and `origin` is `H`/`P`.
+For hall-of-fame records `score` is the fitness and `number` the epoch of entry; for agents `number` is the agent index.
+
+See `training.md` for the training algorithm.

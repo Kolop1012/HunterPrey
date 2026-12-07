@@ -55,11 +55,11 @@
 #define NN_MAX_HIDDEN  64  // Max Neuronen pro Hidden Layer (Struct-Groesse)
 #define NN_MAX_LAYERS   5  // Max Anzahl Hidden Layer (Struct-Groesse)
 #define RL_GAMMA 0.99
-#define ACTOR_LR 0.004
+#define ACTOR_LR 0.01
 #define CRITIC_LR 0.01           // der Critic-Fehler wird in Einheiten von VALUE_CLIP gemessen
 #define ACTION_STD 0.20          // Exploration in Epoche 1
-#define ACTION_STD_MIN 0.05      // Exploration ab der Action-STD Cutoff Epoche
-#define VALUE_CLIP 20.0
+#define ACTION_STD_MIN 0.10      // Exploration ab der Action-STD Cutoff Epoche
+#define VALUE_CLIP 5.0
 #define GRAD_CLIP 5.0
 #define OUTPUT_INIT_SCALE 0.1    // Skalierung der Startgewichte der Ausgabeschicht
 #define DIRECTION_RADIUS 0.5     // Soll-Laenge des Richtungsvektors (Ausgaenge 0 und 1)
@@ -75,7 +75,7 @@
 #define START_HUNTER_COUNT 1
 #define START_PREYS_ARE_TEAM 0
 #define NN_LAYERS 3
-#define START_RL_N_STEP 100
+#define START_RL_N_STEP 10
 #define START_ACTION_STD_CUTOFF_EPOCH 500
 
 #define CONFIG_FILE "last_config.cfg"
