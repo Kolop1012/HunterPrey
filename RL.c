@@ -6,65 +6,9 @@
 #include <windows.h>
 #include <string.h>
 #include <omp.h>
+#include "Config.h"
+#include "NeuralLogic.h"
 
-#define START_COUNT_AGENTS 10 // = count prey + hunter
-#define SIGHT_RADIUS 50.0 //sichtweite (kreisförmiger sichtbereich)
-#define BODY_RADIUS 2.0 //radius des körpers (agenten sind kreisförmig)
-#define START_MAX_SPEED_HUNTER 500.0
-#define START_MAX_SPEED_PREY 500.0
-#define BORDER_LENGTH 300.0 // quadratische arena mit dieser kantenlänge
-#define START_EPOCHS 500
-#define MAX_COUNT_AGENTS 500
-#define HUNTER_INDEX 0
-
-#define MAX_STEPS_PER_EPOCH 5000
-
-#define DT 0.01
-
-
-#define EAT_TOLERANCE (1.0 * BODY_RADIUS)
-#define START_RENDER_AFTER_EPOCH 100
-#define WINDOW_WIDTH 2100
-#define WINDOW_HEIGHT 1100
-#define ARENA_SIZE 800
-#define WINDOW_PADDING 50
-#define GRAPH_X 800
-#define GRAPH_Y 80
-#define GRAPH_WIDTH 260
-#define GRAPH_HEIGHT 560
-#define MAX_EPOCH_HISTORY 10000
-#define RECENT_HUNTER_HISTORY 5
-#define HOF_SIZE 16
-
-#define STICHPROBEN_GROESSE 4
-#define MERZ_FAKTOR 0.5
-#define HOF_QUEUE_SIZE 100
-#define MUT_RATE 0.005
-
-// INPUT-Dimensionen (28 total):
-// Hunter: 3 nächste Preys + 2 nächste Hunter-Kollegen (je dist, relX, relY, speed) = 20
-// Prey:   1 nächster Hunter + bis zu 4 Teammates               (je dist, relX, relY, speed) = 20
-// Wandabstände (oben, unten, links, rechts) normiert auf SIGHT_RADIUS              =  4
-// Recurrent memory state (letzte 4 Outputs des vorherigen Frames)                  =  4
-#define NN_INPUT       28
-#define NN_HIDDEN      28  // Standardwert Neuronen pro Hidden Layer
-#define NN_OUTPUT       7  // normed_direction[2] + speed[1] + memory[4]
-#define NN_MAX_HIDDEN  64  // Max Neuronen pro Hidden Layer (Struct-Groesse)
-#define NN_MAX_LAYERS   5  // Max Anzahl Hidden Layer (Struct-Groesse)
-#define RL_GAMMA 0.99
-#define ACTOR_LR 0.0004
-#define CRITIC_LR 0.0010
-#define ACTION_STD 0.20
-#define VALUE_CLIP 20.0
-#define GRAD_CLIP 5.0
-
-typedef struct neural_net{
-    double w_in[NN_MAX_HIDDEN][NN_INPUT];                       // Gewichte Input -> H1
-    double w_h[NN_MAX_LAYERS-1][NN_MAX_HIDDEN][NN_MAX_HIDDEN];  // Gewichte H(l) -> H(l+1)
-    double b_h[NN_MAX_LAYERS][NN_MAX_HIDDEN];                   // Bias aller Hidden Layer
-    double w_out[NN_OUTPUT][NN_MAX_HIDDEN];                     // Gewichte H_last -> Output
-    double b_out[NN_OUTPUT];                                    // Bias Output
-}neural_net;
 
 typedef struct hunter_hof_entry {
     neural_net brain;
@@ -95,16 +39,6 @@ typedef struct agent{
     int hof_parent_index;
 }agent;
 
-static int COUNT_AGENTS = START_COUNT_AGENTS;
-static int EPOCHS = START_EPOCHS;
-static int HUNTER_COUNT = 1;
-static int NN_HIDDEN_RT = NN_HIDDEN;
-static int NN_LAYERS_RT = 3;
-static int RL_N_STEP = 100;
-static int ACTION_STD_CUTOFF_EPOCH = 500;
-static double current_action_std = ACTION_STD;
-static double MAX_SPEED_HUNTER = START_MAX_SPEED_HUNTER;
-static double MAX_SPEED_PREY = START_MAX_SPEED_PREY;
 static agent agents[MAX_COUNT_AGENTS];
 static neural_net brains[MAX_COUNT_AGENTS];
 static neural_net critics[MAX_COUNT_AGENTS];
@@ -127,8 +61,6 @@ static neural_net epoch_worst_hunter_brain;
 static bool epoch_worst_hunter_brain_valid = false;
 static neural_net epoch_worst_prey_brain;
 static bool epoch_worst_prey_brain_valid = false;
-static bool preys_are_team = false;
-static int render_start_epoch = START_RENDER_AFTER_EPOCH;
 static HWND render_window = NULL;
 static bool render_running = true;
 static bool skip_current_epoch = false;
@@ -179,8 +111,6 @@ static double hunter_score[MAX_COUNT_AGENTS];
 static int last_epoch_prey_fresh_elites = 0;
 static double last_epoch_prey_hof_avg = 0.0;
 static bool last_epoch_prey_beat_avg = false;
-static double last_epoch_actor_loss = 0.0;
-static double last_epoch_critic_loss = 0.0;
 static int last_epoch_rl_updates = 0;
 
 static double distance_agents(int a, int b);
@@ -445,82 +375,6 @@ static void render_agents(int epoch, int step){
     Sleep(10);
 }
 
-static double rand01(void){
-    return (double)rand() / (double)RAND_MAX;
-}
-
-static double rand_range(double min, double max){
-    return min + (max - min) * rand01();
-}
-
-static double rand_normal(void){
-    double u1 = rand01();
-    double u2 = rand01();
-    if(u1 < 0.000001) u1 = 0.000001;
-    return sqrt(-2.0 * log(u1)) * cos(2.0 * 3.14159265358979323846 * u2);
-}
-
-static double clamp(double value, double min, double max){
-    if(value < min) return min;
-    if(value > max) return max;
-    return value;
-}
-
-static double activation(double x){
-    return tanh(x);
-}
-
-static void normalize2(double v[2]){
-    double length = sqrt(v[0] * v[0] + v[1] * v[1]);
-    if(length > 0.000001){
-        v[0] /= length;
-        v[1] /= length;
-    }else{
-        v[0] = 1.0;
-        v[1] = 0.0;
-    }
-}
-
-static void randomize_brain(neural_net* brain){
-    int H = NN_HIDDEN_RT, L = NN_LAYERS_RT;
-    for(int h = 0; h < H; h++){
-        brain->b_h[0][h] = rand_range(-0.5, 0.5);
-        for(int i = 0; i < NN_INPUT; i++) brain->w_in[h][i] = rand_range(-1.0, 1.0);
-    }
-    for(int l = 0; l < L-1; l++){
-        for(int h = 0; h < H; h++){
-            brain->b_h[l+1][h] = rand_range(-0.5, 0.5);
-            for(int prev = 0; prev < H; prev++) brain->w_h[l][h][prev] = rand_range(-1.0, 1.0);
-        }
-    }
-    for(int o = 0; o < NN_OUTPUT; o++){
-        brain->b_out[o] = rand_range(-0.5, 0.5);
-        for(int h = 0; h < H; h++) brain->w_out[o][h] = rand_range(-1.0, 1.0);
-    }
-}
-
-static void mutate_brain(neural_net* brain, double strength){
-    int H = NN_HIDDEN_RT, L = NN_LAYERS_RT;
-    for(int h = 0; h < H; h++){
-        brain->b_h[0][h] += rand_range(-strength, strength);
-        for(int i = 0; i < NN_INPUT; i++) brain->w_in[h][i] += rand_range(-strength, strength);
-    }
-    for(int l = 0; l < L-1; l++){
-        for(int h = 0; h < H; h++){
-            brain->b_h[l+1][h] += rand_range(-strength, strength);
-            for(int prev = 0; prev < H; prev++) brain->w_h[l][h][prev] += rand_range(-strength, strength);
-        }
-    }
-    for(int o = 0; o < NN_OUTPUT; o++){
-        brain->b_out[o] += rand_range(-strength, strength);
-        for(int h = 0; h < H; h++) brain->w_out[o][h] += rand_range(-strength, strength);
-    }
-}
-
-static void copy_brain(neural_net* dest, const neural_net* src){
-    *dest = *src;
-}
-
 static void average_brains_by_indices(neural_net* dest, int* indices, int count){
     memset(dest, 0, sizeof(neural_net));
     if(count <= 0) return;
@@ -559,72 +413,6 @@ static void average_brains_by_indices(neural_net* dest, int* indices, int count)
     }
 }
 
-static void calculate_centroid_brain(neural_net* result, neural_net hof_array[], int count){
-    memset(result, 0, sizeof(neural_net));
-    if(count <= 0) return;
-    int H = NN_HIDDEN_RT, L = NN_LAYERS_RT;
-    double inv = 1.0 / (double)count;
-    for(int w = 0; w < count; w++){
-        const neural_net* src = &hof_array[w];
-        for(int h = 0; h < H; h++){
-            result->b_h[0][h] += src->b_h[0][h] * inv;
-            for(int i = 0; i < NN_INPUT; i++) result->w_in[h][i] += src->w_in[h][i] * inv;
-        }
-        for(int l = 0; l < L-1; l++){
-            for(int h = 0; h < H; h++){
-                result->b_h[l+1][h] += src->b_h[l+1][h] * inv;
-                for(int prev = 0; prev < H; prev++) result->w_h[l][h][prev] += src->w_h[l][h][prev] * inv;
-            }
-        }
-        for(int o = 0; o < NN_OUTPUT; o++){
-            result->b_out[o] += src->b_out[o] * inv;
-            for(int h = 0; h < H; h++) result->w_out[o][h] += src->w_out[o][h] * inv;
-        }
-    }
-}
-
-static void push_away_from_bad_brain(neural_net* target, const neural_net* bad_brain, double alpha){
-    int H = NN_HIDDEN_RT, L = NN_LAYERS_RT;
-    for(int h = 0; h < H; h++){
-        target->b_h[0][h] += alpha * (target->b_h[0][h] - bad_brain->b_h[0][h]);
-        for(int i = 0; i < NN_INPUT; i++)
-            target->w_in[h][i] += alpha * (target->w_in[h][i] - bad_brain->w_in[h][i]);
-    }
-    for(int l = 0; l < L-1; l++){
-        for(int h = 0; h < H; h++){
-            target->b_h[l+1][h] += alpha * (target->b_h[l+1][h] - bad_brain->b_h[l+1][h]);
-            for(int prev = 0; prev < H; prev++)
-                target->w_h[l][h][prev] += alpha * (target->w_h[l][h][prev] - bad_brain->w_h[l][h][prev]);
-        }
-    }
-    for(int o = 0; o < NN_OUTPUT; o++){
-        target->b_out[o] += alpha * (target->b_out[o] - bad_brain->b_out[o]);
-        for(int h = 0; h < H; h++)
-            target->w_out[o][h] += alpha * (target->w_out[o][h] - bad_brain->w_out[o][h]);
-    }
-}
-
-static void weighted_average_brain(neural_net* dest, const neural_net* a, const neural_net* b, const neural_net* c){
-    int H = NN_HIDDEN_RT, L = NN_LAYERS_RT;
-    for(int h = 0; h < H; h++){
-        dest->b_h[0][h] = 0.5*a->b_h[0][h] + 0.25*b->b_h[0][h] + 0.25*c->b_h[0][h];
-        for(int i = 0; i < NN_INPUT; i++)
-            dest->w_in[h][i] = 0.5*a->w_in[h][i] + 0.25*b->w_in[h][i] + 0.25*c->w_in[h][i];
-    }
-    for(int l = 0; l < L-1; l++){
-        for(int h = 0; h < H; h++){
-            dest->b_h[l+1][h] = 0.5*a->b_h[l+1][h] + 0.25*b->b_h[l+1][h] + 0.25*c->b_h[l+1][h];
-            for(int prev = 0; prev < H; prev++)
-                dest->w_h[l][h][prev] = 0.5*a->w_h[l][h][prev] + 0.25*b->w_h[l][h][prev] + 0.25*c->w_h[l][h][prev];
-        }
-    }
-    for(int o = 0; o < NN_OUTPUT; o++){
-        dest->b_out[o] = 0.5*a->b_out[o] + 0.25*b->b_out[o] + 0.25*c->b_out[o];
-        for(int h = 0; h < H; h++)
-            dest->w_out[o][h] = 0.5*a->w_out[o][h] + 0.25*b->w_out[o][h] + 0.25*c->w_out[o][h];
-    }
-}
-
 static void update_recent_hunter_history(int hunter_index, double score){
     recent_hunter_brains[recent_hunter_index] = *agents[hunter_index].brain;
     recent_hunter_scores[recent_hunter_index] = score;
@@ -659,97 +447,6 @@ static void build_hunter_base_brain(neural_net* dest){
 
     //weighted_average_brain(dest, &all_time_best_hunter_brain, &recent_hunter_brains[best_index], &recent_hunter_brains[second_best_index]);
     weighted_average_brain(dest, &all_time_best_hunter_brain, &all_time_best_hunter_brain, &all_time_best_hunter_brain);
-}
-
-static void forward_brain_cached(neural_net* brain, double input[NN_INPUT], double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN], double output[NN_OUTPUT]){
-    int H = NN_HIDDEN_RT, L = NN_LAYERS_RT;
-    for(int h = 0; h < H; h++){
-        double sum = brain->b_h[0][h];
-        for(int i = 0; i < NN_INPUT; i++) sum += brain->w_in[h][i] * input[i];
-        hidden[0][h] = activation(sum);
-    }
-    for(int l = 1; l < L; l++){
-        for(int h = 0; h < H; h++){
-            double sum = brain->b_h[l][h];
-            for(int prev = 0; prev < H; prev++) sum += brain->w_h[l-1][h][prev] * hidden[l-1][prev];
-            hidden[l][h] = activation(sum);
-        }
-    }
-    for(int o = 0; o < NN_OUTPUT; o++){
-        double sum = brain->b_out[o];
-        for(int h = 0; h < H; h++) sum += brain->w_out[o][h] * hidden[L-1][h];
-        output[o] = activation(sum);
-    }
-}
-
-static void forward_brain(neural_net* brain, double input[NN_INPUT], double output[NN_OUTPUT]){
-    double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN];
-    forward_brain_cached(brain, input, hidden, output);
-}
-
-static void backprop_brain(neural_net* brain, double input[NN_INPUT], double d_output[NN_OUTPUT], double lr){
-    int H = NN_HIDDEN_RT, L = NN_LAYERS_RT;
-    double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN];
-    double output[NN_OUTPUT];
-    double out_delta[NN_OUTPUT];
-    double hidden_delta[NN_MAX_LAYERS][NN_MAX_HIDDEN];
-    forward_brain_cached(brain, input, hidden, output);
-    for(int o = 0; o < NN_OUTPUT; o++){
-        double g = clamp(d_output[o], -GRAD_CLIP, GRAD_CLIP);
-        out_delta[o] = g * (1.0 - output[o] * output[o]);
-    }
-    for(int h = 0; h < H; h++){
-        double sum = 0.0;
-        for(int o = 0; o < NN_OUTPUT; o++) sum += brain->w_out[o][h] * out_delta[o];
-        hidden_delta[L-1][h] = sum * (1.0 - hidden[L-1][h] * hidden[L-1][h]);
-    }
-    for(int l = L - 2; l >= 0; l--){
-        for(int h = 0; h < H; h++){
-            double sum = 0.0;
-            for(int next = 0; next < H; next++) sum += brain->w_h[l][next][h] * hidden_delta[l+1][next];
-            hidden_delta[l][h] = sum * (1.0 - hidden[l][h] * hidden[l][h]);
-        }
-    }
-    for(int o = 0; o < NN_OUTPUT; o++){
-        brain->b_out[o] -= lr * out_delta[o];
-        for(int h = 0; h < H; h++) brain->w_out[o][h] -= lr * out_delta[o] * hidden[L-1][h];
-    }
-    for(int l = L - 1; l >= 1; l--){
-        for(int h = 0; h < H; h++){
-            brain->b_h[l][h] -= lr * hidden_delta[l][h];
-            for(int prev = 0; prev < H; prev++) brain->w_h[l-1][h][prev] -= lr * hidden_delta[l][h] * hidden[l-1][prev];
-        }
-    }
-    for(int h = 0; h < H; h++){
-        brain->b_h[0][h] -= lr * hidden_delta[0][h];
-        for(int i = 0; i < NN_INPUT; i++) brain->w_in[h][i] -= lr * hidden_delta[0][h] * input[i];
-    }
-}
-
-static double critic_value(neural_net* critic, double input[NN_INPUT]){
-    double output[NN_OUTPUT];
-    forward_brain(critic, input, output);
-    return output[0] * VALUE_CLIP;
-}
-
-static void train_critic(neural_net* critic, double input[NN_INPUT], double target_value){
-    double output[NN_OUTPUT];
-    double d_output[NN_OUTPUT] = {0.0};
-    forward_brain(critic, input, output);
-    double prediction = output[0] * VALUE_CLIP;
-    double error = prediction - clamp(target_value, -VALUE_CLIP, VALUE_CLIP);
-    d_output[0] = error * VALUE_CLIP;
-    backprop_brain(critic, input, d_output, CRITIC_LR);
-    last_epoch_critic_loss += error * error;
-}
-
-static void train_actor(neural_net* actor, double input[NN_INPUT], double mean[NN_OUTPUT], double action[NN_OUTPUT], double advantage){
-    double d_output[NN_OUTPUT] = {0.0};
-    double adv = clamp(advantage, -VALUE_CLIP, VALUE_CLIP);
-    double inv_var = 1.0 / (current_action_std * current_action_std);
-    for(int o = 0; o < NN_OUTPUT; o++) d_output[o] = -adv * (action[o] - mean[o]) * inv_var;
-    backprop_brain(actor, input, d_output, ACTOR_LR);
-    last_epoch_actor_loss += fabs(adv);
 }
 
 static void train_n_step_transition(int agent_index, rl_transition* buffer, int start, int count){
@@ -1502,24 +1199,7 @@ void epoche(int epoch, bool render){ //parameter gegebenenfalls anpassen
 
 
 int main(){
-    printf("Anzahl Agenten: "); scanf("%d", &COUNT_AGENTS); printf("\n");
-    printf("Anzahl Epochen: "); scanf("%d", &EPOCHS); printf("\n");
-    printf("Rendern ab Epoche: "); scanf("%d", &render_start_epoch); printf("\n");
-    printf("Anzahl Jaeger: "); scanf("%d", &HUNTER_COUNT); printf("\n");
-    printf("Max Speed Hunter (Standard 500): "); scanf("%lf", &MAX_SPEED_HUNTER); printf("\n");
-    printf("Max Speed Prey: "); scanf("%lf", &MAX_SPEED_PREY); printf("\n");
-    { int tmp = 0; printf("Preys als Team (0=nein, 1=ja): "); scanf("%d", &tmp); printf("\n"); preys_are_team = (tmp != 0); }
-    { int tmp = NN_HIDDEN; printf("Neuronen pro Hidden Layer (Standard %d, Max %d): ", NN_HIDDEN, NN_MAX_HIDDEN); scanf("%d", &tmp); printf("\n"); NN_HIDDEN_RT = (tmp >= 1 && tmp <= NN_MAX_HIDDEN) ? tmp : NN_HIDDEN; }
-    { int tmp = 3; printf("Anzahl Hidden Layer (1-%d, Standard 3): ", NN_MAX_LAYERS); scanf("%d", &tmp); printf("\n"); NN_LAYERS_RT = (tmp >= 1 && tmp <= NN_MAX_LAYERS) ? tmp : 3; }
-    { int tmp = 100; printf("N-Step Backpropagation (1-%d, Standard 100): ", MAX_STEPS_PER_EPOCH); scanf("%d", &tmp); printf("\n"); RL_N_STEP = (tmp >= 1 && tmp <= MAX_STEPS_PER_EPOCH) ? tmp : 100; }
-    { int tmp = 500; printf("Action-STD Cutoff Epoche (Standard 500): "); scanf("%d", &tmp); printf("\n"); ACTION_STD_CUTOFF_EPOCH = (tmp >= 1) ? tmp : 500; }
-
-    if(COUNT_AGENTS < 2) COUNT_AGENTS = 2;
-    if(COUNT_AGENTS > MAX_COUNT_AGENTS) COUNT_AGENTS = MAX_COUNT_AGENTS;
-    if(HUNTER_COUNT < 1) HUNTER_COUNT = 1;
-    if(HUNTER_COUNT >= COUNT_AGENTS) HUNTER_COUNT = COUNT_AGENTS - 1;
-    if(MAX_SPEED_HUNTER <= 0.0) MAX_SPEED_HUNTER = START_MAX_SPEED_HUNTER;
-    if(MAX_SPEED_PREY <= 0.0) MAX_SPEED_PREY = START_MAX_SPEED_PREY;
+    config_setup();
 
     srand((unsigned)time(NULL));
 
