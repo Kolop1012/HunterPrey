@@ -22,11 +22,15 @@ double step_mean[MAX_COUNT_AGENTS][NN_OUTPUT];
 double step_action[MAX_COUNT_AGENTS][NN_OUTPUT];
 double prey_catch_reward[MAX_COUNT_AGENTS];
 double hunter_score_before[MAX_COUNT_AGENTS];
+double step_next_input[MAX_COUNT_AGENTS][NN_INPUT];
+bool step_next_input_valid[MAX_COUNT_AGENTS];
+double step_next_mean[MAX_COUNT_AGENTS][NN_OUTPUT];
+bool step_next_mean_valid[MAX_COUNT_AGENTS];
 
 static agent previous_agents[MAX_COUNT_AGENTS];
 static bool eaten[MAX_COUNT_AGENTS];
 static int eating_hunter[MAX_COUNT_AGENTS];
-static double step_noise[MAX_COUNT_AGENTS][NN_OUTPUT];
+static uint64_t agent_rng[MAX_COUNT_AGENTS];
 static int hunter_catches[MAX_COUNT_AGENTS];
 static double hunter_wall_penalty[MAX_COUNT_AGENTS];
 
@@ -160,6 +164,7 @@ void init_agents(void){
     for(int i = 0; i < COUNT_AGENTS; i++){
         agents[i].brain = &brains[i];
         randomize_brain(agents[i].brain);
+        agent_rng[i] = rng_seed_from_rand();
     }
 }
 
@@ -172,6 +177,8 @@ void reset_simulation(void){
     memset(prey_in_hunter_sight_prev, 0, sizeof(prey_in_hunter_sight_prev));
     memset(hunter_prey_entry_count, 0, sizeof(hunter_prey_entry_count));
     memset(hunter_score, 0, sizeof(hunter_score));
+    memset(step_next_input_valid, 0, sizeof(step_next_input_valid));
+    memset(step_next_mean_valid, 0, sizeof(step_next_mean_valid));
 }
 
 void simulation_step(int step){
@@ -182,18 +189,32 @@ void simulation_step(int step){
     memcpy(hunter_score_before, hunter_score, sizeof(double) * COUNT_AGENTS);
     for(int i = 0; i < COUNT_AGENTS; i++){
         eating_hunter[i] = -1;
-        for(int o = 0; o < NN_OUTPUT; o++) step_noise[i][o] = rand_normal() * current_action_std;
     }
 
-    #pragma omp parallel for schedule(static)
+    #pragma omp parallel for schedule(dynamic, OMP_CHUNK) if(COUNT_AGENTS >= OMP_MIN_AGENTS)
     for(int i = 0; i < COUNT_AGENTS; i++){
-        if(is_prey(i) && agents[i].tot) continue;
-        if(prey_only_mode && is_hunter(i)) continue;
+        if((is_prey(i) && agents[i].tot) || (prey_only_mode && is_hunter(i))){
+            step_next_input_valid[i] = false;
+            step_next_mean_valid[i] = false;
+            continue;
+        }
 
-        fill_input_for_agent_from_state(previous_agents, i, step_input[i]);
+        if(step_next_input_valid[i]){
+            memcpy(step_input[i], step_next_input[i], sizeof(double) * NN_INPUT);
+            step_next_input_valid[i] = false;
+        } else {
+            fill_input_for_agent_from_state(previous_agents, i, step_input[i]);
+        }
+        double noise[NN_OUTPUT];
+        rng_normal_fill(&agent_rng[i], noise, NN_OUTPUT, current_action_std);
         for(int m = 0; m < 4; m++) step_input[i][NN_INPUT - 4 + m] = agents[i].memory_state[m];
-        forward_brain(agents[i].brain, step_input[i], step_mean[i]);
-        for(int o = 0; o < NN_OUTPUT; o++) step_action[i][o] = clamp(step_mean[i][o] + step_noise[i][o], -1.0, 1.0);
+        if(step_next_mean_valid[i]){
+            memcpy(step_mean[i], step_next_mean[i], sizeof(double) * NN_OUTPUT);
+            step_next_mean_valid[i] = false;
+        } else {
+            forward_brain(agents[i].brain, step_input[i], step_mean[i]);
+        }
+        for(int o = 0; o < NN_OUTPUT; o++) step_action[i][o] = clamp(step_mean[i][o] + noise[o], -1.0, 1.0);
         step_active[i] = true;
         for(int m = 0; m < 4; m++) agents[i].memory_state[m] = clamp(step_action[i][3 + m], -1.0, 1.0);
 
@@ -225,6 +246,7 @@ void simulation_step(int step){
     }
 
     if(!prey_only_mode){
+        #pragma omp parallel for schedule(static) if(HUNTER_COUNT * COUNT_AGENTS >= OMP_MIN_PAIRS)
         for(int h = 0; h < HUNTER_COUNT; h++){
             for(int p = HUNTER_COUNT; p < COUNT_AGENTS; p++){
                 if(agents[p].tot) continue;
@@ -238,7 +260,7 @@ void simulation_step(int step){
     }
 
     if(!prey_only_mode || mouse_right_held){
-    #pragma omp parallel for schedule(static)
+    #pragma omp parallel for schedule(static) if(HUNTER_COUNT * COUNT_AGENTS >= OMP_MIN_PAIRS)
     for(int i = HUNTER_COUNT; i < COUNT_AGENTS; i++){
         if(agents[i].tot) continue;
         double best_distance = EAT_TOLERANCE;

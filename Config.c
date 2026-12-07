@@ -75,6 +75,7 @@ static void config_validate(void){
     if(NN_LAYERS_RT < 1 || NN_LAYERS_RT > NN_MAX_LAYERS) NN_LAYERS_RT = NN_LAYERS;
     if(RL_N_STEP < 1 || RL_N_STEP > MAX_STEPS_PER_EPOCH) RL_N_STEP = START_RL_N_STEP;
     if(ACTION_STD_CUTOFF_EPOCH < 1) ACTION_STD_CUTOFF_EPOCH = START_ACTION_STD_CUTOFF_EPOCH;
+    nn_update_layout();
 }
 
 void config_set_defaults(void){

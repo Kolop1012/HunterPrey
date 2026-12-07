@@ -30,6 +30,10 @@ extern double step_mean[MAX_COUNT_AGENTS][NN_OUTPUT];
 extern double step_action[MAX_COUNT_AGENTS][NN_OUTPUT];
 extern double prey_catch_reward[MAX_COUNT_AGENTS];
 extern double hunter_score_before[MAX_COUNT_AGENTS];
+extern double step_next_input[MAX_COUNT_AGENTS][NN_INPUT];
+extern bool step_next_input_valid[MAX_COUNT_AGENTS];
+extern double step_next_mean[MAX_COUNT_AGENTS][NN_OUTPUT];
+extern bool step_next_mean_valid[MAX_COUNT_AGENTS];
 
 static inline bool is_hunter(int index){
     return index >= 0 && index < HUNTER_COUNT;

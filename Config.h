@@ -54,6 +54,10 @@
 #define VALUE_CLIP 20.0
 #define GRAD_CLIP 5.0
 
+#define OMP_MIN_AGENTS 16
+#define OMP_CHUNK 4
+#define OMP_MIN_PAIRS 20000
+
 #define START_HUNTER_COUNT 1
 #define START_PREYS_ARE_TEAM 0
 #define NN_LAYERS 3
@@ -61,6 +65,8 @@
 #define START_ACTION_STD_CUTOFF_EPOCH 500
 
 #define CONFIG_FILE "last_config.cfg"
+#define PERSIST_DIR "network_persistent"
+#define SAVE_EVERY_EPOCHS 20
 
 extern int COUNT_AGENTS;
 extern int EPOCHS;

@@ -8,14 +8,14 @@
 #include "Render.h"
 #include "Training.h"
 
-static neural_net critics[MAX_COUNT_AGENTS];
-static neural_net all_time_best_hunter_brain;
+neural_net critics[MAX_COUNT_AGENTS];
+neural_net all_time_best_hunter_brain;
 static neural_net recent_hunter_brains[RECENT_HUNTER_HISTORY];
 static double recent_hunter_scores[RECENT_HUNTER_HISTORY];
 static int recent_hunter_count = 0;
 static int recent_hunter_index = 0;
 double agents_per_time = 0.0;
-static double capt = 0.0;
+double capt = 0.0;
 double capt_history[MAX_EPOCH_HISTORY];
 double hof_avg_history[MAX_EPOCH_HISTORY];
 double prey_hof_avg_history[MAX_EPOCH_HISTORY];
@@ -23,34 +23,34 @@ double prey_hof_graph_scale = 1.0;
 static bool prey_hof_graph_scale_ready = false;
 int capt_history_count = 0;
 static double next_mutation_strength = 0.05;
-static bool all_time_best_hunter_brain_valid = false;
+bool all_time_best_hunter_brain_valid = false;
 static neural_net epoch_worst_hunter_brain;
 static bool epoch_worst_hunter_brain_valid = false;
 static neural_net epoch_worst_prey_brain;
 static bool epoch_worst_prey_brain_valid = false;
 
-static hunter_hof_entry hunter_hof[HOF_SIZE];
-static hunter_hof_entry prey_hof[HOF_SIZE];
+hunter_hof_entry hunter_hof[HOF_SIZE];
+hunter_hof_entry prey_hof[HOF_SIZE];
 static neural_net worst_hunter_hof[HOF_SIZE];
 static neural_net worst_prey_hof[HOF_SIZE];
 static int hof_fill_count = 0;
 static int prey_hof_fill_count = 0;
-static neural_net hunter_hof_queue[HOF_QUEUE_SIZE];
-static double hunter_hof_queue_scores[HOF_QUEUE_SIZE];
-static char   hunter_hof_queue_origins[HOF_QUEUE_SIZE];
-static neural_net prey_hof_queue[HOF_QUEUE_SIZE];
-static double prey_hof_queue_scores[HOF_QUEUE_SIZE];
-static char   prey_hof_queue_origins[HOF_QUEUE_SIZE];
+neural_net hunter_hof_queue[HOF_QUEUE_SIZE];
+double hunter_hof_queue_scores[HOF_QUEUE_SIZE];
+char   hunter_hof_queue_origins[HOF_QUEUE_SIZE];
+neural_net prey_hof_queue[HOF_QUEUE_SIZE];
+double prey_hof_queue_scores[HOF_QUEUE_SIZE];
+char   prey_hof_queue_origins[HOF_QUEUE_SIZE];
 static double last_epoch_fresh_elite_scores[HOF_SIZE];
 static char   last_epoch_fresh_elite_origins[HOF_SIZE];
 static char   last_epoch_queue_sub_origins[HOF_SIZE];
 static double last_epoch_prey_fresh_elite_scores[HOF_SIZE];
 static char   last_epoch_prey_fresh_elite_origins[HOF_SIZE];
 static char   last_epoch_prey_queue_sub_origins[HOF_SIZE];
-static int hof_queue_write = 0;
-static int hof_queue_count = 0;
-static int prey_hof_queue_write = 0;
-static int prey_hof_queue_count = 0;
+int hof_queue_write = 0;
+int hof_queue_count = 0;
+int prey_hof_queue_write = 0;
+int prey_hof_queue_count = 0;
 static int worst_hunter_hof_count = 0;
 static int worst_hunter_hof_index = 0;
 static int worst_prey_hof_count = 0;
@@ -65,10 +65,27 @@ static int last_epoch_prey_fresh_elites = 0;
 double last_epoch_prey_hof_avg = 0.0;
 static bool last_epoch_prey_beat_avg = false;
 int last_epoch_rl_updates = 0;
+int last_epoch_steps = 0;
+double last_epoch_actor_loss = 0.0;
+double last_epoch_critic_loss = 0.0;
+
+#define TRANSITION_ACTIVE 1
+#define TRANSITION_TERMINAL 2
 
 static rl_transition* n_step_buffer = NULL;
+static double* n_step_rewards = NULL;
+static unsigned char* n_step_flags = NULL;
 static int n_step_head[MAX_COUNT_AGENTS];
 static int n_step_count[MAX_COUNT_AGENTS];
+
+typedef struct agent_train_stats{
+    double actor_loss;
+    double critic_loss;
+    long long updates;
+    char padding[40];
+} agent_train_stats;
+
+static agent_train_stats train_stats[MAX_COUNT_AGENTS];
 
 static void average_brains_by_indices(neural_net* dest, int* indices, int count){
     memset(dest, 0, sizeof(neural_net));
@@ -77,34 +94,34 @@ static void average_brains_by_indices(neural_net* dest, int* indices, int count)
     for(int w = 0; w < count; w++){
         const neural_net* src = agents[indices[w]].brain;
         for(int h = 0; h < H; h++){
-            dest->b_h[0][h] += src->b_h[0][h];
-            for(int i = 0; i < NN_INPUT; i++) dest->w_in[h][i] += src->w_in[h][i];
+            NN_B_H(dest, 0, h) += NN_B_H(src, 0, h);
+            for(int i = 0; i < NN_INPUT; i++) NN_W_IN(dest, h, i) += NN_W_IN(src, h, i);
         }
         for(int l = 0; l < L-1; l++){
             for(int h = 0; h < H; h++){
-                dest->b_h[l+1][h] += src->b_h[l+1][h];
-                for(int prev = 0; prev < H; prev++) dest->w_h[l][h][prev] += src->w_h[l][h][prev];
+                NN_B_H(dest, l+1, h) += NN_B_H(src, l+1, h);
+                for(int prev = 0; prev < H; prev++) NN_W_H(dest, l, h, prev) += NN_W_H(src, l, h, prev);
             }
         }
         for(int o = 0; o < NN_OUTPUT; o++){
-            dest->b_out[o] += src->b_out[o];
-            for(int h = 0; h < H; h++) dest->w_out[o][h] += src->w_out[o][h];
+            NN_B_OUT(dest, o) += NN_B_OUT(src, o);
+            for(int h = 0; h < H; h++) NN_W_OUT(dest, o, h) += NN_W_OUT(src, o, h);
         }
     }
     double inv = 1.0 / (double)count;
     for(int h = 0; h < H; h++){
-        dest->b_h[0][h] *= inv;
-        for(int i = 0; i < NN_INPUT; i++) dest->w_in[h][i] *= inv;
+        NN_B_H(dest, 0, h) *= inv;
+        for(int i = 0; i < NN_INPUT; i++) NN_W_IN(dest, h, i) *= inv;
     }
     for(int l = 0; l < L-1; l++){
         for(int h = 0; h < H; h++){
-            dest->b_h[l+1][h] *= inv;
-            for(int prev = 0; prev < H; prev++) dest->w_h[l][h][prev] *= inv;
+            NN_B_H(dest, l+1, h) *= inv;
+            for(int prev = 0; prev < H; prev++) NN_W_H(dest, l, h, prev) *= inv;
         }
     }
     for(int o = 0; o < NN_OUTPUT; o++){
-        dest->b_out[o] *= inv;
-        for(int h = 0; h < H; h++) dest->w_out[o][h] *= inv;
+        NN_B_OUT(dest, o) *= inv;
+        for(int h = 0; h < H; h++) NN_W_OUT(dest, o, h) *= inv;
     }
 }
 
@@ -144,28 +161,31 @@ static void build_hunter_base_brain(neural_net* dest){
     weighted_average_brain(dest, &all_time_best_hunter_brain, &all_time_best_hunter_brain, &all_time_best_hunter_brain);
 }
 
-static void train_n_step_transition(int agent_index, rl_transition* buffer, int start, int count){
+static void train_n_step_transition(int agent_index, int start, int count){
+    size_t base = (size_t)agent_index * (size_t)RL_N_STEP;
+    rl_transition* buffer = &n_step_buffer[base];
+    const double* rewards = &n_step_rewards[base];
+    unsigned char* flags = &n_step_flags[base];
     double target_value = 0.0;
     double discount = 1.0;
     int last_index = start;
     for(int k = 0; k < count; k++){
         int idx = (start + k) % RL_N_STEP;
-        rl_transition* transition = &buffer[idx];
-        if(!transition->active) break;
-        target_value += discount * transition->reward;
+        if(!(flags[idx] & TRANSITION_ACTIVE)) break;
+        target_value += discount * rewards[idx];
         last_index = idx;
-        if(transition->terminal) break;
+        if(flags[idx] & TRANSITION_TERMINAL) break;
         discount *= RL_GAMMA;
     }
     rl_transition* first = &buffer[start];
     rl_transition* last = &buffer[last_index];
-    if(!last->terminal) target_value += discount * critic_value(&critics[agent_index], last->next_input);
-    double current_value = critic_value(&critics[agent_index], first->input);
+    if(!(flags[last_index] & TRANSITION_TERMINAL)) target_value += discount * critic_value(&critics[agent_index], last->next_input);
+    double current_value;
+    train_stats[agent_index].critic_loss += train_critic(&critics[agent_index], first->input, target_value, &current_value);
     double advantage = target_value - current_value;
-    train_critic(&critics[agent_index], first->input, target_value);
-    train_actor(agents[agent_index].brain, first->input, first->mean, first->action, advantage);
-    first->active = false;
-    last_epoch_rl_updates++;
+    train_stats[agent_index].actor_loss += train_actor(agents[agent_index].brain, first->input, first->mean, first->action, advantage);
+    flags[start] = 0;
+    train_stats[agent_index].updates++;
 }
 
 static double hof_avg_score(hunter_hof_entry* hof, int index){
@@ -478,6 +498,15 @@ static void update_prey_hof_from_rl(void){
     prey_hof_queue_write = 0;
 }
 
+static void free_n_step_buffers(void){
+    free(n_step_buffer);
+    free(n_step_rewards);
+    free(n_step_flags);
+    n_step_buffer = NULL;
+    n_step_rewards = NULL;
+    n_step_flags = NULL;
+}
+
 static bool begin_training_epoch(int epoch){
     if(ACTION_STD_CUTOFF_EPOCH > 1 && epoch <= ACTION_STD_CUTOFF_EPOCH){
         current_action_std = 0.20 - (0.20 - 0.01) * (double)(epoch - 1) / (double)(ACTION_STD_CUTOFF_EPOCH - 1);
@@ -493,14 +522,22 @@ static bool begin_training_epoch(int epoch){
     last_epoch_fresh_elites = 0;
     last_epoch_prey_fresh_elites = 0;
 
-    n_step_buffer = calloc((size_t)COUNT_AGENTS * (size_t)RL_N_STEP, sizeof(rl_transition));
-    if(n_step_buffer == NULL) return false;
+    size_t transition_count = (size_t)COUNT_AGENTS * (size_t)RL_N_STEP;
+    n_step_buffer = malloc(transition_count * sizeof(rl_transition));
+    n_step_rewards = malloc(transition_count * sizeof(double));
+    n_step_flags = calloc(transition_count, 1);
+    if(n_step_buffer == NULL || n_step_rewards == NULL || n_step_flags == NULL){
+        free_n_step_buffers();
+        return false;
+    }
     memset(n_step_head, 0, sizeof(n_step_head));
     memset(n_step_count, 0, sizeof(n_step_count));
+    memset(train_stats, 0, sizeof(train_stats));
     return true;
 }
 
 static void record_training_step(void){
+    #pragma omp parallel for schedule(dynamic, OMP_CHUNK) if(COUNT_AGENTS >= OMP_MIN_AGENTS)
     for(int i = 0; i < COUNT_AGENTS; i++){
         if(!step_active[i]) continue;
         double reward = is_hunter(i) ? -0.001 : 0.001;
@@ -516,42 +553,52 @@ static void record_training_step(void){
             }
         }
         if(alive_prey <= 1) terminal = true;
-        double next_input[NN_INPUT];
+        double* next_input = step_next_input[i];
         fill_input_for_agent_from_state(agents, i, next_input);
+        step_next_input_valid[i] = true;
         for(int m = 0; m < 4; m++) next_input[NN_INPUT - 4 + m] = agents[i].memory_state[m];
         if(n_step_count[i] == RL_N_STEP){
-            train_n_step_transition(i, &n_step_buffer[(size_t)i * (size_t)RL_N_STEP], n_step_head[i], RL_N_STEP);
+            train_n_step_transition(i, n_step_head[i], RL_N_STEP);
             n_step_count[i]--;
         }
-        rl_transition* transition = &n_step_buffer[(size_t)i * (size_t)RL_N_STEP + (size_t)n_step_head[i]];
-        transition->active = true;
-        transition->terminal = terminal;
-        transition->reward = reward;
+        size_t slot = (size_t)i * (size_t)RL_N_STEP + (size_t)n_step_head[i];
+        rl_transition* transition = &n_step_buffer[slot];
+        n_step_flags[slot] = terminal ? (TRANSITION_ACTIVE | TRANSITION_TERMINAL) : TRANSITION_ACTIVE;
+        n_step_rewards[slot] = reward;
         memcpy(transition->input, step_input[i], sizeof(double) * NN_INPUT);
         memcpy(transition->mean, step_mean[i], sizeof(double) * NN_OUTPUT);
         memcpy(transition->action, step_action[i], sizeof(double) * NN_OUTPUT);
-        memcpy(transition->next_input, next_input, sizeof(double) * NN_INPUT);
+        memcpy(transition->next_input, step_next_input[i], sizeof(double) * NN_INPUT);
         n_step_head[i] = (n_step_head[i] + 1) % RL_N_STEP;
         n_step_count[i]++;
         if(terminal){
             while(n_step_count[i] > 0){
                 int oldest = (n_step_head[i] - n_step_count[i] + RL_N_STEP) % RL_N_STEP;
-                train_n_step_transition(i, &n_step_buffer[(size_t)i * (size_t)RL_N_STEP], oldest, n_step_count[i]);
+                train_n_step_transition(i, oldest, n_step_count[i]);
                 n_step_count[i]--;
             }
+        } else {
+            forward_brain(agents[i].brain, step_next_input[i], step_next_mean[i]);
+            step_next_mean_valid[i] = true;
         }
     }
 }
 
 static void end_training_epoch(void){
+    #pragma omp parallel for schedule(dynamic, OMP_CHUNK) if(COUNT_AGENTS >= OMP_MIN_AGENTS)
     for(int i = 0; i < COUNT_AGENTS; i++){
         while(n_step_count[i] > 0){
             int oldest = (n_step_head[i] - n_step_count[i] + RL_N_STEP) % RL_N_STEP;
-            train_n_step_transition(i, &n_step_buffer[(size_t)i * (size_t)RL_N_STEP], oldest, n_step_count[i]);
+            train_n_step_transition(i, oldest, n_step_count[i]);
             n_step_count[i]--;
         }
     }
-    free(n_step_buffer);
+    free_n_step_buffers();
+    for(int i = 0; i < COUNT_AGENTS; i++){
+        last_epoch_actor_loss += train_stats[i].actor_loss;
+        last_epoch_critic_loss += train_stats[i].critic_loss;
+        last_epoch_rl_updates += (int)train_stats[i].updates;
+    }
 
     int best_hunter_index = 0;
     double current_agents_per_time = hunter_score[0];
@@ -641,6 +688,7 @@ void epoche(int epoch, bool render){ //parameter gegebenenfalls anpassen
         step++;
     }
 
+    last_epoch_steps = step;
     finish_simulation(step);
     end_training_epoch();
 }
