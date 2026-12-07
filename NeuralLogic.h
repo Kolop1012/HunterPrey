@@ -41,9 +41,6 @@ void normalize2(double v[2]);
 void randomize_brain(neural_net* brain);
 void mutate_brain(neural_net* brain, double strength);
 void copy_brain(neural_net* dest, const neural_net* src);
-void calculate_centroid_brain(neural_net* result, neural_net hof_array[], int count);
-void push_away_from_bad_brain(neural_net* target, const neural_net* bad_brain, double alpha);
-void weighted_average_brain(neural_net* dest, const neural_net* a, const neural_net* b, const neural_net* c);
 
 void forward_brain_cached(neural_net* brain, double input[NN_INPUT], double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN], double output[NN_OUTPUT]);
 void forward_brain(neural_net* brain, double input[NN_INPUT], double output[NN_OUTPUT]);

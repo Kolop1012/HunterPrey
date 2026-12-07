@@ -88,21 +88,26 @@ void normalize2(double v[2]){
     }
 }
 
+// Xavier-Initialisierung: die Gewichte sind so skaliert, dass tanh am Anfang nicht saettigt.
+// Die Ausgabeschicht startet klein, damit Aktionen und Critic-Werte anfangs nahe 0 liegen.
 void randomize_brain(neural_net* brain){
     int H = NN_HIDDEN_RT, L = NN_LAYERS_RT;
+    double limit_in = sqrt(6.0 / (double)(NN_INPUT + H));
+    double limit_hidden = sqrt(6.0 / (double)(H + H));
+    double limit_out = OUTPUT_INIT_SCALE * sqrt(6.0 / (double)(H + NN_OUTPUT));
     for(int h = 0; h < H; h++){
-        NN_B_H(brain, 0, h) = rand_range(-0.5, 0.5);
-        for(int i = 0; i < NN_INPUT; i++) NN_W_IN(brain, h, i) = rand_range(-1.0, 1.0);
+        NN_B_H(brain, 0, h) = 0.0;
+        for(int i = 0; i < NN_INPUT; i++) NN_W_IN(brain, h, i) = rand_range(-limit_in, limit_in);
     }
     for(int l = 0; l < L-1; l++){
         for(int h = 0; h < H; h++){
-            NN_B_H(brain, l+1, h) = rand_range(-0.5, 0.5);
-            for(int prev = 0; prev < H; prev++) NN_W_H(brain, l, h, prev) = rand_range(-1.0, 1.0);
+            NN_B_H(brain, l+1, h) = 0.0;
+            for(int prev = 0; prev < H; prev++) NN_W_H(brain, l, h, prev) = rand_range(-limit_hidden, limit_hidden);
         }
     }
     for(int o = 0; o < NN_OUTPUT; o++){
-        NN_B_OUT(brain, o) = rand_range(-0.5, 0.5);
-        for(int h = 0; h < H; h++) NN_W_OUT(brain, o, h) = rand_range(-1.0, 1.0);
+        NN_B_OUT(brain, o) = 0.0;
+        for(int h = 0; h < H; h++) NN_W_OUT(brain, o, h) = rand_range(-limit_out, limit_out);
     }
 }
 
@@ -125,73 +130,7 @@ void mutate_brain(neural_net* brain, double strength){
 }
 
 void copy_brain(neural_net* dest, const neural_net* src){
-    *dest = *src;
-}
-
-void calculate_centroid_brain(neural_net* result, neural_net hof_array[], int count){
-    memset(result, 0, sizeof(neural_net));
-    if(count <= 0) return;
-    int H = NN_HIDDEN_RT, L = NN_LAYERS_RT;
-    double inv = 1.0 / (double)count;
-    for(int w = 0; w < count; w++){
-        const neural_net* src = &hof_array[w];
-        for(int h = 0; h < H; h++){
-            NN_B_H(result, 0, h) += NN_B_H(src, 0, h) * inv;
-            for(int i = 0; i < NN_INPUT; i++) NN_W_IN(result, h, i) += NN_W_IN(src, h, i) * inv;
-        }
-        for(int l = 0; l < L-1; l++){
-            for(int h = 0; h < H; h++){
-                NN_B_H(result, l+1, h) += NN_B_H(src, l+1, h) * inv;
-                for(int prev = 0; prev < H; prev++) NN_W_H(result, l, h, prev) += NN_W_H(src, l, h, prev) * inv;
-            }
-        }
-        for(int o = 0; o < NN_OUTPUT; o++){
-            NN_B_OUT(result, o) += NN_B_OUT(src, o) * inv;
-            for(int h = 0; h < H; h++) NN_W_OUT(result, o, h) += NN_W_OUT(src, o, h) * inv;
-        }
-    }
-}
-
-void push_away_from_bad_brain(neural_net* target, const neural_net* bad_brain, double alpha){
-    int H = NN_HIDDEN_RT, L = NN_LAYERS_RT;
-    for(int h = 0; h < H; h++){
-        NN_B_H(target, 0, h) += alpha * (NN_B_H(target, 0, h) - NN_B_H(bad_brain, 0, h));
-        for(int i = 0; i < NN_INPUT; i++)
-            NN_W_IN(target, h, i) += alpha * (NN_W_IN(target, h, i) - NN_W_IN(bad_brain, h, i));
-    }
-    for(int l = 0; l < L-1; l++){
-        for(int h = 0; h < H; h++){
-            NN_B_H(target, l+1, h) += alpha * (NN_B_H(target, l+1, h) - NN_B_H(bad_brain, l+1, h));
-            for(int prev = 0; prev < H; prev++)
-                NN_W_H(target, l, h, prev) += alpha * (NN_W_H(target, l, h, prev) - NN_W_H(bad_brain, l, h, prev));
-        }
-    }
-    for(int o = 0; o < NN_OUTPUT; o++){
-        NN_B_OUT(target, o) += alpha * (NN_B_OUT(target, o) - NN_B_OUT(bad_brain, o));
-        for(int h = 0; h < H; h++)
-            NN_W_OUT(target, o, h) += alpha * (NN_W_OUT(target, o, h) - NN_W_OUT(bad_brain, o, h));
-    }
-}
-
-void weighted_average_brain(neural_net* dest, const neural_net* a, const neural_net* b, const neural_net* c){
-    int H = NN_HIDDEN_RT, L = NN_LAYERS_RT;
-    for(int h = 0; h < H; h++){
-        NN_B_H(dest, 0, h) = 0.5*NN_B_H(a, 0, h) + 0.25*NN_B_H(b, 0, h) + 0.25*NN_B_H(c, 0, h);
-        for(int i = 0; i < NN_INPUT; i++)
-            NN_W_IN(dest, h, i) = 0.5*NN_W_IN(a, h, i) + 0.25*NN_W_IN(b, h, i) + 0.25*NN_W_IN(c, h, i);
-    }
-    for(int l = 0; l < L-1; l++){
-        for(int h = 0; h < H; h++){
-            NN_B_H(dest, l+1, h) = 0.5*NN_B_H(a, l+1, h) + 0.25*NN_B_H(b, l+1, h) + 0.25*NN_B_H(c, l+1, h);
-            for(int prev = 0; prev < H; prev++)
-                NN_W_H(dest, l, h, prev) = 0.5*NN_W_H(a, l, h, prev) + 0.25*NN_W_H(b, l, h, prev) + 0.25*NN_W_H(c, l, h, prev);
-        }
-    }
-    for(int o = 0; o < NN_OUTPUT; o++){
-        NN_B_OUT(dest, o) = 0.5*NN_B_OUT(a, o) + 0.25*NN_B_OUT(b, o) + 0.25*NN_B_OUT(c, o);
-        for(int h = 0; h < H; h++)
-            NN_W_OUT(dest, o, h) = 0.5*NN_W_OUT(a, o, h) + 0.25*NN_W_OUT(b, o, h) + 0.25*NN_W_OUT(c, o, h);
-    }
+    memcpy(dest->p, src->p, sizeof(double) * (size_t)nn_param_count);
 }
 
 static inline double dot_product(const double* restrict w, const double* restrict x, int n, double sum){
@@ -285,7 +224,7 @@ double train_critic(neural_net* critic, double input[NN_INPUT], double target_va
     forward_outputs(critic, input, hidden, output, 1);
     double prediction = output[0] * VALUE_CLIP;
     double error = prediction - clamp(target_value, -VALUE_CLIP, VALUE_CLIP);
-    d_output[0] = error * VALUE_CLIP;
+    d_output[0] = error / VALUE_CLIP;
     backprop_outputs(critic, input, hidden, output, d_output, CRITIC_LR, 1);
     *value_before = prediction;
     return error * error;
@@ -294,8 +233,23 @@ double train_critic(neural_net* critic, double input[NN_INPUT], double target_va
 double train_actor(neural_net* actor, double input[NN_INPUT], double mean[NN_OUTPUT], double action[NN_OUTPUT], double advantage){
     double d_output[NN_OUTPUT] = {0.0};
     double adv = clamp(advantage, -VALUE_CLIP, VALUE_CLIP);
-    double inv_var = 1.0 / (current_action_std * current_action_std);
-    for(int o = 0; o < NN_OUTPUT; o++) d_output[o] = -adv * (action[o] - mean[o]) * inv_var;
+    // Policy-Gradient eines Gauss-Aktors, mit std^2 skaliert (natuerlicher Gradient): -A * z * std,
+    // z = normierte Exploration. Mit kleiner Exploration werden auch die Schritte kleiner, sonst
+    // wuerde das Netz bei kaum noch messbarem Signal nur noch zufaellig driften.
+    double step_scale = current_action_std / ACTION_STD;
+    for(int o = 0; o < NN_OUTPUT; o++){
+        double z = clamp((action[o] - mean[o]) / current_action_std, -ACTION_Z_CLIP, ACTION_Z_CLIP);
+        d_output[o] = -adv * z * step_scale;
+    }
+    // Nur die Richtung von (mean[0], mean[1]) wirkt auf die Bewegung, die Laenge driftet sonst frei in die
+    // tanh-Saettigung (dann sind nur noch die vier Diagonalen moeglich). Die Laenge wird deshalb zu
+    // DIRECTION_RADIUS gezogen, die Memory-Ausgaenge leicht zu 0.
+    double radius = sqrt(mean[0] * mean[0] + mean[1] * mean[1]);
+    if(radius > 1e-6){
+        d_output[0] += DIRECTION_REG * (radius - DIRECTION_RADIUS) * mean[0] / radius;
+        d_output[1] += DIRECTION_REG * (radius - DIRECTION_RADIUS) * mean[1] / radius;
+    }
+    for(int o = 3; o < NN_OUTPUT; o++) d_output[o] += MEMORY_REG * mean[o];
     backprop_brain(actor, input, d_output, ACTOR_LR);
     return fabs(adv);
 }

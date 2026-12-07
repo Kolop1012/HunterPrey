@@ -14,14 +14,13 @@ int initial_prey_count = 0;
 int alive_prey = 0;
 static bool prey_in_hunter_sight_prev[MAX_COUNT_AGENTS][MAX_COUNT_AGENTS];
 static int  hunter_prey_entry_count[MAX_COUNT_AGENTS][MAX_COUNT_AGENTS];
-double hunter_score[MAX_COUNT_AGENTS];
 
 bool step_active[MAX_COUNT_AGENTS];
 double step_input[MAX_COUNT_AGENTS][NN_INPUT];
 double step_mean[MAX_COUNT_AGENTS][NN_OUTPUT];
 double step_action[MAX_COUNT_AGENTS][NN_OUTPUT];
-double prey_catch_reward[MAX_COUNT_AGENTS];
-double hunter_score_before[MAX_COUNT_AGENTS];
+double step_reward[MAX_COUNT_AGENTS];
+double step_shaping[MAX_COUNT_AGENTS];
 double step_next_input[MAX_COUNT_AGENTS][NN_INPUT];
 bool step_next_input_valid[MAX_COUNT_AGENTS];
 double step_next_mean[MAX_COUNT_AGENTS][NN_OUTPUT];
@@ -31,8 +30,9 @@ static agent previous_agents[MAX_COUNT_AGENTS];
 static bool eaten[MAX_COUNT_AGENTS];
 static int eating_hunter[MAX_COUNT_AGENTS];
 static uint64_t agent_rng[MAX_COUNT_AGENTS];
-static int hunter_catches[MAX_COUNT_AGENTS];
-static double hunter_wall_penalty[MAX_COUNT_AGENTS];
+static double potential[MAX_COUNT_AGENTS];
+static double nearest_opponent[MAX_COUNT_AGENTS];
+static bool potential_valid;
 
 static void reset_agent_positions(void){
     for(int i = 0; i < COUNT_AGENTS; i++){
@@ -45,7 +45,6 @@ static void reset_agent_positions(void){
         agents[i].speed = 0.0;
         agents[i].score = 0.0;
         for(int m = 0; m < 4; m++) agents[i].memory_state[m] = 0.0;
-        agents[i].hof_parent_index = -1;
     }
 }
 
@@ -57,6 +56,18 @@ static double distance_agents_in_state(const agent state[], int a, int b){
 
 double distance_agents(int a, int b){
     return distance_agents_in_state(agents, a, b);
+}
+
+static double closest_approach_in_step(int hunter, int prey){
+    double rx = previous_agents[prey].pos[0] - previous_agents[hunter].pos[0];
+    double ry = previous_agents[prey].pos[1] - previous_agents[hunter].pos[1];
+    double dx = (agents[prey].pos[0] - agents[hunter].pos[0]) - rx;
+    double dy = (agents[prey].pos[1] - agents[hunter].pos[1]) - ry;
+    double length_sq = dx * dx + dy * dy;
+    double t = length_sq > 1e-12 ? clamp(-(rx * dx + ry * dy) / length_sq, 0.0, 1.0) : 1.0;
+    double cx = rx + dx * t;
+    double cy = ry + dy * t;
+    return sqrt(cx * cx + cy * cy);
 }
 
 void fill_input_for_agent_from_state(const agent state[], int index, double input[NN_INPUT]){
@@ -172,21 +183,20 @@ void reset_simulation(void){
     reset_agent_positions();
     initial_prey_count = COUNT_AGENTS - HUNTER_COUNT;
     alive_prey = initial_prey_count;
-    memset(hunter_catches, 0, sizeof(hunter_catches));
-    memset(hunter_wall_penalty, 0, sizeof(hunter_wall_penalty));
     memset(prey_in_hunter_sight_prev, 0, sizeof(prey_in_hunter_sight_prev));
     memset(hunter_prey_entry_count, 0, sizeof(hunter_prey_entry_count));
-    memset(hunter_score, 0, sizeof(hunter_score));
     memset(step_next_input_valid, 0, sizeof(step_next_input_valid));
     memset(step_next_mean_valid, 0, sizeof(step_next_mean_valid));
+    potential_valid = false;
 }
 
-void simulation_step(int step){
+void simulation_step(void){
     memset(eaten, 0, sizeof(eaten));
-    memset(prey_catch_reward, 0, sizeof(prey_catch_reward));
+    memset(step_reward, 0, sizeof(step_reward));
+    memset(step_shaping, 0, sizeof(step_shaping));
+    for(int i = 0; i < COUNT_AGENTS; i++) nearest_opponent[i] = SIGHT_RADIUS;
     memset(step_active, 0, sizeof(step_active));
     memcpy(previous_agents, agents, sizeof(agent) * COUNT_AGENTS);
-    memcpy(hunter_score_before, hunter_score, sizeof(double) * COUNT_AGENTS);
     for(int i = 0; i < COUNT_AGENTS; i++){
         eating_hunter[i] = -1;
     }
@@ -216,6 +226,7 @@ void simulation_step(int step){
         }
         for(int o = 0; o < NN_OUTPUT; o++) step_action[i][o] = clamp(step_mean[i][o] + noise[o], -1.0, 1.0);
         step_active[i] = true;
+        step_reward[i] = is_hunter(i) ? -STEP_REWARD : STEP_REWARD;
         for(int m = 0; m < 4; m++) agents[i].memory_state[m] = clamp(step_action[i][3 + m], -1.0, 1.0);
 
         double angle = atan2(step_action[i][1], step_action[i][0]);
@@ -250,7 +261,9 @@ void simulation_step(int step){
         for(int h = 0; h < HUNTER_COUNT; h++){
             for(int p = HUNTER_COUNT; p < COUNT_AGENTS; p++){
                 if(agents[p].tot) continue;
-                bool in_sight = distance_agents(h, p) <= SIGHT_RADIUS;
+                double d = distance_agents(h, p);
+                bool in_sight = d <= SIGHT_RADIUS;
+                if(d < nearest_opponent[h]) nearest_opponent[h] = d;
                 if(in_sight && !prey_in_hunter_sight_prev[h][p]){
                     hunter_prey_entry_count[h][p]++;
                 }
@@ -265,7 +278,9 @@ void simulation_step(int step){
         if(agents[i].tot) continue;
         double best_distance = EAT_TOLERANCE;
         for(int h = 0; h < HUNTER_COUNT; h++){
-            double d = distance_agents(h, i);
+            double end_distance = distance_agents(h, i);
+            if(end_distance < nearest_opponent[i]) nearest_opponent[i] = end_distance;
+            double d = prey_only_mode ? end_distance : closest_approach_in_step(h, i);
             if(d <= best_distance){
                 eaten[i] = true;
                 eating_hunter[i] = h;
@@ -275,61 +290,44 @@ void simulation_step(int step){
     }
 
     for(int i = HUNTER_COUNT; i < COUNT_AGENTS; i++){
-        if(eaten[i] && !agents[i].tot){
-            agents[i].tot = true;
-            agents[i].score = (double)step * DT;
-            if(eating_hunter[i] >= 0){
-                int h = eating_hunter[i];
-                hunter_catches[h]++;
-                // Regel 1: Seltenheitsbonus (alive_prey noch vor Dekrement)
-                hunter_score[h] += (1.0 / (double)alive_prey) * (double)initial_prey_count;
-                // Regel 2: Bonus für Sichtkontakte anderer Jäger mit dieser Beute
-                for(int j = 0; j < HUNTER_COUNT; j++){
-                    if(j != h) hunter_score[h] += (double)hunter_prey_entry_count[j][i];
-                }
-                // Regel 3: Erstkontakt-Direktfang-Bonus
-                if(hunter_prey_entry_count[h][i] == 1){
-                    hunter_score[h] += (double)initial_prey_count;
-                }
-            }
-            // Prey-Penalties (umgekehrtes Schema)
-            double penalty = 0.0;
-            // Regel 1: -alive_prey (früh gefangen = viele übrig = große Strafe)
-            penalty -= (double)alive_prey;
-            // Regel 2: +Gesamtsichtkontakte aller Jäger (viele Sichter = kleinere Strafe)
-            for(int j = 0; j < HUNTER_COUNT; j++){
-                penalty += (double)hunter_prey_entry_count[j][i];
-            }
-            // Regel 3: -initial_prey_count wenn Fänger direkt beim ersten Sichtkontakt fing
-            if(eating_hunter[i] >= 0 && hunter_prey_entry_count[eating_hunter[i]][i] == 1){
-                penalty -= (double)initial_prey_count;
-            }
-            prey_catch_reward[i] = penalty;
-            agents[i].score = penalty;
-            alive_prey--;
-        }
+        if(!eaten[i] || agents[i].tot) continue;
+        agents[i].tot = true;
+        int h = eating_hunter[i];
+        // Anteil der bereits gefangenen Preys (alive_prey noch vor Dekrement): spaete Faenge sind seltener
+        double rarity = 1.0 - (double)alive_prey / (double)initial_prey_count;
+        bool first_contact = hunter_prey_entry_count[h][i] <= 1;
+        int contacts_all = 0;
+        for(int j = 0; j < HUNTER_COUNT; j++) contacts_all += hunter_prey_entry_count[j][i];
+        int contacts_others = contacts_all - hunter_prey_entry_count[h][i];
+        if(contacts_all > ASSIST_CAP) contacts_all = ASSIST_CAP;
+        if(contacts_others > ASSIST_CAP) contacts_others = ASSIST_CAP;
+
+        // Hunter: Grundwert + Seltenheitsbonus + Sichtkontakte anderer Hunter + Direktfang beim ersten Sichtkontakt
+        step_reward[h] += CATCH_REWARD + RARITY_BONUS * rarity + ASSIST_BONUS * (double)contacts_others
+                        + (first_contact ? FIRST_CONTACT_BONUS : 0.0);
+        // Prey (umgekehrtes Schema): frueh gefangen und beim ersten Kontakt gefangen kostet mehr, viele Sichtkontakte weniger
+        step_reward[i] -= CATCH_REWARD + RARITY_BONUS * (1.0 - rarity) - ASSIST_BONUS * (double)contacts_all
+                        + (first_contact ? FIRST_CONTACT_BONUS : 0.0);
+        alive_prey--;
     }
 
     for(int h = 0; h < HUNTER_COUNT; h++){
-        double hunter_left = agents[h].pos[0];
-        double hunter_right = BORDER_LENGTH - agents[h].pos[0];
-        double hunter_bottom = agents[h].pos[1];
-        double hunter_top = BORDER_LENGTH - agents[h].pos[1];
-        double hunter_wall_dist = hunter_left;
-        if(hunter_right < hunter_wall_dist) hunter_wall_dist = hunter_right;
-        if(hunter_bottom < hunter_wall_dist) hunter_wall_dist = hunter_bottom;
-        if(hunter_top < hunter_wall_dist) hunter_wall_dist = hunter_top;
-        if(hunter_wall_dist <= BODY_RADIUS){
-            hunter_wall_penalty[h] += DT*5.0;
-        }
+        if(!step_active[h]) continue;
+        double dx = agents[h].pos[0] - previous_agents[h].pos[0];
+        double dy = agents[h].pos[1] - previous_agents[h].pos[1];
+        step_reward[h] += HUNTER_MOVE_REWARD * sqrt(dx * dx + dy * dy) / (MAX_SPEED_HUNTER * DT);
     }
     } // end if(!prey_only_mode)
-}
 
-void finish_simulation(int step){
-    double time = (double)step * DT;
-    if(time <= 0.0) time = DT;
-    for(int i = HUNTER_COUNT; i < COUNT_AGENTS; i++){
-        if(!agents[i].tot) agents[i].score = time;
+    // Potentialbasiertes Shaping: Phi = Naehe zum naechsten sichtbaren Gegner (Hunter +, Prey -).
+    // Der Zusatzreward gamma * Phi(neu) - Phi(alt) aendert die optimale Strategie nicht.
+    for(int i = 0; i < COUNT_AGENTS; i++){
+        double closeness = 1.0 - nearest_opponent[i] / SIGHT_RADIUS;
+        double new_potential = is_hunter(i) ? closeness : -closeness;
+        if(potential_valid && step_active[i]) step_shaping[i] = SHAPING_REWARD * (RL_GAMMA * new_potential - potential[i]);
+        potential[i] = new_potential;
     }
+    potential_valid = true;
+
+    for(int i = 0; i < COUNT_AGENTS; i++) agents[i].score += step_reward[i];
 }

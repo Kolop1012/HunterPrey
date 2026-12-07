@@ -124,7 +124,9 @@ enum {
     METRIC_UPDATES,
     METRIC_STEPS,
     METRIC_STEP_LIMIT,
-    METRIC_SURVIVORS,
+    METRIC_CATCH,
+    METRIC_CATCH_VS_HOF_PREYS,
+    METRIC_CATCH_HOF_HUNTERS,
     METRIC_ACTION_STD,
     METRIC_SECONDS,
     METRIC_COUNT
@@ -179,18 +181,18 @@ typedef struct chart_series{
 typedef struct chart_def{
     const wchar_t* title;
     int series_count;
-    chart_series series[2];
+    chart_series series[3];
     bool dual_axis;
     bool from_zero;
 } chart_def;
 
 static const chart_def charts[] = {
-    {L"Hall-of-Fame-Score (Durchschnitt)", 2, {{L"Hunter (links)", METRIC_HUNTER_AVG, DASH_HUNTER}, {L"Prey (rechts)", METRIC_PREY_AVG, DASH_PREY}}, true, false},
+    {L"Score pro Epoche (Durchschnitt)", 2, {{L"Hunter (links)", METRIC_HUNTER_AVG, DASH_HUNTER}, {L"Prey (rechts)", METRIC_PREY_AVG, DASH_PREY}}, true, false},
+    {L"Fangquote in % (gefangene Preys)", 3, {{L"Normal", METRIC_CATCH, DASH_STEPS}, {L"gegen HOF-Preys", METRIC_CATCH_VS_HOF_PREYS, DASH_HUNTER}, {L"HOF-Hunter", METRIC_CATCH_HOF_HUNTERS, DASH_PREY}}, false, true},
     {L"Hunter-Score pro Epoche", 2, {{L"Bester Hunter", METRIC_BEST_HUNTER, DASH_HUNTER}, {L"Rekord", METRIC_RECORD, DASH_RECORD}}, false, true},
     {L"Loss pro Update", 2, {{L"Actor (links)", METRIC_ACTOR_LOSS, DASH_ACTOR}, {L"Critic (rechts)", METRIC_CRITIC_LOSS, DASH_CRITIC}}, true, true},
     {L"RL-Updates pro Epoche", 1, {{L"Updates", METRIC_UPDATES, DASH_UPDATES}}, false, true},
     {L"Steps pro Epoche", 2, {{L"Steps", METRIC_STEPS, DASH_STEPS}, {L"Limit", METRIC_STEP_LIMIT, DASH_SECONDS}}, false, true},
-    {L"\u00dcberlebende Preys am Epochenende", 1, {{L"Preys", METRIC_SURVIVORS, DASH_PREY}}, false, true},
     {L"Action-STD (Exploration)", 1, {{L"Action-STD", METRIC_ACTION_STD, DASH_STD}}, false, true},
     {L"Dauer pro Epoche", 1, {{L"Sekunden", METRIC_SECONDS, DASH_SECONDS}}, false, true},
 };
@@ -494,6 +496,8 @@ static void paint_dashboard(HDC hdc, int width, int height){
     int pill_right = width - margin;
     pill_right = draw_pill(hdc, pill_right, 14, dashboard_rendering ? L"Rendering" : L"Fast Training", dashboard_rendering ? DASH_STEPS : DASH_PREY);
     if(prey_only_mode) pill_right = draw_pill(hdc, pill_right, 14, L"Prey-Only", DASH_STD);
+    if(last_epoch_kind == EPOCH_HOF_HUNTERS) pill_right = draw_pill(hdc, pill_right, 14, L"HOF-Hunter", DASH_HUNTER);
+    if(last_epoch_kind == EPOCH_HOF_PREYS) pill_right = draw_pill(hdc, pill_right, 14, L"HOF-Preys", DASH_PREY);
     if(last_epoch_culled) pill_right = draw_pill(hdc, pill_right, 14, L"Hunter gemerzt", DASH_ALERT);
     if(last_epoch_prey_culled) pill_right = draw_pill(hdc, pill_right, 14, L"Preys gemerzt", DASH_ALERT);
     put_text(hdc, width - margin, 44, font_small, DASH_TEXT_DIM, ALIGN_RIGHT, L"V: Rendering an/aus");
@@ -501,7 +505,7 @@ static void paint_dashboard(HDC hdc, int width, int height){
     static const struct { const wchar_t* label; int metric; COLORREF color; } cards[] = {
         {L"Epoche", -1, DASH_TEXT},
         {L"Rekord", METRIC_RECORD, DASH_RECORD},
-        {L"Bester Hunter", METRIC_BEST_HUNTER, DASH_HUNTER},
+        {L"Fangquote %", METRIC_CATCH, DASH_STEPS},
         {L"Hunter-AVG", METRIC_HUNTER_AVG, DASH_HUNTER},
         {L"Prey-AVG", METRIC_PREY_AVG, DASH_PREY},
         {L"Actor-Loss", METRIC_ACTOR_LOSS, DASH_ACTOR},
@@ -605,16 +609,21 @@ void dashboard_record_epoch(int epoch, double seconds, bool rendered){
     }
     int i = metric_count++;
     metric_first_epoch = epoch - i;
-    metric_history[METRIC_BEST_HUNTER][i] = capt;
-    metric_history[METRIC_RECORD][i] = agents_per_time;
-    metric_history[METRIC_HUNTER_AVG][i] = last_epoch_hof_avg != 0.0 ? last_epoch_hof_avg : NAN;
-    metric_history[METRIC_PREY_AVG][i] = last_epoch_prey_hof_avg != 0.0 ? last_epoch_prey_hof_avg : NAN;
+    bool hunters_live = last_epoch_kind != EPOCH_HOF_HUNTERS && !prey_only_mode;
+    bool preys_live = last_epoch_kind != EPOCH_HOF_PREYS;
+    double catch_percent = 100.0 * last_epoch_catch_fraction;
+    metric_history[METRIC_BEST_HUNTER][i] = hunters_live ? best_hunter_score : NAN;
+    metric_history[METRIC_RECORD][i] = record_hunter_score;
+    metric_history[METRIC_HUNTER_AVG][i] = hunters_live ? last_epoch_hunter_avg : NAN;
+    metric_history[METRIC_PREY_AVG][i] = preys_live ? last_epoch_prey_avg : NAN;
+    metric_history[METRIC_CATCH][i] = last_epoch_kind == EPOCH_NORMAL && !prey_only_mode ? catch_percent : NAN;
+    metric_history[METRIC_CATCH_VS_HOF_PREYS][i] = last_epoch_kind == EPOCH_HOF_PREYS ? catch_percent : NAN;
+    metric_history[METRIC_CATCH_HOF_HUNTERS][i] = last_epoch_kind == EPOCH_HOF_HUNTERS ? catch_percent : NAN;
     metric_history[METRIC_ACTOR_LOSS][i] = last_epoch_actor_loss;
     metric_history[METRIC_CRITIC_LOSS][i] = last_epoch_critic_loss;
     metric_history[METRIC_UPDATES][i] = (double)last_epoch_rl_updates;
     metric_history[METRIC_STEPS][i] = (double)last_epoch_steps;
     metric_history[METRIC_STEP_LIMIT][i] = (double)current_step_limit;
-    metric_history[METRIC_SURVIVORS][i] = (double)alive_prey;
     metric_history[METRIC_ACTION_STD][i] = current_action_std;
     metric_history[METRIC_SECONDS][i] = seconds;
     dashboard_epoch = epoch;
@@ -733,7 +742,7 @@ void render_agents(int epoch, int step){
     }
 
     char info[128];
-    snprintf(info, sizeof(info), "Epoche: %d | Step: %d | Rekord: %.4f%s", epoch, step, agents_per_time, prey_only_mode ? " | PREY-ONLY" : "");
+    snprintf(info, sizeof(info), "Epoche: %d | Step: %d | Rekord: %.4f%s", epoch, step, record_hunter_score, prey_only_mode ? " | PREY-ONLY" : "");
     SetBkMode(hdc, TRANSPARENT);
     TextOutA(hdc, 10, 10, info, (int)strlen(info));
 

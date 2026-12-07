@@ -38,9 +38,9 @@ int main(){
                 snprintf(culled_str, sizeof(culled_str), " - Preys GEMERZT!");
             }
         }
-        printf("Epoche %d | Rekord: %.4f | Hunter-AVG: %.4f | Prey-AVG: %.4f | ActorLoss: %.6f | CriticLoss: %.6f | Updates: %d%s\n",
-               e + 1, agents_per_time, last_epoch_hof_avg, last_epoch_prey_hof_avg, last_epoch_actor_loss, last_epoch_critic_loss, last_epoch_rl_updates,
-               culled_str);
+        printf("Epoche %d | Fangquote: %.1f%% | Rekord: %.4f | Hunter-AVG: %.4f | Prey-AVG: %.4f | ActorLoss: %.6f | CriticLoss: %.6f | Updates: %d%s%s\n",
+               e + 1, 100.0 * last_epoch_catch_fraction, record_hunter_score, last_epoch_hunter_avg, last_epoch_prey_avg, last_epoch_actor_loss, last_epoch_critic_loss, last_epoch_rl_updates,
+               last_epoch_kind == EPOCH_HOF_HUNTERS ? " [HOF-Hunter]" : (last_epoch_kind == EPOCH_HOF_PREYS ? " [HOF-Preys]" : ""), culled_str);
         persistence_log_epoch(e + 1, epoch_seconds, render);
         dashboard_record_epoch(e + 1, epoch_seconds, render);
     }

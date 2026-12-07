@@ -13,7 +13,7 @@
 #include "Persistence.h"
 
 #define CHECKPOINT_MAGIC "HPNETCK1"
-#define CHECKPOINT_VERSION 1
+#define CHECKPOINT_VERSION 2
 #define MAX_LISTED_CHECKPOINTS 9
 #define PATH_LENGTH 512
 
@@ -28,21 +28,21 @@ typedef struct checkpoint_header{
     int32_t param_count;
     int32_t count_agents;
     int32_t hunter_count;
-    int32_t hof_size;
-    int32_t hunter_queue_count;
-    int32_t prey_queue_count;
-    int32_t all_time_best_valid;
+    int32_t hof_size;           // Version 1: Netze pro Hall of Fame, Version 2: HOF_SIZE
+    int32_t hunter_hof_count;   // Version 1: Laenge der Hunter-Queue
+    int32_t prey_hof_count;     // Version 1: Laenge der Prey-Queue
+    int32_t all_time_best_valid; // nur Version 1
     int32_t preys_are_team;
     double record;
-    double hunter_hof_avg;
-    double prey_hof_avg;
+    double hunter_avg;
+    double prey_avg;
     double max_speed_hunter;
     double max_speed_prey;
 } checkpoint_header;
 
 typedef struct checkpoint_net_info{
     double score;
-    int32_t descendant_count;
+    int32_t number;
     int32_t origin;
 } checkpoint_net_info;
 
@@ -50,31 +50,23 @@ static char session_dir[PATH_LENGTH / 2] = "";
 static char selected_checkpoint[PATH_LENGTH] = "";
 static FILE* training_log = NULL;
 static FILE* agents_log = NULL;
-static FILE* hof_log = NULL;
+static FILE* evolution_log = NULL;
 static int last_saved_epoch = 0;
 
-static bool write_net(FILE* f, const neural_net* net, double score, int descendant_count, char origin){
-    checkpoint_net_info info = {score, descendant_count, origin};
+static bool write_net(FILE* f, const neural_net* net, double score, int number, char origin){
+    checkpoint_net_info info = {score, number, origin};
     return fwrite(&info, sizeof(info), 1, f) == 1
         && fwrite(net->p, sizeof(double), (size_t)nn_param_count, f) == (size_t)nn_param_count;
 }
 
-static bool read_net(FILE* f, neural_net* net, checkpoint_net_info* info){
+static bool read_params(FILE* f, double* params, checkpoint_net_info* info){
     return fread(info, sizeof(*info), 1, f) == 1
-        && fread(net->p, sizeof(double), (size_t)nn_param_count, f) == (size_t)nn_param_count;
+        && fread(params, sizeof(double), (size_t)nn_param_count, f) == (size_t)nn_param_count;
 }
 
 static bool skip_nets(FILE* f, int count, int param_count){
     long long bytes = (long long)count * ((long long)sizeof(checkpoint_net_info) + (long long)param_count * (long long)sizeof(double));
     return _fseeki64(f, bytes, SEEK_CUR) == 0;
-}
-
-static bool write_queue(FILE* f, const neural_net* queue, const double* scores, const char* origins, int write, int count){
-    for(int q = 0; q < count; q++){
-        int idx = (write - count + q + HOF_QUEUE_SIZE) % HOF_QUEUE_SIZE;
-        if(!write_net(f, &queue[idx], scores[idx], 0, origins[idx])) return false;
-    }
-    return true;
 }
 
 bool persistence_save_checkpoint(int epoch){
@@ -99,26 +91,20 @@ bool persistence_save_checkpoint(int epoch){
     header.count_agents = COUNT_AGENTS;
     header.hunter_count = HUNTER_COUNT;
     header.hof_size = HOF_SIZE;
-    header.hunter_queue_count = hof_queue_count;
-    header.prey_queue_count = prey_hof_queue_count;
-    header.all_time_best_valid = all_time_best_hunter_brain_valid;
+    header.hunter_hof_count = hunter_hof.count;
+    header.prey_hof_count = prey_hof.count;
     header.preys_are_team = preys_are_team;
-    header.record = agents_per_time;
-    header.hunter_hof_avg = last_epoch_hof_avg;
-    header.prey_hof_avg = last_epoch_prey_hof_avg;
+    header.record = record_hunter_score;
+    header.hunter_avg = last_epoch_hunter_avg;
+    header.prey_avg = last_epoch_prey_avg;
     header.max_speed_hunter = MAX_SPEED_HUNTER;
     header.max_speed_prey = MAX_SPEED_PREY;
 
     bool ok = fwrite(&header, sizeof(header), 1, f) == 1;
-    for(int i = 0; ok && i < HOF_SIZE; i++) ok = write_net(f, &hunter_hof[i].brain, hunter_hof[i].score_sum, hunter_hof[i].descendant_count, hunter_hof[i].origin);
-    for(int i = 0; ok && i < HOF_SIZE; i++) ok = write_net(f, &prey_hof[i].brain, prey_hof[i].score_sum, prey_hof[i].descendant_count, prey_hof[i].origin);
-    ok = ok && write_queue(f, hunter_hof_queue, hunter_hof_queue_scores, hunter_hof_queue_origins, hof_queue_write, hof_queue_count);
-    ok = ok && write_queue(f, prey_hof_queue, prey_hof_queue_scores, prey_hof_queue_origins, prey_hof_queue_write, prey_hof_queue_count);
-    if(ok && all_time_best_hunter_brain_valid) ok = write_net(f, &all_time_best_hunter_brain, agents_per_time, 0, 'B');
-    for(int i = 0; ok && i < COUNT_AGENTS; i++){
-        ok = write_net(f, agents[i].brain, is_hunter(i) ? hunter_score[i] : agents[i].score, agents[i].hof_parent_index, is_hunter(i) ? 'H' : 'P');
-    }
-    for(int i = 0; ok && i < COUNT_AGENTS; i++) ok = write_net(f, &critics[i], 0.0, 0, 'C');
+    for(int i = 0; ok && i < hunter_hof.count; i++) ok = write_net(f, &hunter_hof.brains[i], hunter_hof.fitness[i], hunter_hof.epoch[i], 'A');
+    for(int i = 0; ok && i < prey_hof.count; i++) ok = write_net(f, &prey_hof.brains[i], prey_hof.fitness[i], prey_hof.epoch[i], 'A');
+    for(int i = 0; ok && i < COUNT_AGENTS; i++) ok = write_net(f, &brains[i], agents[i].score, i, is_hunter(i) ? 'H' : 'P');
+    for(int i = 0; ok && i < COUNT_AGENTS; i++) ok = write_net(f, &critics[i], 0.0, i, 'C');
     ok = (fclose(f) == 0) && ok;
 
     if(ok){
@@ -130,32 +116,33 @@ bool persistence_save_checkpoint(int epoch){
     return ok;
 }
 
-static void log_hof(int epoch, const char* group, const hunter_hof_entry* hof){
-    for(int i = 0; i < HOF_SIZE; i++){
-        fprintf(hof_log, "%d,%s,%d,%c,%.10g,%d\n", epoch, group, i, hof[i].origin, hof[i].score_sum, hof[i].descendant_count);
-    }
-}
-
 void persistence_log_epoch(int epoch, double seconds, bool rendered){
     if(session_dir[0] == '\0') return;
+    static const char* kind_names[] = {"normal", "hof_hunters", "hof_preys"};
     if(training_log != NULL){
-        fprintf(training_log, "%d,%d,%.4f,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%d,%.6g,%d,%d,%d,%d,%d,%d,%d,%d\n",
-                epoch, last_epoch_steps, seconds, agents_per_time, capt, last_epoch_hof_avg, last_epoch_prey_hof_avg,
+        fprintf(training_log, "%d,%d,%d,%.4f,%s,%.6g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%d,%.6g,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
+                epoch, last_epoch_steps, current_step_limit, seconds, kind_names[last_epoch_kind], last_epoch_catch_fraction,
+                record_hunter_score, best_hunter_score, last_epoch_hunter_avg, last_epoch_prey_avg,
                 last_epoch_actor_loss, last_epoch_critic_loss, last_epoch_rl_updates, current_action_std, alive_prey,
-                (int)last_epoch_culled, (int)last_epoch_prey_culled, hof_queue_count, prey_hof_queue_count, (int)rendered, (int)prey_only_mode, current_step_limit);
+                (int)last_epoch_culled, (int)last_epoch_prey_culled, hunter_generation, prey_generation,
+                hunter_hof.count, prey_hof.count, (int)rendered, (int)prey_only_mode);
         fflush(training_log);
     }
     if(agents_log != NULL){
         for(int i = 0; i < COUNT_AGENTS; i++){
-            fprintf(agents_log, "%d,%d,%s,%d,%.10g,%d\n", epoch, i, is_hunter(i) ? "hunter" : "prey", agents[i].hof_parent_index,
-                    is_hunter(i) ? hunter_score[i] : agents[i].score, is_hunter(i) ? 1 : (int)!agents[i].tot);
+            fprintf(agents_log, "%d,%d,%s,%d,%.10g,%.6g,%d\n", epoch, i, is_hunter(i) ? "hunter" : "prey", (int)agent_frozen[i],
+                    agents[i].score, agent_fitness[i], is_hunter(i) ? 1 : (int)!agents[i].tot);
         }
         fflush(agents_log);
     }
-    if(hof_log != NULL){
-        log_hof(epoch, "hunter", hunter_hof);
-        log_hof(epoch, "prey", prey_hof);
-        fflush(hof_log);
+    if(evolution_log != NULL && evolution_event_count > 0){
+        for(int i = 0; i < evolution_event_count; i++){
+            const evolution_event* event = &evolution_events[i];
+            fprintf(evolution_log, "%d,%s,%s,%d,%d,%.6g,%.6g\n", epoch, event->group == 'H' ? "hunter" : "prey",
+                    event->type == 'H' ? "hall_of_fame" : (event->type == 'M' ? "mutated_copy" : "copy"),
+                    event->target, event->source, event->target_fitness, event->source_fitness);
+        }
+        fflush(evolution_log);
     }
     if(epoch % SAVE_EVERY_EPOCHS == 0) persistence_save_checkpoint(epoch);
 }
@@ -165,7 +152,8 @@ static bool read_header(const char* path, checkpoint_header* header){
     if(f == NULL) return false;
     bool ok = fread(header, sizeof(*header), 1, f) == 1
         && memcmp(header->magic, CHECKPOINT_MAGIC, sizeof(header->magic)) == 0
-        && header->version == CHECKPOINT_VERSION;
+        && (header->version == 1 || header->version == CHECKPOINT_VERSION)
+        && header->hunter_count >= 1 && header->count_agents > header->hunter_count;
     fclose(f);
     return ok;
 }
@@ -221,7 +209,7 @@ void persistence_select_start(void){
         if(listed == 0) printf("Gespeicherte Netze (%s):\n", PERSIST_DIR);
         printf("  [%d] %s | Epoche %d | %d Agenten, %d Jaeger | Netz %dx%d | Rekord %.4f | Hunter-AVG %.4f | Prey-AVG %.4f\n",
                listed + 1, names[i], h->epoch, h->count_agents, h->hunter_count, h->nn_hidden, h->nn_layers,
-               h->record, h->hunter_hof_avg, h->prey_hof_avg);
+               h->record, h->hunter_avg, h->prey_avg);
         listed++;
     }
     for(int i = 0; i < name_count; i++) free(names[i]);
@@ -246,41 +234,80 @@ void persistence_select_start(void){
     }
 }
 
+static bool read_hall_of_fame(FILE* f, hall_of_fame* hof, int count){
+    checkpoint_net_info info;
+    double* params = malloc(sizeof(double) * (size_t)nn_param_count);
+    if(params == NULL) return false;
+    bool ok = true;
+    hof->count = 0;
+    for(int i = 0; ok && i < count; i++){
+        ok = read_params(f, params, &info);
+        if(!ok || i >= HOF_SIZE) continue;
+        memcpy(hof->brains[i].p, params, sizeof(double) * (size_t)nn_param_count);
+        hof->fitness[i] = info.score;
+        hof->epoch[i] = info.number;
+        hof->count = i + 1;
+    }
+    free(params);
+    return ok;
+}
+
+// Verteilt gespeicherte Netze einer Gruppe reihum auf die Agenten der Gruppe (auch bei anderer Agentenzahl).
+static void assign_group(neural_net* dest, int first, int count, const double* saved, int saved_first, int saved_count){
+    for(int i = 0; i < count; i++){
+        const double* source = saved + (size_t)(saved_first + i % saved_count) * (size_t)nn_param_count;
+        memcpy(dest[first + i].p, source, sizeof(double) * (size_t)nn_param_count);
+    }
+}
+
 static bool load_checkpoint(const char* path){
     checkpoint_header header;
     if(!read_header(path, &header) || header.param_count != nn_param_count) return false;
     FILE* f = fopen(path, "rb");
     if(f == NULL) return false;
-    bool ok = _fseeki64(f, (long long)sizeof(header), SEEK_SET) == 0;
+    int saved_hunters = header.hunter_count;
+    int saved_preys = header.count_agents - header.hunter_count;
+    int prey_count = COUNT_AGENTS - HUNTER_COUNT;
     checkpoint_net_info info;
-    neural_net* net = malloc(sizeof(neural_net));
-    if(net == NULL){ fclose(f); return false; }
-
-    for(int group = 0; ok && group < 2; group++){
-        hunter_hof_entry* hof = group == 0 ? hunter_hof : prey_hof;
-        for(int i = 0; ok && i < header.hof_size; i++){
-            ok = read_net(f, net, &info);
-            if(!ok || i >= HOF_SIZE) continue;
-            memcpy(hof[i].brain.p, net->p, sizeof(double) * (size_t)nn_param_count);
-            hof[i].origin = (char)info.origin;
-            hof[i].score_sum = 0.0;
-            hof[i].descendant_count = 0;
-        }
-    }
-    ok = ok && skip_nets(f, header.hunter_queue_count + header.prey_queue_count + (header.all_time_best_valid ? 1 : 0) + header.count_agents, header.param_count);
-
+    double* saved = malloc(sizeof(double) * (size_t)header.count_agents * (size_t)nn_param_count);
+    bool ok = saved != NULL && _fseeki64(f, (long long)sizeof(header), SEEK_SET) == 0;
     bool critics_loaded = false;
-    if(ok && header.count_agents == COUNT_AGENTS && header.hunter_count == HUNTER_COUNT){
-        for(int i = 0; ok && i < COUNT_AGENTS; i++){
-            ok = read_net(f, net, &info);
-            if(ok) memcpy(critics[i].p, net->p, sizeof(double) * (size_t)nn_param_count);
+
+    if(ok && header.version == 1){
+        // Altes Format: die Hall of Fame war die Population, aus der alle Agenten geklont wurden.
+        ok = read_hall_of_fame(f, &hunter_hof, header.hof_size) && read_hall_of_fame(f, &prey_hof, header.hof_size);
+        if(ok && hunter_hof.count > 0 && prey_hof.count > 0){
+            for(int i = 0; i < HUNTER_COUNT; i++) copy_brain(&brains[i], &hunter_hof.brains[i % hunter_hof.count]);
+            for(int i = 0; i < prey_count; i++) copy_brain(&brains[HUNTER_COUNT + i], &prey_hof.brains[i % prey_hof.count]);
+        } else {
+            ok = false;
         }
-        critics_loaded = ok;
+        hunter_hof.count = 0;
+        prey_hof.count = 0;
+        ok = ok && skip_nets(f, header.hunter_hof_count + header.prey_hof_count + (header.all_time_best_valid ? 1 : 0) + header.count_agents, header.param_count);
+        if(ok && header.count_agents == COUNT_AGENTS && header.hunter_count == HUNTER_COUNT){
+            for(int i = 0; ok && i < COUNT_AGENTS; i++) ok = read_params(f, critics[i].p, &info);
+            critics_loaded = ok;
+        }
+    } else if(ok){
+        ok = read_hall_of_fame(f, &hunter_hof, header.hunter_hof_count) && read_hall_of_fame(f, &prey_hof, header.prey_hof_count);
+        for(int i = 0; ok && i < header.count_agents; i++) ok = read_params(f, saved + (size_t)i * (size_t)nn_param_count, &info);
+        if(ok){
+            assign_group(brains, 0, HUNTER_COUNT, saved, 0, saved_hunters);
+            assign_group(brains, HUNTER_COUNT, prey_count, saved, saved_hunters, saved_preys);
+        }
+        for(int i = 0; ok && i < header.count_agents; i++) ok = read_params(f, saved + (size_t)i * (size_t)nn_param_count, &info);
+        if(ok){
+            assign_group(critics, 0, HUNTER_COUNT, saved, 0, saved_hunters);
+            assign_group(critics, HUNTER_COUNT, prey_count, saved, saved_hunters, saved_preys);
+            critics_loaded = true;
+        }
     }
-    free(net);
+    free(saved);
     fclose(f);
     if(ok){
-        printf("  Netze geladen: %s (Hall of Fame%s)\n", path, critics_loaded ? " + Critics" : ", Critics neu wegen anderer Agentenzahl");
+        printf("  Netze geladen: %s (%d Hunter, %d Preys%s, Hall of Fame %d/%d)\n", path, saved_hunters, saved_preys,
+               critics_loaded ? " mit Critics" : ", Critics neu", hunter_hof.count, prey_hof.count);
     }
     return ok;
 }
@@ -317,7 +344,8 @@ void persistence_begin_session(unsigned seed){
     if(info != NULL){
         fprintf(info, "start=%s\nseed=%u\nloaded_checkpoint=%s\n", stamp, seed, loaded ? selected_checkpoint : "");
         fprintf(info, "nn_input=%d\nnn_output=%d\nnn_hidden=%d\nnn_layers=%d\nnn_param_count=%d\n", NN_INPUT, NN_OUTPUT, NN_HIDDEN_RT, NN_LAYERS_RT, nn_param_count);
-        fprintf(info, "hof_size=%d\nhof_queue_size=%d\nstichproben_groesse=%d\nmerz_faktor=%g\n", HOF_SIZE, HOF_QUEUE_SIZE, STICHPROBEN_GROESSE, MERZ_FAKTOR);
+        fprintf(info, "hof_size=%d\nstichproben_groesse=%d\nmerz_faktor=%g\nmutation_strength=%g\nhof_epoch_probability=%g\n", HOF_SIZE, STICHPROBEN_GROESSE, MERZ_FAKTOR, MUTATION_STRENGTH, HOF_EPOCH_PROBABILITY);
+        fprintf(info, "step_reward=%g\ncatch_reward=%g\nrarity_bonus=%g\nfirst_contact_bonus=%g\nassist_bonus=%g\nassist_cap=%d\nhunter_move_reward=%g\naction_z_clip=%g\n", STEP_REWARD, CATCH_REWARD, RARITY_BONUS, FIRST_CONTACT_BONUS, ASSIST_BONUS, ASSIST_CAP, HUNTER_MOVE_REWARD, ACTION_Z_CLIP);
         fprintf(info, "rl_gamma=%g\nactor_lr=%g\ncritic_lr=%g\naction_std=%g\nvalue_clip=%g\ngrad_clip=%g\n", RL_GAMMA, ACTOR_LR, CRITIC_LR, ACTION_STD, VALUE_CLIP, GRAD_CLIP);
         fprintf(info, "dt=%g\nmax_steps_per_epoch=%d\nsight_radius=%g\nbody_radius=%g\nborder_length=%g\neat_tolerance=%g\n", DT, MAX_STEPS_PER_EPOCH, SIGHT_RADIUS, BODY_RADIUS, BORDER_LENGTH, EAT_TOLERANCE);
         fprintf(info, "start_steps_per_epoch=%d\nsave_every_epochs=%d\n", START_STEPS_PER_EPOCH, SAVE_EVERY_EPOCHS);
@@ -326,13 +354,13 @@ void persistence_begin_session(unsigned seed){
 
     snprintf(path, sizeof(path), "%s/training_log.csv", session_dir);
     training_log = fopen(path, "w");
-    if(training_log != NULL) fprintf(training_log, "epoch,steps,seconds,record,best_hunter_score,hunter_hof_avg,prey_hof_avg,actor_loss,critic_loss,updates,action_std,alive_prey,hunters_culled,preys_culled,hunter_queue_count,prey_queue_count,rendered,prey_only_mode,step_limit\n");
+    if(training_log != NULL) fprintf(training_log, "epoch,steps,step_limit,seconds,epoch_kind,catch_fraction,record,best_hunter_score,hunter_avg,prey_avg,actor_loss,critic_loss,updates,action_std,alive_prey,hunters_culled,preys_culled,hunter_generation,prey_generation,hunter_hof_count,prey_hof_count,rendered,prey_only_mode\n");
     snprintf(path, sizeof(path), "%s/agents_log.csv", session_dir);
     agents_log = fopen(path, "w");
-    if(agents_log != NULL) fprintf(agents_log, "epoch,agent,role,hof_parent,score,alive\n");
-    snprintf(path, sizeof(path), "%s/hof_log.csv", session_dir);
-    hof_log = fopen(path, "w");
-    if(hof_log != NULL) fprintf(hof_log, "epoch,group,slot,origin,score_sum,descendant_count\n");
+    if(agents_log != NULL) fprintf(agents_log, "epoch,agent,role,frozen,score,fitness,alive\n");
+    snprintf(path, sizeof(path), "%s/evolution_log.csv", session_dir);
+    evolution_log = fopen(path, "w");
+    if(evolution_log != NULL) fprintf(evolution_log, "epoch,group,type,target,source,target_fitness,source_fitness\n");
     printf("  Session-Ordner: %s (Checkpoint alle %d Epochen)\n", session_dir, SAVE_EVERY_EPOCHS);
 }
 
@@ -341,6 +369,6 @@ void persistence_end_session(int last_epoch){
     if(last_epoch > 0 && last_epoch != last_saved_epoch) persistence_save_checkpoint(last_epoch);
     if(training_log != NULL) fclose(training_log);
     if(agents_log != NULL) fclose(agents_log);
-    if(hof_log != NULL) fclose(hof_log);
-    training_log = agents_log = hof_log = NULL;
+    if(evolution_log != NULL) fclose(evolution_log);
+    training_log = agents_log = evolution_log = NULL;
 }

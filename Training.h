@@ -5,13 +5,6 @@
 #include "Config.h"
 #include "NeuralLogic.h"
 
-typedef struct hunter_hof_entry {
-    neural_net brain;
-    double score_sum;
-    int descendant_count;
-    char origin;
-} hunter_hof_entry;
-
 typedef struct rl_transition{
     double input[NN_INPUT];
     double mean[NN_OUTPUT];
@@ -19,40 +12,47 @@ typedef struct rl_transition{
     double next_input[NN_INPUT];
 } rl_transition;
 
-extern double agents_per_time;
-extern double capt_history[MAX_EPOCH_HISTORY];
-extern double hof_avg_history[MAX_EPOCH_HISTORY];
-extern double prey_hof_avg_history[MAX_EPOCH_HISTORY];
-extern double prey_hof_graph_scale;
-extern int capt_history_count;
+typedef struct hall_of_fame{
+    neural_net brains[HOF_SIZE];
+    double fitness[HOF_SIZE];
+    int epoch[HOF_SIZE];
+    int count;
+} hall_of_fame;
 
-extern bool last_epoch_culled;
-extern bool last_epoch_prey_culled;
-extern double last_epoch_hof_avg;
-extern double last_epoch_prey_hof_avg;
+typedef enum { EPOCH_NORMAL, EPOCH_HOF_HUNTERS, EPOCH_HOF_PREYS } epoch_kind;
+
+typedef struct evolution_event{
+    char group;
+    char type;
+    int target;
+    int source;
+    double target_fitness;
+    double source_fitness;
+} evolution_event;
+
+extern neural_net critics[MAX_COUNT_AGENTS];
+extern hall_of_fame hunter_hof;
+extern hall_of_fame prey_hof;
+extern bool agent_frozen[MAX_COUNT_AGENTS];
+extern double agent_fitness[MAX_COUNT_AGENTS];
+
+extern epoch_kind last_epoch_kind;
+extern int last_epoch_steps;
+extern int current_step_limit;
 extern int last_epoch_rl_updates;
 extern double last_epoch_actor_loss;
 extern double last_epoch_critic_loss;
-
-extern int last_epoch_steps;
-extern int current_step_limit;
-extern double capt;
-
-extern neural_net critics[MAX_COUNT_AGENTS];
-extern hunter_hof_entry hunter_hof[HOF_SIZE];
-extern hunter_hof_entry prey_hof[HOF_SIZE];
-extern neural_net hunter_hof_queue[HOF_QUEUE_SIZE];
-extern double hunter_hof_queue_scores[HOF_QUEUE_SIZE];
-extern char hunter_hof_queue_origins[HOF_QUEUE_SIZE];
-extern int hof_queue_write;
-extern int hof_queue_count;
-extern neural_net prey_hof_queue[HOF_QUEUE_SIZE];
-extern double prey_hof_queue_scores[HOF_QUEUE_SIZE];
-extern char prey_hof_queue_origins[HOF_QUEUE_SIZE];
-extern int prey_hof_queue_write;
-extern int prey_hof_queue_count;
-extern neural_net all_time_best_hunter_brain;
-extern bool all_time_best_hunter_brain_valid;
+extern double last_epoch_catch_fraction;
+extern double last_epoch_hunter_avg;
+extern double last_epoch_prey_avg;
+extern double best_hunter_score;
+extern double record_hunter_score;
+extern bool last_epoch_culled;
+extern bool last_epoch_prey_culled;
+extern int hunter_generation;
+extern int prey_generation;
+extern evolution_event evolution_events[2 * MAX_COUNT_AGENTS];
+extern int evolution_event_count;
 
 void init_training(void);
 void epoche(int epoch, bool render);
