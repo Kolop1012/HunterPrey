@@ -12,6 +12,13 @@ typedef struct neural_net{
     double p[NN_MAX_PARAMS];
 }neural_net;
 
+// Adam-Momente (m, v) je Netz, nn_param_count Eintraege; t = Anzahl bisheriger Updates.
+typedef struct adam_state{
+    double* m;
+    double* v;
+    long long t;
+}adam_state;
+
 extern int NN_HIDDEN_RT;
 extern int NN_LAYERS_RT;
 extern int nn_off_w_h;
@@ -44,9 +51,12 @@ void copy_brain(neural_net* dest, const neural_net* src);
 
 void forward_brain_cached(neural_net* brain, double input[NN_INPUT], double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN], double output[NN_OUTPUT]);
 void forward_brain(neural_net* brain, double input[NN_INPUT], double output[NN_OUTPUT]);
-void backprop_brain(neural_net* brain, double input[NN_INPUT], double d_output[NN_OUTPUT], double lr);
+void adam_alloc(adam_state* state);
+void adam_reset(adam_state* state);
+void adam_copy(adam_state* dest, const adam_state* src);
+void backprop_brain(neural_net* brain, adam_state* adam, double input[NN_INPUT], double d_output[NN_OUTPUT], double lr);
 double critic_value(neural_net* critic, double input[NN_INPUT]);
-double train_critic(neural_net* critic, double input[NN_INPUT], double target_value, double* value_before);
-double train_actor(neural_net* actor, double input[NN_INPUT], double mean[NN_OUTPUT], double action[NN_OUTPUT], double advantage);
+double train_critic(neural_net* critic, adam_state* adam, double input[NN_INPUT], double target_value, double* value_before);
+double train_actor(neural_net* actor, adam_state* adam, double input[NN_INPUT], double mean[NN_OUTPUT], double action[NN_OUTPUT], double advantage);
 
 #endif

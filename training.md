@@ -42,6 +42,7 @@ The **score** of an agent is the sum of these rewards over the epoch.
 Ring buffer of `RL_N_STEP` transitions per agent (default 10); the oldest is trained when the buffer is full:
 
 - **Target:** n-step return + `gamma^n V(s_n)`, no bootstrap after a terminal transition (prey caught, or all preys caught). The step limit is not terminal.
+- **Optimiser:** Adam per sample (`ADAM_BETA1/2/EPS`, step size `ACTOR_LR` / `CRITIC_LR`, 0.001), with bias correction. Every actor and every critic has its own moments (`adam_state`); on evolution they are copied together with the network.
 - **Critic:** output 0 x `VALUE_CLIP` (5), squared error, `CRITIC_LR`.
 - **Advantage:** target - V(s), divided by a running RMS of the agent's advantages. The actor step size therefore does not depend on the reward scale.
 - **Actor:** output gradient `-A x z x (std / ACTION_STD)` with `z = (action - mean) / std` clipped to +-`ACTION_Z_CLIP`. Steps shrink together with the exploration noise.
@@ -76,6 +77,6 @@ Ring buffer of `RL_N_STEP` transitions per agent (default 10); the oldest is tra
 ## Known limits
 
 - Tuned by short runs on 60 agents only (constants in `Config.h` are first guesses that worked there). Long runs and 500 agents are untested.
-- The learner is plain per-sample SGD per agent. It learns slowly; with only a few hunters each one sees little data. A better optimiser (Adam) or shared experience within a group would be the next step.
+- The learner is per-sample Adam per agent (batch size 1, so the gradient is noisy). With only a few hunters each one sees little data; shared experience within a group or mini-batches would be the next step. Adam moments are not saved in checkpoints and restart at zero after loading.
 - `RL_N_STEP` should stay small (about 10). With 100 the effect of a single action drowns in the noise of the following steps.
 - Hunters and preys have the same top speed by default; a single hunter cannot run down a prey that flees well.

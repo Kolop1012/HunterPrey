@@ -9,6 +9,8 @@
 #include "Training.h"
 
 neural_net critics[MAX_COUNT_AGENTS];
+static adam_state actor_adam[MAX_COUNT_AGENTS];
+static adam_state critic_adam[MAX_COUNT_AGENTS];
 hall_of_fame hunter_hof;
 hall_of_fame prey_hof;
 bool agent_frozen[MAX_COUNT_AGENTS];
@@ -83,11 +85,11 @@ static void train_n_step_transition(int agent_index, int start, int count){
     rl_transition* last = &buffer[last_index];
     if(!(flags[last_index] & TRANSITION_TERMINAL)) target_value += discount * critic_value(&critics[agent_index], last->next_input);
     double current_value;
-    train_stats[agent_index].critic_loss += train_critic(&critics[agent_index], first->input, target_value, &current_value);
+    train_stats[agent_index].critic_loss += train_critic(&critics[agent_index], &critic_adam[agent_index], first->input, target_value, &current_value);
     double advantage = target_value - current_value;
     double* mean_square = &advantage_scale[agent_index].mean_square;
     *mean_square += ADVANTAGE_EMA * (advantage * advantage - *mean_square);
-    train_actor(agents[agent_index].brain, first->input, first->mean, first->action, advantage / sqrt(*mean_square + 1e-8));
+    train_actor(agents[agent_index].brain, &actor_adam[agent_index], first->input, first->mean, first->action, advantage / sqrt(*mean_square + 1e-8));
     train_stats[agent_index].actor_loss += fabs(advantage);
     flags[start] = 0;
     train_stats[agent_index].updates++;
@@ -250,6 +252,8 @@ static bool evolve_group(char group, int first, int count, hall_of_fame* hof, in
         bool mutate = (k % 2) == 1;
         copy_brain(&brains[target], &brains[source]);
         copy_brain(&critics[target], &critics[source]);
+        adam_copy(&actor_adam[target], &actor_adam[source]);
+        adam_copy(&critic_adam[target], &critic_adam[source]);
         advantage_scale[target].mean_square = advantage_scale[source].mean_square;
         if(mutate) mutate_brain(&brains[target], MUTATION_STRENGTH);
         add_evolution_event(group, mutate ? 'M' : 'C', target, source, fitness_sum[target] / samples, fitness_sum[source] / samples);
@@ -305,6 +309,8 @@ static void end_training_epoch(int epoch){
 void init_training(void){
     for(int i = 0; i < COUNT_AGENTS; i++){
         randomize_brain(&critics[i]);
+        adam_alloc(&actor_adam[i]);
+        adam_alloc(&critic_adam[i]);
         advantage_scale[i].mean_square = 1.0;
         fitness_sum[i] = 0.0;
         agent_fitness[i] = 0.0;

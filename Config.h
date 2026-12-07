@@ -27,9 +27,9 @@
 #define MAX_EPOCH_HISTORY 10000
 #define HOF_SIZE 16               // Hall of Fame: gespeicherte Champions pro Gruppe, Gegner in HOF-Epochen
 
-#define STICHPROBEN_GROESSE 8     // Epochen pro Generation (Fitness-Stichproben je Agent vor der Selektion)
-#define MERZ_FAKTOR 0.25          // Anteil der schlechtesten Agenten einer Gruppe, der pro Generation ersetzt wird
-#define MUTATION_STRENGTH 0.02    // jede zweite Kopie wird mit dieser Staerke mutiert
+#define STICHPROBEN_GROESSE 3     // Epochen pro Generation (Fitness-Stichproben je Agent vor der Selektion)
+#define MERZ_FAKTOR 0.75          // Anteil der schlechtesten Agenten einer Gruppe, der pro Generation ersetzt wird
+#define MUTATION_STRENGTH 0.01    // jede zweite Kopie wird mit dieser Staerke mutiert
 #define HOF_EPOCH_PROBABILITY 0.2 // Anteil der Epochen, in denen eine Gruppe komplett aus HOF-Netzen besteht
 
 // Rewards (alle in der Groessenordnung 1, damit sie in den Wertebereich des Critics passen)
@@ -55,8 +55,11 @@
 #define NN_MAX_HIDDEN  64  // Max Neuronen pro Hidden Layer (Struct-Groesse)
 #define NN_MAX_LAYERS   5  // Max Anzahl Hidden Layer (Struct-Groesse)
 #define RL_GAMMA 0.99
-#define ACTOR_LR 0.01
-#define CRITIC_LR 0.01           // der Critic-Fehler wird in Einheiten von VALUE_CLIP gemessen
+#define ACTOR_LR 0.001           // Adam-Schrittweite
+#define ADAM_BETA1 0.9
+#define ADAM_BETA2 0.999
+#define ADAM_EPS 1e-8
+#define CRITIC_LR 0.001          // der Critic-Fehler wird in Einheiten von VALUE_CLIP gemessen
 #define ACTION_STD 0.20          // Exploration in Epoche 1
 #define ACTION_STD_MIN 0.10      // Exploration ab der Action-STD Cutoff Epoche
 #define VALUE_CLIP 5.0
