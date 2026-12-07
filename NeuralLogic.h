@@ -12,10 +12,12 @@ typedef struct neural_net{
     double p[NN_MAX_PARAMS];
 }neural_net;
 
-// Adam-Momente (m, v) je Netz, nn_param_count Eintraege; t = Anzahl bisheriger Updates.
+// Adam-Momente (m, v) und Mini-Batch-Gradient (g) je Netz, nn_param_count Eintraege; t = Anzahl bisheriger Updates.
 typedef struct adam_state{
     double* m;
     double* v;
+    double* g;          // aufsummierter Gradient des laufenden Mini-Batches
+    int batch_count;    // Samples im laufenden Mini-Batch
     long long t;
 }adam_state;
 
@@ -53,6 +55,7 @@ void forward_brain_cached(neural_net* brain, double input[NN_INPUT], double hidd
 void forward_brain(neural_net* brain, double input[NN_INPUT], double output[NN_OUTPUT]);
 void adam_alloc(adam_state* state);
 void adam_reset(adam_state* state);
+void adam_flush(neural_net* brain, adam_state* state, double lr);
 void adam_copy(adam_state* dest, const adam_state* src);
 void backprop_brain(neural_net* brain, adam_state* adam, double input[NN_INPUT], double d_output[NN_OUTPUT], double lr);
 double critic_value(neural_net* critic, double input[NN_INPUT]);

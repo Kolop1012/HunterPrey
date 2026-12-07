@@ -276,6 +276,8 @@ static void end_training_epoch(int epoch){
     }
     free_n_step_buffers();
     for(int i = 0; i < COUNT_AGENTS; i++){
+        adam_flush(&brains[i], &actor_adam[i], ACTOR_LR);
+        adam_flush(&critics[i], &critic_adam[i], CRITIC_LR);
         last_epoch_actor_loss += train_stats[i].actor_loss;
         last_epoch_critic_loss += train_stats[i].critic_loss;
         last_epoch_rl_updates += (int)train_stats[i].updates;

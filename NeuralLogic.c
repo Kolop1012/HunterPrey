@@ -143,43 +143,52 @@ static inline void add_scaled(double* restrict dest, const double* restrict x, d
     for(int i = 0; i < n; i++) dest[i] += factor * x[i];
 }
 
-static inline void set_scaled(double* restrict dest, const double* restrict x, double factor, int n){
-    for(int i = 0; i < n; i++) dest[i] = factor * x[i];
+static void zero_gradient(adam_state* state){
+    memset(state->g, 0, sizeof(double) * (size_t)nn_param_count);
+    state->batch_count = 0;
 }
-
-static _Thread_local neural_net gradient_net;
 
 void adam_alloc(adam_state* state){
     state->m = calloc((size_t)nn_param_count, sizeof(double));
     state->v = calloc((size_t)nn_param_count, sizeof(double));
+    state->g = calloc((size_t)nn_param_count, sizeof(double));
     state->t = 0;
+    state->batch_count = 0;
 }
 
 void adam_reset(adam_state* state){
     memset(state->m, 0, sizeof(double) * (size_t)nn_param_count);
     memset(state->v, 0, sizeof(double) * (size_t)nn_param_count);
     state->t = 0;
+    zero_gradient(state);
 }
 
 void adam_copy(adam_state* dest, const adam_state* src){
     memcpy(dest->m, src->m, sizeof(double) * (size_t)nn_param_count);
     memcpy(dest->v, src->v, sizeof(double) * (size_t)nn_param_count);
     dest->t = src->t;
+    zero_gradient(dest);
 }
 
-static void adam_apply(neural_net* brain, adam_state* state, const double* grad, double lr){
+// Ein Adam-Schritt mit dem Mittel der gesammelten Mini-Batch-Gradienten.
+void adam_flush(neural_net* brain, adam_state* state, double lr){
+    if(state->batch_count <= 0) return;
     state->t++;
     double correction1 = 1.0 - pow(ADAM_BETA1, (double)state->t);
     double correction2 = 1.0 - pow(ADAM_BETA2, (double)state->t);
     double step = lr * sqrt(correction2) / correction1;
+    double inverse_count = 1.0 / (double)state->batch_count;
     double* restrict w = brain->p;
     double* restrict m = state->m;
     double* restrict v = state->v;
+    double* restrict g = state->g;
     for(int i = 0; i < nn_param_count; i++){
-        m[i] += (1.0 - ADAM_BETA1) * (grad[i] - m[i]);
-        v[i] += (1.0 - ADAM_BETA2) * (grad[i] * grad[i] - v[i]);
+        double grad = g[i] * inverse_count;
+        m[i] += (1.0 - ADAM_BETA1) * (grad - m[i]);
+        v[i] += (1.0 - ADAM_BETA2) * (grad * grad - v[i]);
         w[i] -= step * m[i] / (sqrt(v[i]) + ADAM_EPS);
     }
+    zero_gradient(state);
 }
 
 static void forward_outputs(const neural_net* brain, const double input[NN_INPUT], double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN], double output[NN_OUTPUT], int n_out){
@@ -207,7 +216,7 @@ void forward_brain(neural_net* brain, double input[NN_INPUT], double output[NN_O
 }
 
 static void backprop_outputs(neural_net* brain, adam_state* adam, const double input[NN_INPUT], double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN], const double output[NN_OUTPUT], const double d_output[NN_OUTPUT], double lr, int n_out){
-    neural_net* g = &gradient_net;
+    neural_net* g = (neural_net*)adam->g;
     int H = NN_HIDDEN_RT, L = NN_LAYERS_RT;
     double out_delta[NN_OUTPUT];
     double hidden_delta[NN_MAX_LAYERS][NN_MAX_HIDDEN];
@@ -223,22 +232,21 @@ static void backprop_outputs(neural_net* brain, adam_state* adam, const double i
         for(int next = 0; next < H; next++) add_scaled(hidden_delta[l], &NN_W_H(brain, l, next, 0), hidden_delta[l+1][next], H);
         for(int h = 0; h < H; h++) hidden_delta[l][h] *= 1.0 - hidden[l][h] * hidden[l][h];
     }
-    for(int o = 0; o < NN_OUTPUT; o++){
-        NN_B_OUT(g, o) = o < n_out ? out_delta[o] : 0.0;
-        if(o < n_out) set_scaled(&NN_W_OUT(g, o, 0), hidden[L-1], out_delta[o], H);
-        else memset(&NN_W_OUT(g, o, 0), 0, sizeof(double) * (size_t)H);
+    for(int o = 0; o < n_out; o++){
+        NN_B_OUT(g, o) += out_delta[o];
+        add_scaled(&NN_W_OUT(g, o, 0), hidden[L-1], out_delta[o], H);
     }
     for(int l = L - 1; l >= 1; l--){
         for(int h = 0; h < H; h++){
-            NN_B_H(g, l, h) = hidden_delta[l][h];
-            set_scaled(&NN_W_H(g, l-1, h, 0), hidden[l-1], hidden_delta[l][h], H);
+            NN_B_H(g, l, h) += hidden_delta[l][h];
+            add_scaled(&NN_W_H(g, l-1, h, 0), hidden[l-1], hidden_delta[l][h], H);
         }
     }
     for(int h = 0; h < H; h++){
-        NN_B_H(g, 0, h) = hidden_delta[0][h];
-        set_scaled(&NN_W_IN(g, h, 0), input, hidden_delta[0][h], NN_INPUT);
+        NN_B_H(g, 0, h) += hidden_delta[0][h];
+        add_scaled(&NN_W_IN(g, h, 0), input, hidden_delta[0][h], NN_INPUT);
     }
-    adam_apply(brain, adam, g->p, lr);
+    if(++adam->batch_count >= ADAM_BATCH) adam_flush(brain, adam, lr);
 }
 
 void backprop_brain(neural_net* brain, adam_state* adam, double input[NN_INPUT], double d_output[NN_OUTPUT], double lr){

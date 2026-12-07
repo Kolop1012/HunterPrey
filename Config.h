@@ -12,13 +12,13 @@
 #define START_EPOCHS 500
 #define MAX_COUNT_AGENTS 500
 
-#define MAX_STEPS_PER_EPOCH 5000
+#define MAX_STEPS_PER_EPOCH 1000
 #define START_STEPS_PER_EPOCH 100 // Schrittlimit in Epoche 1, steigt bis zur Action-STD Cutoff Epoche linear auf MAX_STEPS_PER_EPOCH
 
 #define DT 0.01
 
 
-#define EAT_TOLERANCE (1.0 * BODY_RADIUS)
+#define EAT_TOLERANCE (0.05 * BODY_RADIUS)
 #define START_RENDER_AFTER_EPOCH 100
 #define WINDOW_WIDTH 2100
 #define WINDOW_HEIGHT 1100
@@ -56,6 +56,7 @@
 #define NN_MAX_LAYERS   5  // Max Anzahl Hidden Layer (Struct-Groesse)
 #define RL_GAMMA 0.99
 #define ACTOR_LR 0.001           // Adam-Schrittweite
+#define ADAM_BATCH 16            // Samples je Adam-Schritt (Mini-Batch pro Agent)
 #define ADAM_BETA1 0.9
 #define ADAM_BETA2 0.999
 #define ADAM_EPS 1e-8
