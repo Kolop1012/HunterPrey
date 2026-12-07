@@ -20,6 +20,7 @@ int main(){
     init_agents();
     init_training();
     persistence_begin_session(seed);
+    render_init_dashboard();
 
     for(int e = 0; e < EPOCHS; e++){
         process_global_hotkeys();
@@ -41,7 +42,9 @@ int main(){
                e + 1, agents_per_time, last_epoch_hof_avg, last_epoch_prey_hof_avg, last_epoch_actor_loss, last_epoch_critic_loss, last_epoch_rl_updates,
                culled_str);
         persistence_log_epoch(e + 1, epoch_seconds, render);
+        dashboard_record_epoch(e + 1, epoch_seconds, render);
     }
+    render_dashboard();
     persistence_end_session(EPOCHS);
 
 

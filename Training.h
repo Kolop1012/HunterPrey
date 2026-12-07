@@ -35,6 +35,7 @@ extern double last_epoch_actor_loss;
 extern double last_epoch_critic_loss;
 
 extern int last_epoch_steps;
+extern int current_step_limit;
 extern double capt;
 
 extern neural_net critics[MAX_COUNT_AGENTS];

@@ -66,6 +66,7 @@ double last_epoch_prey_hof_avg = 0.0;
 static bool last_epoch_prey_beat_avg = false;
 int last_epoch_rl_updates = 0;
 int last_epoch_steps = 0;
+int current_step_limit = MAX_STEPS_PER_EPOCH;
 double last_epoch_actor_loss = 0.0;
 double last_epoch_critic_loss = 0.0;
 
@@ -220,6 +221,16 @@ static void sort_hof_worst_first(hunter_hof_entry* hof, int sorted[HOF_SIZE]){
     }
 }
 
+static double hof_avg_all(const hunter_hof_entry* hof){
+    double total_score = 0.0;
+    int total_descendants = 0;
+    for(int i = 0; i < HOF_SIZE; i++){
+        total_score += hof[i].score_sum;
+        total_descendants += hof[i].descendant_count;
+    }
+    return total_descendants > 0 ? total_score / (double)total_descendants : 0.0;
+}
+
 static void update_hunter_hof_from_rl(void){
     if(HUNTER_COUNT <= 0) return;
     double hof_total_score = 0.0;
@@ -229,7 +240,6 @@ static void update_hunter_hof_from_rl(void){
         hof_total_descendants += hunter_hof[i].descendant_count;
     }
     double hof_avg = hof_total_descendants > 0 ? hof_total_score / (double)hof_total_descendants : -1e30;
-    last_epoch_hof_avg = hof_total_descendants > 0 ? hof_avg : 0.0;
 
     for(int h = 0; h < HUNTER_COUNT; h++){
         int parent_idx = agents[h].hof_parent_index;
@@ -238,6 +248,7 @@ static void update_hunter_hof_from_rl(void){
             hunter_hof[parent_idx].descendant_count++;
         }
     }
+    last_epoch_hof_avg = hof_avg_all(hunter_hof);
 
     int best_h = 0;
     for(int h = 1; h < HUNTER_COUNT; h++){
@@ -368,7 +379,6 @@ static void update_prey_hof_from_rl(void){
         hof_total_descendants += prey_hof[i].descendant_count;
     }
     double hof_avg = hof_total_descendants > 0 ? hof_total_score / (double)hof_total_descendants : -1e30;
-    last_epoch_prey_hof_avg = hof_total_descendants > 0 ? hof_avg : 0.0;
 
     for(int i = HUNTER_COUNT; i < COUNT_AGENTS; i++){
         int parent_idx = agents[i].hof_parent_index;
@@ -377,6 +387,7 @@ static void update_prey_hof_from_rl(void){
             prey_hof[parent_idx].descendant_count++;
         }
     }
+    last_epoch_prey_hof_avg = hof_avg_all(prey_hof);
 
     int best_p = HUNTER_COUNT;
     for(int i = HUNTER_COUNT + 1; i < COUNT_AGENTS; i++){
@@ -512,6 +523,12 @@ static bool begin_training_epoch(int epoch){
         current_action_std = 0.20 - (0.20 - 0.01) * (double)(epoch - 1) / (double)(ACTION_STD_CUTOFF_EPOCH - 1);
     } else {
         current_action_std = 0.01;
+    }
+    int start_steps = START_STEPS_PER_EPOCH < MAX_STEPS_PER_EPOCH ? START_STEPS_PER_EPOCH : MAX_STEPS_PER_EPOCH;
+    if(ACTION_STD_CUTOFF_EPOCH > 1 && epoch <= ACTION_STD_CUTOFF_EPOCH){
+        current_step_limit = start_steps + (int)((double)(MAX_STEPS_PER_EPOCH - start_steps) * (double)(epoch - 1) / (double)(ACTION_STD_CUTOFF_EPOCH - 1));
+    } else {
+        current_step_limit = MAX_STEPS_PER_EPOCH;
     }
 
     last_epoch_actor_loss = 0.0;
@@ -674,7 +691,7 @@ void epoche(int epoch, bool render){ //parameter gegebenenfalls anpassen
     if(!begin_training_epoch(epoch)) return;
 
     int step = 0;
-    while(alive_prey > 1 && step < MAX_STEPS_PER_EPOCH && (!render || !skip_current_epoch)){
+    while(alive_prey > 1 && step < current_step_limit && (!render || !skip_current_epoch)){
         process_global_hotkeys();
         if(force_render && !render) break;
 

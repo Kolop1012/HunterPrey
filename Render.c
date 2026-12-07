@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <math.h>
 #include <string.h>
+#include <wchar.h>
 #include <windows.h>
 #include "Config.h"
 #include "Simulation.h"
@@ -9,6 +10,7 @@
 #include "Render.h"
 
 static HWND render_window = NULL;
+static HWND dashboard_window = NULL;
 bool render_running = true;
 bool skip_current_epoch = false;
 bool force_render = false;
@@ -18,6 +20,8 @@ int mouse_screen_x = 0;
 int mouse_screen_y = 0;
 int controlled_prey_index = -1;
 bool mouse_right_held = false;
+
+static void pump_windows(void);
 
 static void toggle_render_mode(void){
     force_render = !force_render;
@@ -34,44 +38,18 @@ void process_global_hotkeys(void){
     bool v_now = (GetAsyncKeyState('V') & 0x8000) != 0;
     if(v_now && !v_prev_state) toggle_render_mode();
     v_prev_state = v_now;
-}
-
-
-#define L(x) L##x
-#define WIDE(str) L##str
-
-static HWND dashboard_window = NULL;
-static int dashboard_epoch = 0;
-static int dashboard_step = 0;
-
-static void close_render(void){
-    render_running = false;
-    PostQuitMessage(0);
-}
-
-static int arena_screen_to_world_x(int screen_x){
-    double wx = ((double)(screen_x - WINDOW_PADDING) / (double)ARENA_SIZE) * BORDER_LENGTH;
-    return clamp(wx, BODY_RADIUS, BORDER_LENGTH - BODY_RADIUS);
+    pump_windows();
 }
 
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam){
-    if(msg == WM_CLOSE){
-        close_render();
-        return 0;
-    }
-    if(hwnd != render_window) return DefWindowProc(hwnd, msg, wparam, lparam);
-    if(msg == WM_DESTROY){
+    if(msg == WM_CLOSE || msg == WM_DESTROY){
         render_running = false;
+        ShowWindow(hwnd, SW_HIDE);
         PostQuitMessage(0);
         return 0;
     }
     if(msg == WM_KEYDOWN && wparam == VK_RETURN){
         skip_current_epoch = true;
-        return 0;
-    }
-    if(msg == WM_KEYDOWN && wparam == 'V'){
-        toggle_render_mode();
-        v_prev_state = true;
         return 0;
     }
     if(msg == WM_KEYDOWN && wparam == 'C'){
@@ -88,12 +66,13 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         mouse_screen_x = (int)(short)LOWORD(lparam);
         mouse_screen_y = (int)(short)HIWORD(lparam);
         if(prey_only_mode){
+            double wx = ((double)(mouse_screen_x - WINDOW_PADDING) / (double)ARENA_SIZE) * BORDER_LENGTH;
             double wy = ((double)(mouse_screen_y - WINDOW_PADDING) / (double)ARENA_SIZE) * BORDER_LENGTH;
             double best = 1e30;
             controlled_prey_index = -1;
             for(int i = HUNTER_COUNT; i < COUNT_AGENTS; i++){
                 if(agents[i].tot) continue;
-                double dx = agents[i].pos[0] - arena_screen_to_world_x(mouse_screen_x);
+                double dx = agents[i].pos[0] - wx;
                 double dy = agents[i].pos[1] - wy;
                 double d = sqrt(dx*dx + dy*dy);
                 if(d < best){ best = d; controlled_prey_index = i; }
@@ -114,350 +93,484 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         mouse_right_held = false;
         return 0;
     }
-    return DefWindowProc(hwnd, msg, wparam, lparam);
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
-static HINSTANCE window_instance(void){
-    static HINSTANCE instance = NULL;
-    if(instance == NULL) instance = GetModuleHandle(NULL);
-    return instance;
+static void process_window_messages(void){
+    MSG msg;
+    while(PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)){
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
 }
 
 static bool register_window_class(const wchar_t* class_name, WNDPROC proc){
     WNDCLASSW wc = {0};
+    wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = proc;
-    wc.hInstance = window_instance();
+    wc.hInstance = GetModuleHandleW(NULL);
     wc.lpszClassName = class_name;
-    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
     return RegisterClassW(&wc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
 }
 
+enum {
+    METRIC_BEST_HUNTER,
+    METRIC_RECORD,
+    METRIC_HUNTER_AVG,
+    METRIC_PREY_AVG,
+    METRIC_ACTOR_LOSS,
+    METRIC_CRITIC_LOSS,
+    METRIC_UPDATES,
+    METRIC_STEPS,
+    METRIC_STEP_LIMIT,
+    METRIC_SURVIVORS,
+    METRIC_ACTION_STD,
+    METRIC_SECONDS,
+    METRIC_COUNT
+};
 
-static void process_window_messages(void);
-void render_init_dashboard(void);
+#define DASH_BACKGROUND RGB(15, 17, 23)
+#define DASH_PANEL      RGB(24, 27, 36)
+#define DASH_BORDER     RGB(42, 47, 61)
+#define DASH_GRID       RGB(36, 41, 54)
+#define DASH_AXIS       RGB(70, 77, 97)
+#define DASH_TEXT       RGB(230, 233, 240)
+#define DASH_TEXT_DIM   RGB(139, 147, 167)
+#define DASH_HUNTER     RGB(255, 159, 67)
+#define DASH_PREY       RGB(84, 160, 255)
+#define DASH_RECORD     RGB(255, 209, 102)
+#define DASH_ACTOR      RGB(165, 130, 255)
+#define DASH_CRITIC     RGB(255, 107, 129)
+#define DASH_UPDATES    RGB(46, 213, 190)
+#define DASH_STEPS      RGB(120, 224, 143)
+#define DASH_STD        RGB(254, 202, 87)
+#define DASH_SECONDS    RGB(160, 174, 208)
+#define DASH_ALERT      RGB(255, 107, 129)
 
-static void process_window_messages(void){
-    MSG msg;
-    while(PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)){
-        TranslateMessage(&msg);
-        DispatchMessage(&msg);
-    }
-}
+static double metric_history[METRIC_COUNT][MAX_EPOCH_HISTORY];
+static int metric_count = 0;
+static int metric_first_epoch = 1;
+static int dashboard_epoch = 0;
+static bool dashboard_rendering = false;
+static bool dashboard_dirty = false;
+static ULONGLONG dashboard_last_paint = 0;
+
+static HFONT font_small = NULL;
+static HFONT font_text = NULL;
+static HFONT font_bold = NULL;
+static HFONT font_value = NULL;
+static HFONT font_title = NULL;
+
+typedef enum { ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT } text_align;
+
+typedef struct axis_scale{
+    double lo;
+    double step;
+    int ticks;
+} axis_scale;
 
 typedef struct chart_series{
     const wchar_t* label;
-    const double* data;
+    int metric;
     COLORREF color;
-    bool visible;
 } chart_series;
 
-typedef struct dashboard_style{
-    COLORREF background;
-    COLORREF panel;
-    COLORREF border;
-    COLORREF grid;
-    COLORREF text;
-    COLORREF text_dim;
-    COLORREF accent;
-} dashboard_style;
+typedef struct chart_def{
+    const wchar_t* title;
+    int series_count;
+    chart_series series[2];
+    bool dual_axis;
+    bool from_zero;
+} chart_def;
 
-static const dashboard_style dark_style = {
-    RGB(24, 27, 34),
-    RGB(31, 35, 45),
-    RGB(55, 61, 76),
-    RGB(46, 51, 64),
-    RGB(224, 228, 238),
-    RGB(148, 156, 176),
-    RGB(90, 170, 255)
+static const chart_def charts[] = {
+    {L"Hall-of-Fame-Score (Durchschnitt)", 2, {{L"Hunter (links)", METRIC_HUNTER_AVG, DASH_HUNTER}, {L"Prey (rechts)", METRIC_PREY_AVG, DASH_PREY}}, true, false},
+    {L"Hunter-Score pro Epoche", 2, {{L"Bester Hunter", METRIC_BEST_HUNTER, DASH_HUNTER}, {L"Rekord", METRIC_RECORD, DASH_RECORD}}, false, true},
+    {L"Loss pro Update", 2, {{L"Actor (links)", METRIC_ACTOR_LOSS, DASH_ACTOR}, {L"Critic (rechts)", METRIC_CRITIC_LOSS, DASH_CRITIC}}, true, true},
+    {L"RL-Updates pro Epoche", 1, {{L"Updates", METRIC_UPDATES, DASH_UPDATES}}, false, true},
+    {L"Steps pro Epoche", 2, {{L"Steps", METRIC_STEPS, DASH_STEPS}, {L"Limit", METRIC_STEP_LIMIT, DASH_SECONDS}}, false, true},
+    {L"\u00dcberlebende Preys am Epochenende", 1, {{L"Preys", METRIC_SURVIVORS, DASH_PREY}}, false, true},
+    {L"Action-STD (Exploration)", 1, {{L"Action-STD", METRIC_ACTION_STD, DASH_STD}}, false, true},
+    {L"Dauer pro Epoche", 1, {{L"Sekunden", METRIC_SECONDS, DASH_SECONDS}}, false, true},
 };
+#define CHART_COUNT ((int)(sizeof(charts) / sizeof(charts[0])))
 
-static void select_color(HDC hdc, COLORREF color){
+static HFONT make_font(int pixels, int weight){
+    return CreateFontW(-pixels, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                       CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+}
+
+static void init_fonts(void){
+    if(font_text != NULL) return;
+    font_small = make_font(12, FW_NORMAL);
+    font_text = make_font(13, FW_NORMAL);
+    font_bold = make_font(14, FW_SEMIBOLD);
+    font_value = make_font(21, FW_SEMIBOLD);
+    font_title = make_font(20, FW_SEMIBOLD);
+}
+
+static int text_width(HDC hdc, HFONT font, const wchar_t* text){
+    SIZE size = {0, 0};
+    HGDIOBJ old_font = SelectObject(hdc, font);
+    GetTextExtentPoint32W(hdc, text, (int)wcslen(text), &size);
+    SelectObject(hdc, old_font);
+    return size.cx;
+}
+
+static void put_text(HDC hdc, int x, int y, HFONT font, COLORREF color, text_align align, const wchar_t* text){
+    HGDIOBJ old_font = SelectObject(hdc, font);
+    SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, color);
-    SetBkColor(hdc, color);
-}
-
-static void draw_text(HDC hdc, int x, int y, const wchar_t* text, COLORREF color){
-    select_color(hdc, color);
+    SetTextAlign(hdc, TA_TOP | (align == ALIGN_CENTER ? TA_CENTER : (align == ALIGN_RIGHT ? TA_RIGHT : TA_LEFT)));
     TextOutW(hdc, x, y, text, (int)wcslen(text));
+    SelectObject(hdc, old_font);
 }
 
-static void draw_number_text(HDC hdc, int x, int y, double value, const wchar_t* format, COLORREF color){
-    wchar_t buffer[64];
-    swprintf(buffer, 64, format, value);
-    draw_text(hdc, x, y, buffer, color);
-}
-
-static void draw_pill(HDC hdc, int x, int y, int width, const wchar_t* label, COLORREF color){
-    HBRUSH fill = CreateSolidBrush(color);
-    HBRUSH old_brush = (HBRUSH)SelectObject(hdc, fill);
-    HPEN pen = CreatePen(PS_SOLID, 1, color);
-    HPEN old_pen = (HPEN)SelectObject(hdc, pen);
-    int text_width = (int)ceil(wcslen(label) * 6.6);
-    int height = 18;
-    int pill_width = width > text_width + 14 ? width : text_width + 14;
-    RoundRect(hdc, x, y, x + pill_width, y + height, 10, 10);
-    SelectObject(hdc, GetStockObject(NULL_BRUSH));
-    select_color(hdc, dark_style.background);
-    TextOutW(hdc, x + 7, y + 2, label, (int)wcslen(label));
+static void fill_round_rect(HDC hdc, int left, int top, int right, int bottom, int radius, COLORREF fill, COLORREF border){
+    HBRUSH brush = CreateSolidBrush(fill);
+    HPEN pen = CreatePen(PS_SOLID, 1, border);
+    HGDIOBJ old_brush = SelectObject(hdc, brush);
+    HGDIOBJ old_pen = SelectObject(hdc, pen);
+    RoundRect(hdc, left, top, right, bottom, radius, radius);
     SelectObject(hdc, old_brush);
     SelectObject(hdc, old_pen);
-    DeleteObject(fill);
+    DeleteObject(brush);
     DeleteObject(pen);
 }
 
-static void chart_range(const chart_series* series, int series_count, double* min_value, double* max_value){
-    double lo = 1e30;
-    double hi = -1e30;
-    for(int s = 0; s < series_count; s++){
-        if(!series[s].visible) continue;
-        const double* data = series[s].data;
-        for(int i = 0; i < capt_history_count; i++){
+static void draw_line(HDC hdc, int x1, int y1, int x2, int y2, COLORREF color){
+    HPEN pen = CreatePen(PS_SOLID, 1, color);
+    HGDIOBJ old_pen = SelectObject(hdc, pen);
+    MoveToEx(hdc, x1, y1, NULL);
+    LineTo(hdc, x2, y2);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen);
+}
+
+static COLORREF blend_color(COLORREF a, COLORREF b, double amount){
+    return RGB((int)(GetRValue(a) * amount + GetRValue(b) * (1.0 - amount)),
+               (int)(GetGValue(a) * amount + GetGValue(b) * (1.0 - amount)),
+               (int)(GetBValue(a) * amount + GetBValue(b) * (1.0 - amount)));
+}
+
+static void format_value(wchar_t* buffer, size_t size, double value){
+    double magnitude = fabs(value);
+    if(!isfinite(value)) swprintf(buffer, size, L"\u2013");
+    else if(magnitude >= 1e6) swprintf(buffer, size, L"%.2fM", value / 1e6);
+    else if(value == floor(value) || magnitude >= 1000.0) swprintf(buffer, size, L"%.0f", value);
+    else if(magnitude >= 100.0) swprintf(buffer, size, L"%.1f", value);
+    else if(magnitude >= 1.0) swprintf(buffer, size, L"%.3f", value);
+    else swprintf(buffer, size, L"%.4f", value);
+}
+
+static void format_tick(wchar_t* buffer, size_t size, double value, double step){
+    double magnitude = fabs(value);
+    if(magnitude < step * 1e-6) swprintf(buffer, size, L"0");
+    else if(magnitude >= 1e6) swprintf(buffer, size, L"%.4gM", value / 1e6);
+    else if(magnitude >= 1e4) swprintf(buffer, size, L"%.4gk", value / 1e3);
+    else {
+        int decimals = step >= 1.0 ? 0 : (int)ceil(-log10(step) - 1e-9);
+        if(decimals > 6) decimals = 6;
+        swprintf(buffer, size, L"%.*f", decimals, value);
+    }
+}
+
+static double nice_number(double value){
+    double magnitude = pow(10.0, floor(log10(value)));
+    double fraction = value / magnitude;
+    if(fraction <= 1.0 + 1e-9) return magnitude;
+    if(fraction <= 2.0 + 1e-9) return 2.0 * magnitude;
+    if(fraction <= 5.0 + 1e-9) return 5.0 * magnitude;
+    return 10.0 * magnitude;
+}
+
+static axis_scale make_axis(double lo, double hi, int fixed_ticks){
+    axis_scale axis;
+    double step = nice_number((hi - lo) / (double)(fixed_ticks > 0 ? fixed_ticks : 4));
+    for(;;){
+        axis.lo = floor(lo / step + 1e-9) * step;
+        int needed = (int)ceil((hi - axis.lo) / step - 1e-9);
+        if(needed < 1) needed = 1;
+        if(fixed_ticks <= 0){ axis.ticks = needed; break; }
+        if(needed <= fixed_ticks){ axis.ticks = fixed_ticks; break; }
+        step = nice_number(step * 1.5);
+    }
+    axis.step = step;
+    return axis;
+}
+
+static double last_metric_value(int metric){
+    for(int i = metric_count - 1; i >= 0; i--){
+        if(isfinite(metric_history[metric][i])) return metric_history[metric][i];
+    }
+    return NAN;
+}
+
+static bool series_axis(const chart_def* chart, int first, int last, int fixed_ticks, axis_scale* axis){
+    double lo = 1e300, hi = -1e300;
+    for(int s = first; s <= last; s++){
+        const double* data = metric_history[chart->series[s].metric];
+        for(int i = 0; i < metric_count; i++){
+            if(!isfinite(data[i])) continue;
             if(data[i] < lo) lo = data[i];
             if(data[i] > hi) hi = data[i];
         }
     }
-    if(!(lo < hi)){
-        lo = 0.0;
-        hi = 1.0;
+    bool has_data = lo <= hi;
+    if(!has_data){ lo = 0.0; hi = 1.0; }
+    if(chart->from_zero && lo > 0.0) lo = 0.0;
+    if(hi - lo < 1e-12 * (fabs(hi) + fabs(lo)) || hi == lo){
+        double pad = fabs(hi) > 1e-12 ? fabs(hi) * 0.1 : 1.0;
+        hi += pad;
+        if(!(chart->from_zero && lo == 0.0)) lo -= pad;
     }
-    double pad = 0.05 * (hi - lo);
-    *min_value = lo - pad;
-    *max_value = hi + pad;
+    *axis = make_axis(lo, hi, fixed_ticks);
+    return has_data;
 }
 
-static void draw_chart(HDC hdc, int left, int top, int width, int height, const wchar_t* title,
-                       const chart_series* series, int series_count){
-    double min_value, max_value;
-    chart_range(series, series_count, &min_value, &max_value);
-    int visible_count = capt_history_count;
-    int start = 0;
-    int plot_left = left + 8;
-    int plot_top = top + 26;
-    int legend_top = top + 8;
-    int plot_width = width - 16;
-    int plot_height = height - 50;
-    int plot_bottom = plot_top + plot_height;
-    int zero_y = plot_top + plot_height - (int)((0.0 - min_value) / (max_value - min_value) * plot_height);
-    zero_y = clamp(zero_y, plot_top, plot_bottom);
+static void draw_series(HDC hdc, const double* data, COLORREF color, const axis_scale* axis, int left, int top, int width, int height){
+    static POINT points[2 * MAX_EPOCH_HISTORY];
+    int point_count = 0;
+    double span = axis->step * (double)axis->ticks;
+    double x_scale = metric_count > 1 ? (double)width / (double)(metric_count - 1) : 0.0;
+    int bucket_x = -1, bucket_min = 0, bucket_max = 0, bucket_last = 0;
+    for(int i = 0; i < metric_count; i++){
+        if(!isfinite(data[i])) continue;
+        int x = left + (int)((double)i * x_scale + 0.5);
+        int y = top + height - (int)((data[i] - axis->lo) / span * (double)height + 0.5);
+        if(x == bucket_x){
+            if(y < bucket_min) bucket_min = y;
+            if(y > bucket_max) bucket_max = y;
+            bucket_last = y;
+            continue;
+        }
+        if(bucket_x >= 0 && bucket_min != bucket_max){
+            points[point_count++] = (POINT){bucket_x, bucket_min};
+            points[point_count++] = (POINT){bucket_x, bucket_max};
+            points[point_count++] = (POINT){bucket_x, bucket_last};
+        }
+        if(point_count > 2 * MAX_EPOCH_HISTORY - 8) break;
+        points[point_count++] = (POINT){x, y};
+        bucket_x = x;
+        bucket_min = bucket_max = bucket_last = y;
+    }
+    if(bucket_x >= 0 && bucket_min != bucket_max && point_count <= 2 * MAX_EPOCH_HISTORY - 4){
+        points[point_count++] = (POINT){bucket_x, bucket_min};
+        points[point_count++] = (POINT){bucket_x, bucket_max};
+        points[point_count++] = (POINT){bucket_x, bucket_last};
+    }
+    if(point_count == 0) return;
 
-    HBRUSH panel = CreateSolidBrush(dark_style.panel);
-    HBRUSH old_brush = (HBRUSH)SelectObject(hdc, panel);
-    HPEN border = CreatePen(PS_SOLID, 1, dark_style.border);
-    HPEN old_pen = (HPEN)SelectObject(hdc, border);
-    Rectangle(hdc, left, top, left + width, top + height);
+    HPEN pen = CreatePen(PS_SOLID, metric_count * 3 > width ? 1 : 2, color);
+    HBRUSH brush = CreateSolidBrush(color);
+    HGDIOBJ old_pen = SelectObject(hdc, pen);
+    HGDIOBJ old_brush = SelectObject(hdc, brush);
+    if(point_count == 1) Ellipse(hdc, points[0].x - 3, points[0].y - 3, points[0].x + 4, points[0].y + 4);
+    else Polyline(hdc, points, point_count);
+    SelectObject(hdc, old_pen);
     SelectObject(hdc, old_brush);
-    SelectObject(hdc, old_pen);
-    DeleteObject(panel);
-    DeleteObject(border);
+    DeleteObject(pen);
+    DeleteObject(brush);
+}
 
-    draw_text(hdc, left + 10, top + 7, title, dark_style.text);
+static void draw_chart(HDC hdc, int left, int top, int width, int height, const chart_def* chart){
+    const int pad = 14;
+    wchar_t text[64];
+    fill_round_rect(hdc, left, top, left + width, top + height, 10, DASH_PANEL, DASH_BORDER);
+    put_text(hdc, left + pad, top + 10, font_bold, DASH_TEXT, ALIGN_LEFT, chart->title);
 
-    int legend_x = plot_left;
-    for(int s = 0; s < series_count; s++){
-        if(!series[s].visible) continue;
-        HPEN line = CreatePen(PS_SOLID, 2, series[s].color);
-        old_pen = (HPEN)SelectObject(hdc, line);
-        MoveToEx(hdc, legend_x, legend_top + 4, NULL);
-        LineTo(hdc, legend_x + 16, legend_top + 4);
-        SelectObject(hdc, old_pen);
-        DeleteObject(line);
-        draw_text(hdc, legend_x + 20, legend_top - 2, series[s].label, dark_style.text_dim);
-        legend_x += 20 + (int)(wcslen(series[s].label) * 6.6) + 16;
+    int legend_x = left + pad;
+    int legend_y = top + 33;
+    for(int s = 0; s < chart->series_count; s++){
+        const chart_series* series = &chart->series[s];
+        fill_round_rect(hdc, legend_x, legend_y + 4, legend_x + 10, legend_y + 14, 4, series->color, series->color);
+        legend_x += 16;
+        put_text(hdc, legend_x, legend_y, font_text, DASH_TEXT_DIM, ALIGN_LEFT, series->label);
+        legend_x += text_width(hdc, font_text, series->label) + 6;
+        format_value(text, 64, last_metric_value(series->metric));
+        put_text(hdc, legend_x, legend_y, font_text, DASH_TEXT, ALIGN_LEFT, text);
+        legend_x += text_width(hdc, font_text, text) + 18;
     }
 
-    HPEN grid = CreatePen(PS_SOLID, 1, dark_style.grid);
-    old_pen = (HPEN)SelectObject(hdc, grid);
-    for(int g = 1; g < 4; g++){
-        int y = plot_top + plot_height * g / 4;
-        MoveToEx(hdc, plot_left, y, NULL);
-        LineTo(hdc, plot_left + plot_width, y);
+    bool dual = chart->dual_axis && chart->series_count == 2;
+    axis_scale axis_left, axis_right;
+    bool has_data = series_axis(chart, 0, dual ? 0 : chart->series_count - 1, 0, &axis_left);
+    if(dual){
+        has_data = series_axis(chart, 1, 1, axis_left.ticks, &axis_right) || has_data;
     }
-    MoveToEx(hdc, plot_left, plot_bottom, NULL);
-    LineTo(hdc, plot_left + plot_width, plot_bottom);
-    if(min_value < 0.0 && max_value > 0.0){
-        HPEN zero = CreatePen(PS_SOLID, 1, dark_style.border);
-        HPEN prev = (HPEN)SelectObject(hdc, zero);
-        MoveToEx(hdc, plot_left, zero_y, NULL);
-        LineTo(hdc, plot_left + plot_width, zero_y);
-        SelectObject(hdc, prev);
-        DeleteObject(zero);
-    }
-    SelectObject(hdc, old_pen);
-    DeleteObject(grid);
 
-    if(capt_history_count > 0){
-        double points = (double)(visible_count - 1);
-        if(points < 1.0) points = 1.0;
-        for(int s = 0; s < series_count; s++){
-            if(!series[s].visible) continue;
-            const double* data = series[s].data;
-            HPEN line = CreatePen(PS_SOLID, 2, series[s].color);
-            old_pen = (HPEN)SelectObject(hdc, line);
-            HBRUSH none = (HBRUSH)SelectObject(hdc, GetStockObject(NULL_BRUSH));
-            MoveToEx(hdc, plot_left, plot_bottom - (int)((data[start] - min_value) / (max_value - min_value) * plot_height), NULL);
-            for(int i = 1; i < visible_count; i++){
-                double value = data[start + i];
-                int x = plot_left + (int)((double)i / points * plot_width);
-                int y = plot_bottom - (int)((value - min_value) / (max_value - min_value) * plot_height);
-                LineTo(hdc, x, y);
-            }
-            SelectObject(hdc, none);
-            SelectObject(hdc, old_pen);
-            DeleteObject(line);
+    int label_width_left = 0, label_width_right = 0;
+    for(int k = 0; k <= axis_left.ticks; k++){
+        format_tick(text, 64, axis_left.lo + axis_left.step * (double)k, axis_left.step);
+        int w = text_width(hdc, font_small, text);
+        if(w > label_width_left) label_width_left = w;
+        if(!dual) continue;
+        format_tick(text, 64, axis_right.lo + axis_right.step * (double)k, axis_right.step);
+        w = text_width(hdc, font_small, text);
+        if(w > label_width_right) label_width_right = w;
+    }
+
+    int plot_left = left + pad + label_width_left + 8;
+    int plot_right = left + width - pad - (dual ? label_width_right + 8 : 4);
+    int plot_top = top + 64;
+    int plot_bottom = top + height - 44;
+    int plot_width = plot_right - plot_left;
+    int plot_height = plot_bottom - plot_top;
+    if(plot_width < 20 || plot_height < 20) return;
+
+    for(int k = 0; k <= axis_left.ticks; k++){
+        int y = plot_bottom - (int)((double)k / (double)axis_left.ticks * (double)plot_height + 0.5);
+        double value = axis_left.lo + axis_left.step * (double)k;
+        bool is_base = k == 0 || fabs(value) < axis_left.step * 1e-6;
+        draw_line(hdc, plot_left, y, plot_right + 1, y, is_base ? DASH_AXIS : DASH_GRID);
+        format_tick(text, 64, value, axis_left.step);
+        put_text(hdc, plot_left - 8, y - 8, font_small, dual ? chart->series[0].color : DASH_TEXT_DIM, ALIGN_RIGHT, text);
+        if(!dual) continue;
+        format_tick(text, 64, axis_right.lo + axis_right.step * (double)k, axis_right.step);
+        put_text(hdc, plot_right + 8, y - 8, font_small, chart->series[1].color, ALIGN_LEFT, text);
+    }
+
+    if(metric_count > 0){
+        int span = metric_count - 1;
+        int tick_step = span > 0 ? (int)nice_number((double)span / 5.0) : 1;
+        if(tick_step < 1) tick_step = 1;
+        int last_label_right = -100000;
+        for(int epoch = ((metric_first_epoch + tick_step - 1) / tick_step) * tick_step; epoch <= metric_first_epoch + span; epoch += tick_step){
+            int x = span > 0 ? plot_left + (int)((double)(epoch - metric_first_epoch) / (double)span * (double)plot_width + 0.5) : plot_left;
+            swprintf(text, 64, L"%d", epoch);
+            int half = text_width(hdc, font_small, text) / 2;
+            if(x - half < last_label_right + 10) continue;
+            draw_line(hdc, x, plot_bottom, x, plot_bottom + 5, DASH_AXIS);
+            put_text(hdc, x, plot_bottom + 7, font_small, DASH_TEXT_DIM, ALIGN_CENTER, text);
+            last_label_right = x + half;
         }
     }
+    put_text(hdc, plot_left + plot_width / 2, plot_bottom + 23, font_small, DASH_TEXT_DIM, ALIGN_CENTER, L"Epoche");
 
-    draw_number_text(hdc, plot_left, plot_top + 2, max_value, L"%.3g", dark_style.text_dim);
-    draw_number_text(hdc, plot_left, plot_bottom - 14, min_value, L"%.3g", dark_style.text_dim);
-    wchar_t epoch_label[64];
-    swprintf(epoch_label, 64, L"Epoche %d", capt_history_count);
-    draw_text(hdc, plot_left + plot_width - (int)wcslen(epoch_label) * 6, plot_top + 2, epoch_label, dark_style.text_dim);
+    if(!has_data){
+        put_text(hdc, plot_left + plot_width / 2, plot_top + plot_height / 2 - 8, font_text, DASH_TEXT_DIM, ALIGN_CENTER, L"Noch keine Daten");
+        return;
+    }
 
-    int footer_y = top + height - 14;
-    int fx = left + 10;
-    for(int s = 0; s < series_count; s++){
-        if(!series[s].visible) continue;
-        int label_w = (int)(wcslen(series[s].label) * 6.6) + 12;
-        draw_text(hdc, fx, footer_y, series[s].label, series[s].color);
-        draw_text(hdc, fx + label_w - 6, footer_y, L":", dark_style.text_dim);
-        draw_number_text(hdc, fx + label_w + 6, footer_y, series[s].data[capt_history_count - 1], L"%.4g", dark_style.text);
-        fx += label_w + 80;
+    int saved = SaveDC(hdc);
+    IntersectClipRect(hdc, plot_left - 3, plot_top - 3, plot_right + 4, plot_bottom + 4);
+    for(int s = chart->series_count - 1; s >= 0; s--){
+        draw_series(hdc, metric_history[chart->series[s].metric], chart->series[s].color,
+                    (dual && s == 1) ? &axis_right : &axis_left, plot_left, plot_top, plot_width, plot_height);
+    }
+    RestoreDC(hdc, saved);
+}
+
+static int draw_pill(HDC hdc, int right, int top, const wchar_t* label, COLORREF color){
+    int width = text_width(hdc, font_text, label) + 24;
+    fill_round_rect(hdc, right - width, top, right, top + 24, 24, blend_color(color, DASH_PANEL, 0.18), blend_color(color, DASH_PANEL, 0.55));
+    put_text(hdc, right - width / 2, top + 3, font_text, color, ALIGN_CENTER, label);
+    return right - width - 8;
+}
+
+static void draw_card(HDC hdc, int left, int top, int width, int height, const wchar_t* label, const wchar_t* value, COLORREF color){
+    fill_round_rect(hdc, left, top, left + width, top + height, 10, DASH_PANEL, DASH_BORDER);
+    int saved = SaveDC(hdc);
+    IntersectClipRect(hdc, left + 4, top + 2, left + width - 4, top + height - 2);
+    put_text(hdc, left + 14, top + 9, font_small, DASH_TEXT_DIM, ALIGN_LEFT, label);
+    put_text(hdc, left + 14, top + 27, font_value, color, ALIGN_LEFT, value);
+    RestoreDC(hdc, saved);
+}
+
+static void paint_dashboard(HDC hdc, int width, int height){
+    const int margin = 16, gap = 12;
+    wchar_t text[256];
+    RECT full = {0, 0, width, height};
+    HBRUSH background = CreateSolidBrush(DASH_BACKGROUND);
+    FillRect(hdc, &full, background);
+    DeleteObject(background);
+
+    put_text(hdc, margin, 12, font_title, DASH_TEXT, ALIGN_LEFT, L"HunterPrey Dashboard");
+    swprintf(text, 256, L"%d Agenten  \u00b7  %d J\u00e4ger  \u00b7  Netz %d \u00d7 %d  \u00b7  N-Step %d  \u00b7  Preys %ls",
+             COUNT_AGENTS, HUNTER_COUNT, NN_HIDDEN_RT, NN_LAYERS_RT, RL_N_STEP, preys_are_team ? L"als Team" : L"einzeln");
+    put_text(hdc, margin, 42, font_text, DASH_TEXT_DIM, ALIGN_LEFT, text);
+
+    int pill_right = width - margin;
+    pill_right = draw_pill(hdc, pill_right, 14, dashboard_rendering ? L"Rendering" : L"Fast Training", dashboard_rendering ? DASH_STEPS : DASH_PREY);
+    if(prey_only_mode) pill_right = draw_pill(hdc, pill_right, 14, L"Prey-Only", DASH_STD);
+    if(last_epoch_culled) pill_right = draw_pill(hdc, pill_right, 14, L"Hunter gemerzt", DASH_ALERT);
+    if(last_epoch_prey_culled) pill_right = draw_pill(hdc, pill_right, 14, L"Preys gemerzt", DASH_ALERT);
+    put_text(hdc, width - margin, 44, font_small, DASH_TEXT_DIM, ALIGN_RIGHT, L"V: Rendering an/aus");
+
+    static const struct { const wchar_t* label; int metric; COLORREF color; } cards[] = {
+        {L"Epoche", -1, DASH_TEXT},
+        {L"Rekord", METRIC_RECORD, DASH_RECORD},
+        {L"Bester Hunter", METRIC_BEST_HUNTER, DASH_HUNTER},
+        {L"Hunter-AVG", METRIC_HUNTER_AVG, DASH_HUNTER},
+        {L"Prey-AVG", METRIC_PREY_AVG, DASH_PREY},
+        {L"Actor-Loss", METRIC_ACTOR_LOSS, DASH_ACTOR},
+        {L"Critic-Loss", METRIC_CRITIC_LOSS, DASH_CRITIC},
+        {L"Sekunden / Epoche", METRIC_SECONDS, DASH_SECONDS},
+    };
+    const int card_count = (int)(sizeof(cards) / sizeof(cards[0]));
+    int card_top = 72, card_height = 62;
+    for(int c = 0; c < card_count; c++){
+        int card_left = margin + (int)((long long)(width - 2 * margin + gap) * c / card_count);
+        int card_right = margin + (int)((long long)(width - 2 * margin + gap) * (c + 1) / card_count) - gap;
+        if(cards[c].metric < 0) swprintf(text, 256, L"%d / %d", dashboard_epoch, EPOCHS);
+        else format_value(text, 256, last_metric_value(cards[c].metric));
+        draw_card(hdc, card_left, card_top, card_right - card_left, card_height, cards[c].label, text, cards[c].color);
+    }
+
+    int charts_top = card_top + card_height + gap;
+    int columns = (width - 2 * margin + gap) / (320 + gap);
+    if(columns < 1) columns = 1;
+    if(columns > 4) columns = 4;
+    int rows = (CHART_COUNT + columns - 1) / columns;
+    int cell_height = (height - charts_top - margin - gap * (rows - 1)) / rows;
+    if(cell_height < 190) cell_height = 190;
+    for(int c = 0; c < CHART_COUNT; c++){
+        int column = c % columns, row = c / columns;
+        int cell_left = margin + (int)((long long)(width - 2 * margin + gap) * column / columns);
+        int cell_right = margin + (int)((long long)(width - 2 * margin + gap) * (column + 1) / columns) - gap;
+        draw_chart(hdc, cell_left, charts_top + row * (cell_height + gap), cell_right - cell_left, cell_height, &charts[c]);
     }
 }
 
 static LRESULT CALLBACK dashboard_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam){
-    switch(msg){
-    case WM_CLOSE:
-        close_render();
+    if(msg == WM_CLOSE){
+        ShowWindow(hwnd, SW_MINIMIZE);
         return 0;
-    case WM_SIZE:
-        InvalidateRect(hwnd, NULL, TRUE);
+    }
+    if(msg == WM_ERASEBKGND) return 1;
+    if(msg == WM_GETMINMAXINFO){
+        MINMAXINFO* info = (MINMAXINFO*)lparam;
+        info->ptMinTrackSize.x = 720;
+        info->ptMinTrackSize.y = 560;
         return 0;
-    case WM_PAINT: {
+    }
+    if(msg == WM_PAINT){
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
         RECT client;
         GetClientRect(hwnd, &client);
-        int client_w = client.right - client.left;
-        int client_h = client.bottom - client.top;
-        HDC mem_dc = CreateCompatibleDC(hdc);
-        HBITMAP bitmap = CreateCompatibleBitmap(hdc, client_w, client_h);
-        HGDIOBJ old_bitmap = SelectObject(mem_dc, bitmap);
-
-        HBRUSH background = CreateSolidBrush(dark_style.background);
-        HBRUSH old_brush = (HBRUSH)SelectObject(mem_dc, background);
-        HPEN pen = CreatePen(PS_SOLID, 1, dark_style.background);
-        HPEN old_pen = (HPEN)SelectObject(mem_dc, pen);
-        Rectangle(mem_dc, 0, 0, client_w, client_h);
-        SelectObject(mem_dc, old_brush);
-        SelectObject(mem_dc, old_pen);
-        DeleteObject(background);
-        DeleteObject(pen);
-
-        static double scaled_prey_history[MAX_EPOCH_HISTORY];
-        static double loss_history_a[MAX_EPOCH_HISTORY];
-        static double loss_history_c[MAX_EPOCH_HISTORY];
-        static double steps_history[MAX_EPOCH_HISTORY];
-        static double rl_history[MAX_EPOCH_HISTORY];
-        static double seconds_history[MAX_EPOCH_HISTORY];
-        for(int i = 0; i < capt_history_count; i++){
-            scaled_prey_history[i] = prey_hof_avg_history[i] * prey_hof_graph_scale;
-            loss_history_a[i] = 0.0;
-            loss_history_c[i] = 0.0;
-            steps_history[i] = 0.0;
-            rl_history[i] = 0.0;
-            seconds_history[i] = 0.0;
+        int width = client.right - client.left;
+        int height = client.bottom - client.top;
+        if(width > 0 && height > 0){
+            HDC buffer_dc = CreateCompatibleDC(hdc);
+            HBITMAP buffer = CreateCompatibleBitmap(hdc, width, height);
+            HGDIOBJ old_bitmap = SelectObject(buffer_dc, buffer);
+            paint_dashboard(buffer_dc, width, height);
+            BitBlt(hdc, 0, 0, width, height, buffer_dc, 0, 0, SRCCOPY);
+            SelectObject(buffer_dc, old_bitmap);
+            DeleteObject(buffer);
+            DeleteDC(buffer_dc);
         }
-
-        int header_h = 74;
-        HBRUSH header_brush = CreateSolidBrush(dark_style.panel);
-        old_brush = (HBRUSH)SelectObject(mem_dc, header_brush);
-        pen = CreatePen(PS_SOLID, 1, dark_style.border);
-        old_pen = (HPEN)SelectObject(mem_dc, pen);
-        Rectangle(mem_dc, 10, 10, client_w - 10, header_h);
-        SelectObject(mem_dc, old_brush);
-        SelectObject(mem_dc, old_pen);
-        DeleteObject(header_brush);
-        DeleteObject(pen);
-
-        draw_text(mem_dc, 22, 18, L"HunterPrey Dashboard", dark_style.text);
-        wchar_t info[256];
-        swprintf(info, 256, L"Epoche %d  |  Step %d  |  Rekord %.4f  |  Hunter-AVG %.4f  |  Prey-AVG %.4f",
-                 dashboard_epoch, dashboard_step, agents_per_time, last_epoch_hof_avg, last_epoch_prey_hof_avg);
-        draw_text(mem_dc, 22, 40, info, dark_style.text_dim);
-        swprintf(info, 256, L"ActorLoss %.4f  |  CriticLoss %.4f  |  Updates %d  |  Alive %d",
-                 last_epoch_actor_loss, last_epoch_critic_loss, last_epoch_rl_updates, alive_prey);
-        draw_text(mem_dc, 22, 56, info, dark_style.text_dim);
-
-        int pill_x = client_w - 40;
-        if(last_epoch_culled){
-            pill_x -= 120;
-            draw_pill(mem_dc, pill_x, 20, 110, L"Hunter MERZ", RGB(255, 96, 96));
-        }
-        if(last_epoch_prey_culled){
-            pill_x -= 120;
-            draw_pill(mem_dc, pill_x, 20, 110, L"Prey MERZ", RGB(255, 170, 80));
-        }
-        if(prey_only_mode){
-            pill_x -= 130;
-            draw_pill(mem_dc, pill_x, 20, 120, L"PREY-ONLY", RGB(90, 170, 255));
-        }
-        pill_x -= 140;
-        draw_pill(mem_dc, pill_x, 20, 130, L"V = Rendering", dark_style.accent);
-
-        int top = header_h + 22;
-        int gap = 12;
-        int cols = client_w >= 1100 ? 3 : 2;
-        int cell_w = (client_w - 20 - gap * (cols - 1)) / cols;
-        int cell_h = 250;
-        if(client_w >= 1100) cell_h = (client_h - top - 12 - gap) / 2;
-
-        chart_series captures[] = {
-            {L"Rekord", capt_history, RGB(240, 200, 80), true},
-            {L"Hunter-AVG", hof_avg_history, RGB(90, 220, 140), true},
-            {L"Prey-AVG", scaled_prey_history, RGB(110, 180, 255), true},
-        };
-        chart_series hunter_vs_prey[] = {
-            {L"Hunter-AVG", hof_avg_history, RGB(90, 220, 140), true},
-            {L"Prey-AVG", scaled_prey_history, RGB(110, 180, 255), true},
-        };
-        chart_series losses[] = {
-            {L"ActorLoss", loss_history_a, RGB(255, 140, 170), false},
-            {L"CriticLoss", loss_history_c, RGB(255, 200, 90), false},
-        };
-        chart_series steps[] = {
-            {L"Steps", steps_history, RGB(150, 150, 255), false},
-        };
-        chart_series rl[] = {
-            {L"Updates", rl_history, RGB(90, 230, 220), false},
-        };
-        chart_series seconds[] = {
-            {L"Sekunden", seconds_history, RGB(230, 150, 230), false},
-        };
-
-        draw_chart(mem_dc, 10, top, cell_w, cell_h, L"Scores", captures, 3);
-        draw_chart(mem_dc, 10 + cell_w + gap, top, cell_w, cell_h, L"Hunter vs Prey", hunter_vs_prey, 2);
-
-        int row2 = top + cell_h + gap;
-        int col3 = 10 + (cell_w + gap) * 2;
-        draw_chart(mem_dc, col3, top, cell_w, cell_h, L"RL-Verluste", losses, 2);
-        draw_chart(mem_dc, 10, row2, cell_w, cell_h, L"Steps pro Epoche", steps, 1);
-        draw_chart(mem_dc, 10 + cell_w + gap, row2, cell_w, cell_h, L"RL-Updates pro Epoche", rl, 1);
-        draw_chart(mem_dc, col3, row2, cell_w, cell_h, L"Dauer pro Epoche", seconds, 1);
-
-        BitBlt(hdc, 0, 0, client_w, client_h, mem_dc, 0, 0, SRCCOPY);
-        SelectObject(mem_dc, old_bitmap);
-        DeleteObject(bitmap);
-        DeleteDC(mem_dc);
         EndPaint(hwnd, &ps);
         return 0;
     }
-    }
-    return DefWindowProc(hwnd, msg, wparam, lparam);
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
 void render_init_dashboard(void){
     if(dashboard_window != NULL || !register_window_class(L"HunterPreyDashboard", dashboard_proc)) return;
+    init_fonts();
     dashboard_window = CreateWindowExW(
         0,
         L"HunterPreyDashboard",
@@ -465,20 +578,60 @@ void render_init_dashboard(void){
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
-        1400,
-        860,
+        1440,
+        900,
         NULL,
         NULL,
-        window_instance(),
+        GetModuleHandleW(NULL),
         NULL
     );
+    process_window_messages();
 }
 
 void render_dashboard(void){
-    if(dashboard_window == NULL || !render_running) return;
+    dashboard_dirty = false;
+    dashboard_last_paint = GetTickCount64();
+    if(dashboard_window == NULL || IsIconic(dashboard_window)) return;
     InvalidateRect(dashboard_window, NULL, FALSE);
     UpdateWindow(dashboard_window);
 }
+
+void dashboard_record_epoch(int epoch, double seconds, bool rendered){
+    if(metric_count == MAX_EPOCH_HISTORY){
+        for(int m = 0; m < METRIC_COUNT; m++){
+            memmove(metric_history[m], metric_history[m] + 1, sizeof(double) * (MAX_EPOCH_HISTORY - 1));
+        }
+        metric_count--;
+    }
+    int i = metric_count++;
+    metric_first_epoch = epoch - i;
+    metric_history[METRIC_BEST_HUNTER][i] = capt;
+    metric_history[METRIC_RECORD][i] = agents_per_time;
+    metric_history[METRIC_HUNTER_AVG][i] = last_epoch_hof_avg != 0.0 ? last_epoch_hof_avg : NAN;
+    metric_history[METRIC_PREY_AVG][i] = last_epoch_prey_hof_avg != 0.0 ? last_epoch_prey_hof_avg : NAN;
+    metric_history[METRIC_ACTOR_LOSS][i] = last_epoch_actor_loss;
+    metric_history[METRIC_CRITIC_LOSS][i] = last_epoch_critic_loss;
+    metric_history[METRIC_UPDATES][i] = (double)last_epoch_rl_updates;
+    metric_history[METRIC_STEPS][i] = (double)last_epoch_steps;
+    metric_history[METRIC_STEP_LIMIT][i] = (double)current_step_limit;
+    metric_history[METRIC_SURVIVORS][i] = (double)alive_prey;
+    metric_history[METRIC_ACTION_STD][i] = current_action_std;
+    metric_history[METRIC_SECONDS][i] = seconds;
+    dashboard_epoch = epoch;
+    dashboard_rendering = rendered;
+    dashboard_dirty = true;
+}
+
+static void pump_windows(void){
+    static ULONGLONG last_pump = 0;
+    if(dashboard_window == NULL && render_window == NULL) return;
+    ULONGLONG now = GetTickCount64();
+    if(now - last_pump < 15) return;
+    last_pump = now;
+    process_window_messages();
+    if(dashboard_dirty && now - dashboard_last_paint >= 100) render_dashboard();
+}
+
 static bool init_render_window(void){
     if(render_window != NULL) return render_running;
 
@@ -495,7 +648,7 @@ static bool init_render_window(void){
         WINDOW_HEIGHT,
         NULL,
         NULL,
-        window_instance(),
+        GetModuleHandleW(NULL),
         NULL
     );
 
@@ -507,56 +660,8 @@ static int world_to_screen(double value){
     return WINDOW_PADDING + (int)((value / BORDER_LENGTH) * drawable);
 }
 
-static void render_capt_graph(HDC hdc){
-    HPEN axis_pen = CreatePen(PS_SOLID, 2, RGB(0, 0, 0));
-    HGDIOBJ old_pen = SelectObject(hdc, axis_pen);
-    HGDIOBJ old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-
-    Rectangle(hdc, GRAPH_X, GRAPH_Y, GRAPH_X + GRAPH_WIDTH, GRAPH_Y + GRAPH_HEIGHT);
-
-    char title[] = "Hunter-Score (gruen)";
-    TextOut(hdc, GRAPH_X, GRAPH_Y - 25, title, (int)strlen(title));
-
-    double max_value = agents_per_time;
-    for(int i = 0; i < capt_history_count; i++){
-        double scaled_prey_hof = prey_hof_avg_history[i] * prey_hof_graph_scale;
-        if(capt_history[i] > max_value) max_value = capt_history[i];
-        if(hof_avg_history[i] > max_value) max_value = hof_avg_history[i];
-        if(scaled_prey_hof > max_value) max_value = scaled_prey_hof;
-    }
-    if(max_value < 0.1) max_value = 0.1;
-
-    int visible_count = capt_history_count < GRAPH_WIDTH ? capt_history_count : GRAPH_WIDTH;
-    int start = capt_history_count - visible_count;
-
-    HPEN hof_avg_pen = CreatePen(PS_SOLID, 2, RGB(0, 180, 60));
-    old_pen = SelectObject(hdc, hof_avg_pen);
-    for(int i = 1; i < visible_count; i++){
-        double v1 = hof_avg_history[start + i - 1];
-        double v2 = hof_avg_history[start + i];
-        int x1 = GRAPH_X + (int)(((double)(i - 1) / (double)(visible_count - 1)) * GRAPH_WIDTH);
-        int x2 = GRAPH_X + (int)(((double)i / (double)(visible_count - 1)) * GRAPH_WIDTH);
-        int y1 = GRAPH_Y + GRAPH_HEIGHT - (int)((v1 / max_value) * GRAPH_HEIGHT);
-        int y2 = GRAPH_Y + GRAPH_HEIGHT - (int)((v2 / max_value) * GRAPH_HEIGHT);
-        MoveToEx(hdc, x1, y1, NULL);
-        LineTo(hdc, x2, y2);
-    }
-
-    char label[128];
-    snprintf(label, sizeof(label), "max %.3f | Hunter-AVG %.3f", max_value, last_epoch_hof_avg);
-    TextOut(hdc, GRAPH_X, GRAPH_Y + GRAPH_HEIGHT + 10, label, (int)strlen(label));
-
-    SelectObject(hdc, old_brush);
-    SelectObject(hdc, old_pen);
-    DeleteObject(axis_pen);
-    DeleteObject(hof_avg_pen);
-}
-
 void render_agents(int epoch, int step){
     if(!render_running || !init_render_window()) return;
-    render_init_dashboard();
-    dashboard_epoch = epoch;
-    dashboard_step = step;
 
     process_window_messages();
     if(!render_running) return;
@@ -627,15 +732,11 @@ void render_agents(int epoch, int step){
         }
     }
 
-    wchar_t info[128];
-    swprintf(info, sizeof(info) / sizeof(info[0]), L"Epoche: %d | Step: %d | Rekord: %.4f%s", epoch, step, agents_per_time, prey_only_mode ? L" | PREY-ONLY" : L"");
-    select_color(hdc, dark_style.text);
-    TextOutW(hdc, 10, 10, info, (int)wcslen(info));
-
-
-    render_capt_graph(hdc);
+    char info[128];
+    snprintf(info, sizeof(info), "Epoche: %d | Step: %d | Rekord: %.4f%s", epoch, step, agents_per_time, prey_only_mode ? " | PREY-ONLY" : "");
+    SetBkMode(hdc, TRANSPARENT);
+    TextOutA(hdc, 10, 10, info, (int)strlen(info));
 
     ReleaseDC(render_window, hdc);
-    render_dashboard();
     Sleep(10);
 }

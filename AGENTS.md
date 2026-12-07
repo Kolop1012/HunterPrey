@@ -10,7 +10,7 @@ Layout: `main.c` entry point, `Simulation.c` game logic, `Training.c` RL + hall 
 
 Networks are stored packed in `neural_net.p` (see `NeuralLogic.h`, access via `NN_W_IN` etc.); call `nn_update_layout()` after changing `NN_HIDDEN_RT`/`NN_LAYERS_RT`.
 
-`render_init_dashboard()` opens the dashboard at startup (also in fast mode); it refreshes once per epoch (`render_dashboard()` in main). Closing it only hides it.
+The dashboard opens at startup (`render_init_dashboard()`), gets its data from `dashboard_record_epoch()` in `main.c` and repaints at most every 100 ms; window messages are pumped from `process_global_hotkeys()`. Its X button only minimises it. To add a metric: extend the `METRIC_*` enum, fill it in `dashboard_record_epoch()`, add it to `charts[]` (all in `Render.c`). Use the W variants of Win32 calls (`DefWindowProcW` etc.), the project is not built with UNICODE.
 
 Per-agent work (simulation step, training step) runs in OpenMP loops; anything touched there must be per-agent state. Results are independent of the thread count.
 

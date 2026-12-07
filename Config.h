@@ -14,6 +14,7 @@
 #define HUNTER_INDEX 0
 
 #define MAX_STEPS_PER_EPOCH 5000
+#define START_STEPS_PER_EPOCH 100 // Schrittlimit in Epoche 1, steigt bis zur Action-STD Cutoff Epoche linear auf MAX_STEPS_PER_EPOCH
 
 #define DT 0.01
 
@@ -24,10 +25,6 @@
 #define WINDOW_HEIGHT 1100
 #define ARENA_SIZE 800
 #define WINDOW_PADDING 50
-#define GRAPH_X 800
-#define GRAPH_Y 80
-#define GRAPH_WIDTH 260
-#define GRAPH_HEIGHT 560
 #define MAX_EPOCH_HISTORY 10000
 #define RECENT_HUNTER_HISTORY 5
 #define HOF_SIZE 16

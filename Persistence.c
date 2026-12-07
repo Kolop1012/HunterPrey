@@ -139,10 +139,10 @@ static void log_hof(int epoch, const char* group, const hunter_hof_entry* hof){
 void persistence_log_epoch(int epoch, double seconds, bool rendered){
     if(session_dir[0] == '\0') return;
     if(training_log != NULL){
-        fprintf(training_log, "%d,%d,%.4f,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%d,%.6g,%d,%d,%d,%d,%d,%d,%d\n",
+        fprintf(training_log, "%d,%d,%.4f,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%d,%.6g,%d,%d,%d,%d,%d,%d,%d,%d\n",
                 epoch, last_epoch_steps, seconds, agents_per_time, capt, last_epoch_hof_avg, last_epoch_prey_hof_avg,
                 last_epoch_actor_loss, last_epoch_critic_loss, last_epoch_rl_updates, current_action_std, alive_prey,
-                (int)last_epoch_culled, (int)last_epoch_prey_culled, hof_queue_count, prey_hof_queue_count, (int)rendered, (int)prey_only_mode);
+                (int)last_epoch_culled, (int)last_epoch_prey_culled, hof_queue_count, prey_hof_queue_count, (int)rendered, (int)prey_only_mode, current_step_limit);
         fflush(training_log);
     }
     if(agents_log != NULL){
@@ -242,6 +242,7 @@ void persistence_select_start(void){
         NN_HIDDEN_RT = h->nn_hidden;
         NN_LAYERS_RT = h->nn_layers;
         nn_update_layout();
+        config_save(CONFIG_FILE);
     }
 }
 
@@ -319,13 +320,13 @@ void persistence_begin_session(unsigned seed){
         fprintf(info, "hof_size=%d\nhof_queue_size=%d\nstichproben_groesse=%d\nmerz_faktor=%g\n", HOF_SIZE, HOF_QUEUE_SIZE, STICHPROBEN_GROESSE, MERZ_FAKTOR);
         fprintf(info, "rl_gamma=%g\nactor_lr=%g\ncritic_lr=%g\naction_std=%g\nvalue_clip=%g\ngrad_clip=%g\n", RL_GAMMA, ACTOR_LR, CRITIC_LR, ACTION_STD, VALUE_CLIP, GRAD_CLIP);
         fprintf(info, "dt=%g\nmax_steps_per_epoch=%d\nsight_radius=%g\nbody_radius=%g\nborder_length=%g\neat_tolerance=%g\n", DT, MAX_STEPS_PER_EPOCH, SIGHT_RADIUS, BODY_RADIUS, BORDER_LENGTH, EAT_TOLERANCE);
-        fprintf(info, "save_every_epochs=%d\n", SAVE_EVERY_EPOCHS);
+        fprintf(info, "start_steps_per_epoch=%d\nsave_every_epochs=%d\n", START_STEPS_PER_EPOCH, SAVE_EVERY_EPOCHS);
         fclose(info);
     }
 
     snprintf(path, sizeof(path), "%s/training_log.csv", session_dir);
     training_log = fopen(path, "w");
-    if(training_log != NULL) fprintf(training_log, "epoch,steps,seconds,record,best_hunter_score,hunter_hof_avg,prey_hof_avg,actor_loss,critic_loss,updates,action_std,alive_prey,hunters_culled,preys_culled,hunter_queue_count,prey_queue_count,rendered,prey_only_mode\n");
+    if(training_log != NULL) fprintf(training_log, "epoch,steps,seconds,record,best_hunter_score,hunter_hof_avg,prey_hof_avg,actor_loss,critic_loss,updates,action_std,alive_prey,hunters_culled,preys_culled,hunter_queue_count,prey_queue_count,rendered,prey_only_mode,step_limit\n");
     snprintf(path, sizeof(path), "%s/agents_log.csv", session_dir);
     agents_log = fopen(path, "w");
     if(agents_log != NULL) fprintf(agents_log, "epoch,agent,role,hof_parent,score,alive\n");
