@@ -23,6 +23,47 @@ bool mouse_right_held = false;
 
 static void pump_windows(void);
 
+// Wiedergabe-Geschwindigkeit der Arena: 1x = SPEED_STEPS_PER_SECOND Simulationsschritte pro Sekunde. Der Regler
+// (logarithmisch, SPEED_LOG_MIN..SPEED_LOG_MAX als Zehnerpotenz) bremst nur die Darstellung; die Simulation selbst
+// bleibt unveraendert. Ueber der Rechengeschwindigkeit laeuft die Simulation einfach so schnell sie kann.
+#define SPEED_STEPS_PER_SECOND 100.0
+#define SPEED_LOG_MIN -1.3
+#define SPEED_LOG_MAX 2.0
+#define SLIDER_X0 (WINDOW_PADDING + ARENA_SIZE + 50)
+#define SLIDER_X1 (SLIDER_X0 + 400)
+#define SLIDER_Y 130
+#define MAX_FRAME_RATE 60.0
+
+static double view_speed = 1.0;
+static bool slider_dragging = false;
+static bool arena_dirty = false;
+static int last_draw_epoch = 0;
+static int last_draw_step = 0;
+
+static double now_seconds(void){
+    LARGE_INTEGER frequency, counter;
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&counter);
+    return (double)counter.QuadPart / (double)frequency.QuadPart;
+}
+
+static int slider_x_for_speed(double speed){
+    double t = (log10(speed) - SPEED_LOG_MIN) / (SPEED_LOG_MAX - SPEED_LOG_MIN);
+    return SLIDER_X0 + (int)(clamp(t, 0.0, 1.0) * (double)(SLIDER_X1 - SLIDER_X0));
+}
+
+static void slider_set_from_x(int x){
+    double t = clamp((double)(x - SLIDER_X0) / (double)(SLIDER_X1 - SLIDER_X0), 0.0, 1.0);
+    double exponent = SPEED_LOG_MIN + t * (SPEED_LOG_MAX - SPEED_LOG_MIN);
+    if(fabs(exponent) < 0.04) exponent = 0.0;
+    view_speed = pow(10.0, exponent);
+    arena_dirty = true;
+}
+
+static bool slider_hit(int x, int y){
+    return x >= SLIDER_X0 - 12 && x <= SLIDER_X1 + 12 && abs(y - SLIDER_Y) <= 16;
+}
+
 static void toggle_render_mode(void){
     force_render = !force_render;
     if(force_render){
@@ -56,15 +97,30 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         prey_only_mode = !prey_only_mode;
         return 0;
     }
+    if(msg == WM_ERASEBKGND) return 1;
+    if(msg == WM_PAINT){
+        PAINTSTRUCT ps;
+        BeginPaint(hwnd, &ps);
+        EndPaint(hwnd, &ps);
+        arena_dirty = true;
+        return 0;
+    }
     if(msg == WM_MOUSEMOVE){
         mouse_screen_x = (int)(short)LOWORD(lparam);
         mouse_screen_y = (int)(short)HIWORD(lparam);
+        if(slider_dragging) slider_set_from_x(mouse_screen_x);
         return 0;
     }
     if(msg == WM_LBUTTONDOWN){
-        mouse_left_held = true;
         mouse_screen_x = (int)(short)LOWORD(lparam);
         mouse_screen_y = (int)(short)HIWORD(lparam);
+        if(slider_hit(mouse_screen_x, mouse_screen_y)){
+            slider_dragging = true;
+            SetCapture(hwnd);
+            slider_set_from_x(mouse_screen_x);
+            return 0;
+        }
+        mouse_left_held = true;
         if(prey_only_mode){
             double wx = ((double)(mouse_screen_x - WINDOW_PADDING) / (double)ARENA_SIZE) * BORDER_LENGTH;
             double wy = ((double)(mouse_screen_y - WINDOW_PADDING) / (double)ARENA_SIZE) * BORDER_LENGTH;
@@ -81,6 +137,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         return 0;
     }
     if(msg == WM_LBUTTONUP){
+        if(slider_dragging){
+            slider_dragging = false;
+            ReleaseCapture();
+            return 0;
+        }
         mouse_left_held = false;
         controlled_prey_index = -1;
         return 0;
@@ -669,12 +730,34 @@ static int world_to_screen(double value){
     return WINDOW_PADDING + (int)((value / BORDER_LENGTH) * drawable);
 }
 
-void render_agents(int epoch, int step){
-    if(!render_running || !init_render_window()) return;
+static void draw_speed_slider(HDC hdc){
+    HPEN track_pen = CreatePen(PS_SOLID, 3, RGB(90, 90, 90));
+    HGDIOBJ old_pen = SelectObject(hdc, track_pen);
+    MoveToEx(hdc, SLIDER_X0, SLIDER_Y, NULL);
+    LineTo(hdc, SLIDER_X1, SLIDER_Y);
+    static const struct { double speed; const char* label; } ticks[] = {{0.1, "0.1x"}, {1.0, "1x"}, {10.0, "10x"}, {100.0, "100x"}};
+    for(int i = 0; i < 4; i++){
+        int x = slider_x_for_speed(ticks[i].speed);
+        MoveToEx(hdc, x, SLIDER_Y - 6, NULL);
+        LineTo(hdc, x, SLIDER_Y + 6);
+        TextOutA(hdc, x - 10, SLIDER_Y + 12, ticks[i].label, (int)strlen(ticks[i].label));
+    }
+    SelectObject(hdc, old_pen);
+    DeleteObject(track_pen);
 
-    process_window_messages();
-    if(!render_running) return;
+    HBRUSH knob_brush = CreateSolidBrush(RGB(40, 120, 220));
+    HGDIOBJ old_brush = SelectObject(hdc, knob_brush);
+    int knob_x = slider_x_for_speed(view_speed);
+    Ellipse(hdc, knob_x - 9, SLIDER_Y - 9, knob_x + 9, SLIDER_Y + 9);
+    SelectObject(hdc, old_brush);
+    DeleteObject(knob_brush);
 
+    char label[96];
+    snprintf(label, sizeof(label), "Wiedergabe-Geschwindigkeit: %.2fx (%.0f Steps/s)", view_speed, SPEED_STEPS_PER_SECOND * view_speed);
+    TextOutA(hdc, SLIDER_X0, SLIDER_Y - 40, label, (int)strlen(label));
+}
+
+static void draw_arena(int epoch, int step){
     HDC hdc = GetDC(render_window);
     RECT rect;
     GetClientRect(render_window, &rect);
@@ -750,7 +833,42 @@ void render_agents(int epoch, int step){
     snprintf(info, sizeof(info), "Epoche: %d | Step: %d | Rekord: %.4f%s", epoch, step, record_hunter_score, prey_only_mode ? " | PREY-ONLY" : "");
     SetBkMode(hdc, TRANSPARENT);
     TextOutA(hdc, 10, 10, info, (int)strlen(info));
+    draw_speed_slider(hdc);
 
     ReleaseDC(render_window, hdc);
-    Sleep(10);
+}
+
+// Wird einmal pro Simulationsschritt aufgerufen. Zeichnet (hoechstens MAX_FRAME_RATE mal pro Sekunde) und wartet
+// dann bis zum Zeitpunkt des naechsten Schritts; der Zeitplan summiert sich auf, kurze Verzoegerungen gleichen sich aus.
+void render_agents(int epoch, int step){
+    if(!render_running || !init_render_window()) return;
+    last_draw_epoch = epoch;
+    last_draw_step = step;
+    process_window_messages();
+    if(!render_running) return;
+
+    static double next_step_time = 0.0;
+    static double last_draw_time = 0.0;
+    double now = now_seconds();
+    double step_time = 1.0 / (SPEED_STEPS_PER_SECOND * view_speed);
+    if(next_step_time < now - 0.1) next_step_time = now;
+    if(arena_dirty || step_time >= 1.0 / MAX_FRAME_RATE || now - last_draw_time >= 1.0 / MAX_FRAME_RATE){
+        draw_arena(epoch, step);
+        arena_dirty = false;
+        last_draw_time = now_seconds();
+    }
+    next_step_time += step_time;
+    while(render_running){
+        now = now_seconds();
+        if(now >= next_step_time) break;
+        process_window_messages();
+        if(arena_dirty){
+            draw_arena(last_draw_epoch, last_draw_step);
+            arena_dirty = false;
+            last_draw_time = now_seconds();
+        }
+        double current_step_time = 1.0 / (SPEED_STEPS_PER_SECOND * view_speed);
+        if(next_step_time - now > current_step_time) next_step_time = now + current_step_time;
+        if(next_step_time - now_seconds() > 0.002) Sleep(1);
+    }
 }

@@ -22,3 +22,7 @@ Each record is `double score; int32 number; int32 origin;` followed by `param_co
 For hall-of-fame records `score` is the fitness and `number` the epoch of entry; for agents `number` is the agent index.
 
 See `training.md` for the training algorithm.
+
+## Agent Arena window
+
+Keys: V toggles rendering / fast training, Enter skips the epoch, C toggles prey-only mode (mouse control). The slider right of the arena sets the playback speed from 0.05x to 100x (1x = 100 simulation steps per second, logarithmic, drag with the left mouse button). It only paces the display, the simulation itself is unchanged; above what the CPU can compute the simulation simply runs at full speed, drawing at most 60 frames per second.
