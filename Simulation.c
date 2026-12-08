@@ -43,6 +43,8 @@ static void reset_agent_positions(void){
         agents[i].normed_direction[1] = rand_range(-1.0, 1.0);
         normalize2(agents[i].normed_direction);
         agents[i].speed = 0.0;
+        agents[i].vel[0] = 0.0;
+        agents[i].vel[1] = 0.0;
         agents[i].score = 0.0;
         for(int m = 0; m < 4; m++) agents[i].memory_state[m] = 0.0;
     }
@@ -70,6 +72,21 @@ static double closest_approach_in_step(int hunter, int prey){
     return sqrt(cx * cx + cy * cy);
 }
 
+// Sortiert other mit Abstand d in die Slots first..last (aufsteigend nach Abstand) ein.
+static void insert_nearest(int nearest[5], double nearest_dist[5], int first, int last, int other, double d){
+    for(int k = first; k <= last; k++){
+        if(d < nearest_dist[k]){
+            for(int s = last; s > k; s--){
+                nearest_dist[s] = nearest_dist[s - 1];
+                nearest[s] = nearest[s - 1];
+            }
+            nearest_dist[k] = d;
+            nearest[k] = other;
+            return;
+        }
+    }
+}
+
 void fill_input_for_agent_from_state(const agent state[], int index, double input[NN_INPUT]){
     for(int i = 0; i < NN_INPUT; i++){
         input[i] = 0.0;
@@ -84,79 +101,45 @@ void fill_input_for_agent_from_state(const agent state[], int index, double inpu
         for(int i = HUNTER_COUNT; i < COUNT_AGENTS; i++){
             if(state[i].tot) continue;
             double d = distance_agents_in_state(state, index, i);
-            if(d > SIGHT_RADIUS) continue;
-            for(int k = 0; k < 3; k++){
-                if(d < nearest_dist[k]){
-                    for(int s = 2; s > k; s--){
-                        nearest_dist[s] = nearest_dist[s - 1];
-                        nearest[s] = nearest[s - 1];
-                    }
-                    nearest_dist[k] = d;
-                    nearest[k] = i;
-                    break;
-                }
-            }
+            if(d <= SIGHT_RADIUS) insert_nearest(nearest, nearest_dist, 0, 2, i, d);
         }
         // Slots 3-4: 2 nächste Hunter-Kollegen
         for(int h = 0; h < HUNTER_COUNT; h++){
             if(h == index) continue;
             double d = distance_agents_in_state(state, index, h);
-            if(d > SIGHT_RADIUS) continue;
-            for(int k = 3; k < 5; k++){
-                if(d < nearest_dist[k]){
-                    for(int s = 4; s > k; s--){
-                        nearest_dist[s] = nearest_dist[s - 1];
-                        nearest[s] = nearest[s - 1];
-                    }
-                    nearest_dist[k] = d;
-                    nearest[k] = h;
-                    break;
-                }
-            }
+            if(d <= SIGHT_RADIUS) insert_nearest(nearest, nearest_dist, 3, 4, h, d);
         }
     } else {
-        double nearest_hunter_dist = 1e30;
-        int nearest_hunter = -1;
+        // Slots 0-1: 2 nächste Hunter
         for(int h = 0; h < HUNTER_COUNT; h++){
             double d = distance_agents_in_state(state, index, h);
-            if(d <= SIGHT_RADIUS && d < nearest_hunter_dist){
-                nearest_hunter_dist = d;
-                nearest_hunter = h;
-            }
+            if(d <= SIGHT_RADIUS) insert_nearest(nearest, nearest_dist, 0, 1, h, d);
         }
-        nearest[0] = nearest_hunter;
-        if(nearest_hunter >= 0) nearest_dist[0] = nearest_hunter_dist;
-
+        // Slots 2-4: 3 nächste Teammates (nur im Team-Modus)
         if(preys_are_team){
-            int team_count = 0;
-            for(int i = HUNTER_COUNT; i < COUNT_AGENTS && team_count < 4; i++){
+            for(int i = HUNTER_COUNT; i < COUNT_AGENTS; i++){
                 if(i == index || state[i].tot) continue;
                 double d = distance_agents_in_state(state, index, i);
-                if(d > SIGHT_RADIUS) continue;
-                for(int k = 1; k <= 4; k++){
-                    if(d < nearest_dist[k]){
-                        for(int s = 4; s > k; s--){
-                            nearest_dist[s] = nearest_dist[s - 1];
-                            nearest[s] = nearest[s - 1];
-                        }
-                        nearest_dist[k] = d;
-                        nearest[k] = i;
-                        team_count++;
-                        break;
-                    }
-                }
+                if(d <= SIGHT_RADIUS) insert_nearest(nearest, nearest_dist, 2, 4, i, d);
             }
         }
     }
 
-    // Inputs 0-19: 5 Nachbarn × 4 Werte (dist, rel_x, rel_y, speed)
+    // Inputs 0-19: 5 Nachbarn × 4 Werte. Naehe-Vektor = Richtung zum Nachbarn × (1 - Abstand / SIGHT_RADIUS):
+    // am Rand des Sichtbereichs 0, genau wie ein leerer Slot. Dazu die Geschwindigkeit des Nachbarn; nur daran ist
+    // in einem einzelnen Bild zu erkennen, ob er naeher kommt oder sich entfernt. Bewusst nicht relativ zur eigenen
+    // Geschwindigkeit: in der steckt das eigene Explorationsrauschen des letzten Steps, und ueber alle Slots
+    // verteilt lernt das Netz damit vor allem, die eigene Bewegung fortzusetzen (geradeaus bis in die Wand).
+    double speed_scale = MAX_SPEED_HUNTER > MAX_SPEED_PREY ? MAX_SPEED_HUNTER : MAX_SPEED_PREY;
     for(int k = 0; k < 5; k++){
         int other = nearest[k];
         if(other >= 0){
-            input[input_index++] = clamp(nearest_dist[k] / SIGHT_RADIUS, 0.0, 1.0);
-            input[input_index++] = clamp((state[other].pos[0] - state[index].pos[0]) / SIGHT_RADIUS, -1.0, 1.0);
-            input[input_index++] = clamp((state[other].pos[1] - state[index].pos[1]) / SIGHT_RADIUS, -1.0, 1.0);
-            input[input_index++] = state[other].speed / max_speed_for_agent(other);
+            double d = nearest_dist[k];
+            double closeness = d > 1e-9 ? (1.0 - d / SIGHT_RADIUS) / d : 0.0;
+            input[input_index++] = (state[other].pos[0] - state[index].pos[0]) * closeness;
+            input[input_index++] = (state[other].pos[1] - state[index].pos[1]) * closeness;
+            input[input_index++] = state[other].vel[0] / speed_scale;
+            input[input_index++] = state[other].vel[1] / speed_scale;
         } else {
             input_index += 4;
         }
@@ -167,14 +150,17 @@ void fill_input_for_agent_from_state(const agent state[], int index, double inpu
     input[input_index++] = clamp(state[index].pos[1]                   / SIGHT_RADIUS, 0.0, 1.0);
     input[input_index++] = clamp(state[index].pos[0]                   / SIGHT_RADIUS, 0.0, 1.0);
     input[input_index++] = clamp((BORDER_LENGTH - state[index].pos[0]) / SIGHT_RADIUS, 0.0, 1.0);
-    // Inputs 24-27: Memory (wird extern befüllt)
+    // Inputs 24-25: eigene Geschwindigkeit (wegen der Traegheit Teil des Zustands)
+    input[input_index++] = state[index].vel[0] / max_speed_for_agent(index);
+    input[input_index++] = state[index].vel[1] / max_speed_for_agent(index);
+    // Inputs 26-29: Memory (wird extern befüllt)
 }
 
 
 void init_agents(void){
     for(int i = 0; i < COUNT_AGENTS; i++){
-        agents[i].brain = &brains[i];
-        randomize_brain(agents[i].brain);
+        agents[i].brain = &brains[brain_slot(i)];
+        randomize_brain(&brains[i]);
         agent_rng[i] = rng_seed_from_rand();
     }
 }
@@ -227,17 +213,50 @@ void simulation_step(void){
         for(int o = 0; o < NN_OUTPUT; o++) step_action[i][o] = clamp(step_mean[i][o] + noise[o], -1.0, 1.0);
         step_active[i] = true;
         step_reward[i] = is_hunter(i) ? -STEP_REWARD : STEP_REWARD;
-        for(int m = 0; m < 4; m++) agents[i].memory_state[m] = clamp(step_action[i][3 + m], -1.0, 1.0);
+        for(int m = 0; m < 4; m++) agents[i].memory_state[m] = clamp(step_action[i][2 + m], -1.0, 1.0);
 
-        double angle = atan2(step_action[i][1], step_action[i][0]);
-        agents[i].normed_direction[0] = cos(angle);
-        agents[i].normed_direction[1] = sin(angle);
-        agents[i].speed = ((step_action[i][2] + 1.0) * 0.5) * max_speed_for_agent(i);
+        // Die Aktion (Ausgaenge 0, 1) ist eine Wunschgeschwindigkeit als Vektor, Laenge 1 = Maximalgeschwindigkeit.
+        // Die tatsaechliche Geschwindigkeit naehert sich ihr pro Step um hoechstens AGILITY * Maximalgeschwindigkeit
+        // an (Traegheit).
+        double max_speed = max_speed_for_agent(i);
+        double wish_x = step_action[i][0];
+        double wish_y = step_action[i][1];
+        double wish_length = sqrt(wish_x * wish_x + wish_y * wish_y);
+        if(wish_length > 1.0){
+            wish_x /= wish_length;
+            wish_y /= wish_length;
+        }
+        double dvx = wish_x * max_speed - agents[i].vel[0];
+        double dvy = wish_y * max_speed - agents[i].vel[1];
+        double dv = sqrt(dvx * dvx + dvy * dvy);
+        double max_dv = agility_for_agent(i) * max_speed;
+        if(dv > max_dv){
+            dvx *= max_dv / dv;
+            dvy *= max_dv / dv;
+        }
+        agents[i].vel[0] += dvx;
+        agents[i].vel[1] += dvy;
 
-        agents[i].pos[0] += agents[i].normed_direction[0] * agents[i].speed * DT;
-        agents[i].pos[1] += agents[i].normed_direction[1] * agents[i].speed * DT;
-        agents[i].pos[0] = clamp(agents[i].pos[0], BODY_RADIUS, BORDER_LENGTH - BODY_RADIUS);
-        agents[i].pos[1] = clamp(agents[i].pos[1], BODY_RADIUS, BORDER_LENGTH - BODY_RADIUS);
+        // An der Wand geht die Geschwindigkeit senkrecht zur Wand verloren.
+        // Die verhinderte Strecke kostet WALL_PENALTY: wer mit Kraft in die Wand drueckt, steht, und ohne diese
+        // Kosten aendert dort auch das Explorationsrauschen nichts mehr (kein Lernsignal, Agent bleibt kleben).
+        double blocked = 0.0;
+        for(int axis = 0; axis < 2; axis++){
+            double p = agents[i].pos[axis] + agents[i].vel[axis] * DT;
+            if(p < BODY_RADIUS || p > BORDER_LENGTH - BODY_RADIUS){
+                double free_p = clamp(p, BODY_RADIUS, BORDER_LENGTH - BODY_RADIUS);
+                blocked += fabs(p - free_p);
+                p = free_p;
+                agents[i].vel[axis] = 0.0;
+            }
+            agents[i].pos[axis] = p;
+        }
+        step_reward[i] -= WALL_PENALTY * blocked / (max_speed * DT);
+        agents[i].speed = sqrt(agents[i].vel[0] * agents[i].vel[0] + agents[i].vel[1] * agents[i].vel[1]);
+        if(agents[i].speed > 1e-9){
+            agents[i].normed_direction[0] = agents[i].vel[0] / agents[i].speed;
+            agents[i].normed_direction[1] = agents[i].vel[1] / agents[i].speed;
+        }
     }
 
     if(prey_only_mode && mouse_left_held && controlled_prey_index >= HUNTER_COUNT && !agents[controlled_prey_index].tot){
@@ -296,27 +315,19 @@ void simulation_step(void){
         // Anteil der bereits gefangenen Preys (alive_prey noch vor Dekrement): spaete Faenge sind seltener
         double rarity = 1.0 - (double)alive_prey / (double)initial_prey_count;
         bool first_contact = hunter_prey_entry_count[h][i] <= 1;
-        int contacts_all = 0;
-        for(int j = 0; j < HUNTER_COUNT; j++) contacts_all += hunter_prey_entry_count[j][i];
-        int contacts_others = contacts_all - hunter_prey_entry_count[h][i];
-        if(contacts_all > ASSIST_CAP) contacts_all = ASSIST_CAP;
+        int contacts_others = -hunter_prey_entry_count[h][i];
+        for(int j = 0; j < HUNTER_COUNT; j++) contacts_others += hunter_prey_entry_count[j][i];
         if(contacts_others > ASSIST_CAP) contacts_others = ASSIST_CAP;
 
         // Hunter: Grundwert + Seltenheitsbonus + Sichtkontakte anderer Hunter + Direktfang beim ersten Sichtkontakt
         step_reward[h] += CATCH_REWARD + RARITY_BONUS * rarity + ASSIST_BONUS * (double)contacts_others
                         + (first_contact ? FIRST_CONTACT_BONUS : 0.0);
-        // Prey (umgekehrtes Schema): frueh gefangen und beim ersten Kontakt gefangen kostet mehr, viele Sichtkontakte weniger
-        step_reward[i] -= CATCH_REWARD + RARITY_BONUS * (1.0 - rarity) - ASSIST_BONUS * (double)contacts_all
-                        + (first_contact ? FIRST_CONTACT_BONUS : 0.0);
+        // Prey (umgekehrtes Schema): frueh gefangen und beim ersten Kontakt gefangen kostet mehr. Sichtkontakte
+        // zaehlen fuer das Prey nicht: sonst lohnt es sich, in den Sichtbereich moeglichst vieler Hunter zu laufen.
+        step_reward[i] -= CATCH_REWARD + RARITY_BONUS * (1.0 - rarity) + (first_contact ? FIRST_CONTACT_BONUS : 0.0);
         alive_prey--;
     }
 
-    for(int h = 0; h < HUNTER_COUNT; h++){
-        if(!step_active[h]) continue;
-        double dx = agents[h].pos[0] - previous_agents[h].pos[0];
-        double dy = agents[h].pos[1] - previous_agents[h].pos[1];
-        step_reward[h] += HUNTER_MOVE_REWARD * sqrt(dx * dx + dy * dy) / (MAX_SPEED_HUNTER * DT);
-    }
     } // end if(!prey_only_mode)
 
     // Potentialbasiertes Shaping: Phi = Naehe zum naechsten sichtbaren Gegner (Hunter +, Prey -).

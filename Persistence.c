@@ -103,8 +103,8 @@ bool persistence_save_checkpoint(int epoch){
     bool ok = fwrite(&header, sizeof(header), 1, f) == 1;
     for(int i = 0; ok && i < hunter_hof.count; i++) ok = write_net(f, &hunter_hof.brains[i], hunter_hof.fitness[i], hunter_hof.epoch[i], 'A');
     for(int i = 0; ok && i < prey_hof.count; i++) ok = write_net(f, &prey_hof.brains[i], prey_hof.fitness[i], prey_hof.epoch[i], 'A');
-    for(int i = 0; ok && i < COUNT_AGENTS; i++) ok = write_net(f, &brains[i], agents[i].score, i, is_hunter(i) ? 'H' : 'P');
-    for(int i = 0; ok && i < COUNT_AGENTS; i++) ok = write_net(f, &critics[i], 0.0, i, 'C');
+    for(int i = 0; ok && i < COUNT_AGENTS; i++) ok = write_net(f, &brains[brain_slot(i)], agents[i].score, i, is_hunter(i) ? 'H' : 'P');
+    for(int i = 0; ok && i < COUNT_AGENTS; i++) ok = write_net(f, &critics[brain_slot(i)], 0.0, i, 'C');
     ok = (fclose(f) == 0) && ok;
 
     if(ok){
@@ -345,7 +345,7 @@ void persistence_begin_session(unsigned seed){
         fprintf(info, "start=%s\nseed=%u\nloaded_checkpoint=%s\n", stamp, seed, loaded ? selected_checkpoint : "");
         fprintf(info, "nn_input=%d\nnn_output=%d\nnn_hidden=%d\nnn_layers=%d\nnn_param_count=%d\n", NN_INPUT, NN_OUTPUT, NN_HIDDEN_RT, NN_LAYERS_RT, nn_param_count);
         fprintf(info, "hof_size=%d\nstichproben_groesse=%d\nmerz_faktor=%g\nmutation_strength=%g\nhof_epoch_probability=%g\n", HOF_SIZE, STICHPROBEN_GROESSE, MERZ_FAKTOR, MUTATION_STRENGTH, HOF_EPOCH_PROBABILITY);
-        fprintf(info, "step_reward=%g\ncatch_reward=%g\nrarity_bonus=%g\nfirst_contact_bonus=%g\nassist_bonus=%g\nassist_cap=%d\nhunter_move_reward=%g\naction_z_clip=%g\n", STEP_REWARD, CATCH_REWARD, RARITY_BONUS, FIRST_CONTACT_BONUS, ASSIST_BONUS, ASSIST_CAP, HUNTER_MOVE_REWARD, ACTION_Z_CLIP);
+        fprintf(info, "step_reward=%g\ncatch_reward=%g\nrarity_bonus=%g\nfirst_contact_bonus=%g\nassist_bonus=%g\nassist_cap=%d\nwall_penalty=%g\naction_z_clip=%g\n", STEP_REWARD, CATCH_REWARD, RARITY_BONUS, FIRST_CONTACT_BONUS, ASSIST_BONUS, ASSIST_CAP, WALL_PENALTY, ACTION_Z_CLIP);
         fprintf(info, "rl_gamma=%g\nactor_lr=%g\ncritic_lr=%g\naction_std=%g\nvalue_clip=%g\ngrad_clip=%g\n", RL_GAMMA, ACTOR_LR, CRITIC_LR, ACTION_STD, VALUE_CLIP, GRAD_CLIP);
         fprintf(info, "dt=%g\nmax_steps_per_epoch=%d\nsight_radius=%g\nbody_radius=%g\nborder_length=%g\neat_tolerance=%g\n", DT, MAX_STEPS_PER_EPOCH, SIGHT_RADIUS, BODY_RADIUS, BORDER_LENGTH, EAT_TOLERANCE);
         fprintf(info, "start_steps_per_epoch=%d\nsave_every_epochs=%d\n", START_STEPS_PER_EPOCH, SAVE_EVERY_EPOCHS);

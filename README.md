@@ -14,7 +14,7 @@ Every training run creates `network_persistent/session_<date>_<time>/` with:
 On startup the latest checkpoint of each of the last sessions is listed and can be loaded as starting point (agent brains, critics, hall of fame; distributed round-robin if the agent counts differ). Old version-1 checkpoints load their hall of fame as population.
 
 Checkpoint layout, version 2 (little endian): `checkpoint_header` (see `Persistence.c`), then network records in this order:
-hunter hall of fame (`hunter_hof_count`), prey hall of fame (`prey_hof_count`), agent brains (`count_agents`, hunters first), critics (`count_agents`).
+hunter hall of fame (`hunter_hof_count`), prey hall of fame (`prey_hof_count`), agent brains (`count_agents`, hunters first), critics (`count_agents`). Agents of one tribe share a network (see `training.md`); each agent record holds the network of its tribe.
 Each record is `double score; int32 number; int32 origin;` followed by `param_count` doubles in the order
 `w_in[hidden][input] | w_h[layers-1][hidden][hidden] | b_h[layers][hidden] | w_out[output][hidden] | b_out[output]`.
 For hall-of-fame records `score` is the fitness and `number` the epoch of entry; for agents `number` is the agent index.

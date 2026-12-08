@@ -10,6 +10,7 @@ typedef struct agent{
     double pos[2]; //position in der arena
     double normed_direction[2]; //normierter richtungsvektor
     double speed; //geschwindigkeit 0 bis MAX_SPEED
+    double vel[2]; //geschwindigkeitsvektor (= normed_direction * speed)
     neural_net* brain; //neurales netz bzw gehirn des agenten
 
     double score; //Summe aller Rewards der Epoche
@@ -43,6 +44,24 @@ static inline bool is_prey(int index){
 
 static inline double max_speed_for_agent(int index){
     return is_hunter(index) ? MAX_SPEED_HUNTER : MAX_SPEED_PREY;
+}
+
+// Anzahl Sippen einer Gruppe mit count Agenten.
+static inline int sippen_count(int count){
+    int sippen = count / SIPPEN_MIN_AGENTS;
+    if(sippen > SIPPEN_MAX) sippen = SIPPEN_MAX;
+    return sippen < 1 ? 1 : sippen;
+}
+
+// Index des Netzes (brains[], critics[]), das Agent index benutzt und trainiert: die Agenten einer Gruppe
+// verteilen sich reihum auf die ersten sippen_count() Netze ihrer Gruppe.
+static inline int brain_slot(int index){
+    if(is_hunter(index)) return index % sippen_count(HUNTER_COUNT);
+    return HUNTER_COUNT + (index - HUNTER_COUNT) % sippen_count(COUNT_AGENTS - HUNTER_COUNT);
+}
+
+static inline double agility_for_agent(int index){
+    return is_hunter(index) ? HUNTER_AGILITY : PREY_AGILITY;
 }
 
 double distance_agents(int a, int b);

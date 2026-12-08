@@ -1,4 +1,5 @@
 #include <stdlib.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
@@ -170,6 +171,20 @@ void adam_copy(adam_state* dest, const adam_state* src){
     zero_gradient(dest);
 }
 
+void grad_alloc(grad_buffer* grad){
+    grad->g = calloc((size_t)nn_param_count, sizeof(double));
+    grad->count = 0;
+}
+
+// Uebertraegt die gesammelten Gradienten eines Agenten in den Mini-Batch des Netzes und leert den Sammler.
+void adam_collect(adam_state* state, grad_buffer* grad){
+    if(grad->count <= 0) return;
+    add_scaled(state->g, grad->g, 1.0, nn_param_count);
+    state->batch_count += grad->count;
+    memset(grad->g, 0, sizeof(double) * (size_t)nn_param_count);
+    grad->count = 0;
+}
+
 // Ein Adam-Schritt mit dem Mittel der gesammelten Mini-Batch-Gradienten.
 void adam_flush(neural_net* brain, adam_state* state, double lr){
     if(state->batch_count <= 0) return;
@@ -191,7 +206,7 @@ void adam_flush(neural_net* brain, adam_state* state, double lr){
     zero_gradient(state);
 }
 
-static void forward_outputs(const neural_net* brain, const double input[NN_INPUT], double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN], double output[NN_OUTPUT], int n_out){
+static void forward_outputs(const neural_net* brain, const double input[NN_INPUT], double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN], double output[NN_OUTPUT], int n_out, bool linear){
     int H = NN_HIDDEN_RT, L = NN_LAYERS_RT;
     for(int h = 0; h < H; h++){
         hidden[0][h] = activation(dot_product(&NN_W_IN(brain, h, 0), input, NN_INPUT, NN_B_H(brain, 0, h)));
@@ -202,12 +217,13 @@ static void forward_outputs(const neural_net* brain, const double input[NN_INPUT
         }
     }
     for(int o = 0; o < n_out; o++){
-        output[o] = activation(dot_product(&NN_W_OUT(brain, o, 0), hidden[L-1], H, NN_B_OUT(brain, o)));
+        double sum = dot_product(&NN_W_OUT(brain, o, 0), hidden[L-1], H, NN_B_OUT(brain, o));
+        output[o] = linear ? sum : activation(sum);
     }
 }
 
 void forward_brain_cached(neural_net* brain, double input[NN_INPUT], double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN], double output[NN_OUTPUT]){
-    forward_outputs(brain, input, hidden, output, NN_OUTPUT);
+    forward_outputs(brain, input, hidden, output, NN_OUTPUT, false);
 }
 
 void forward_brain(neural_net* brain, double input[NN_INPUT], double output[NN_OUTPUT]){
@@ -215,14 +231,14 @@ void forward_brain(neural_net* brain, double input[NN_INPUT], double output[NN_O
     forward_brain_cached(brain, input, hidden, output);
 }
 
-static void backprop_outputs(neural_net* brain, adam_state* adam, const double input[NN_INPUT], double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN], const double output[NN_OUTPUT], const double d_output[NN_OUTPUT], double lr, int n_out){
-    neural_net* g = (neural_net*)adam->g;
+static void backprop_outputs(neural_net* brain, grad_buffer* grad, const double input[NN_INPUT], double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN], const double output[NN_OUTPUT], const double d_output[NN_OUTPUT], int n_out, bool linear){
+    neural_net* g = (neural_net*)grad->g;
     int H = NN_HIDDEN_RT, L = NN_LAYERS_RT;
     double out_delta[NN_OUTPUT];
     double hidden_delta[NN_MAX_LAYERS][NN_MAX_HIDDEN];
     for(int o = 0; o < n_out; o++){
         double g = clamp(d_output[o], -GRAD_CLIP, GRAD_CLIP);
-        out_delta[o] = g * (1.0 - output[o] * output[o]);
+        out_delta[o] = linear ? g : g * (1.0 - output[o] * output[o]);
     }
     for(int h = 0; h < H; h++) hidden_delta[L-1][h] = 0.0;
     for(int o = 0; o < n_out; o++) add_scaled(hidden_delta[L-1], &NN_W_OUT(brain, o, 0), out_delta[o], H);
@@ -246,37 +262,39 @@ static void backprop_outputs(neural_net* brain, adam_state* adam, const double i
         NN_B_H(g, 0, h) += hidden_delta[0][h];
         add_scaled(&NN_W_IN(g, h, 0), input, hidden_delta[0][h], NN_INPUT);
     }
-    if(++adam->batch_count >= ADAM_BATCH) adam_flush(brain, adam, lr);
+    grad->count++;
 }
 
-void backprop_brain(neural_net* brain, adam_state* adam, double input[NN_INPUT], double d_output[NN_OUTPUT], double lr){
+void backprop_brain(neural_net* brain, grad_buffer* grad, double input[NN_INPUT], double d_output[NN_OUTPUT]){
     double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN];
     double output[NN_OUTPUT];
-    forward_outputs(brain, input, hidden, output, NN_OUTPUT);
-    backprop_outputs(brain, adam, input, hidden, output, d_output, lr, NN_OUTPUT);
+    forward_outputs(brain, input, hidden, output, NN_OUTPUT, false);
+    backprop_outputs(brain, grad, input, hidden, output, d_output, NN_OUTPUT, false);
 }
 
+// Der Critic hat einen linearen Ausgang (kein tanh): Returns sind nach oben nicht begrenzt, ein gesaettigter
+// Ausgang lernt nicht mehr. VALUE_CLIP ist nur noch der Massstab des Ausgangs.
 double critic_value(neural_net* critic, double input[NN_INPUT]){
     double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN];
     double output[NN_OUTPUT];
-    forward_outputs(critic, input, hidden, output, 1);
+    forward_outputs(critic, input, hidden, output, 1, true);
     return output[0] * VALUE_CLIP;
 }
 
-double train_critic(neural_net* critic, adam_state* adam, double input[NN_INPUT], double target_value, double* value_before){
+double train_critic(neural_net* critic, grad_buffer* grad, double input[NN_INPUT], double target_value, double* value_before){
     double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN];
     double output[NN_OUTPUT];
     double d_output[NN_OUTPUT] = {0.0};
-    forward_outputs(critic, input, hidden, output, 1);
+    forward_outputs(critic, input, hidden, output, 1, true);
     double prediction = output[0] * VALUE_CLIP;
-    double error = prediction - clamp(target_value, -VALUE_CLIP, VALUE_CLIP);
+    double error = prediction - target_value;
     d_output[0] = error / VALUE_CLIP;
-    backprop_outputs(critic, adam, input, hidden, output, d_output, CRITIC_LR, 1);
+    backprop_outputs(critic, grad, input, hidden, output, d_output, 1, true);
     *value_before = prediction;
     return error * error;
 }
 
-double train_actor(neural_net* actor, adam_state* adam, double input[NN_INPUT], double mean[NN_OUTPUT], double action[NN_OUTPUT], double advantage){
+double train_actor(neural_net* actor, grad_buffer* grad, double input[NN_INPUT], double mean[NN_OUTPUT], double action[NN_OUTPUT], double advantage){
     double d_output[NN_OUTPUT] = {0.0};
     double adv = clamp(advantage, -VALUE_CLIP, VALUE_CLIP);
     // Policy-Gradient eines Gauss-Aktors, mit std^2 skaliert (natuerlicher Gradient): -A * z * std,
@@ -287,15 +305,15 @@ double train_actor(neural_net* actor, adam_state* adam, double input[NN_INPUT], 
         double z = clamp((action[o] - mean[o]) / current_action_std, -ACTION_Z_CLIP, ACTION_Z_CLIP);
         d_output[o] = -adv * z * step_scale;
     }
-    // Nur die Richtung von (mean[0], mean[1]) wirkt auf die Bewegung, die Laenge driftet sonst frei in die
-    // tanh-Saettigung (dann sind nur noch die vier Diagonalen moeglich). Die Laenge wird deshalb zu
-    // DIRECTION_RADIUS gezogen, die Memory-Ausgaenge leicht zu 0.
+    // (mean[0], mean[1]) ist die Wunschgeschwindigkeit, alles ueber Laenge 1 wird abgeschnitten. Jenseits davon
+    // driftet die Laenge frei in die tanh-Saettigung (dann sind nur noch die vier Diagonalen moeglich), deshalb
+    // wird sie dort zurueck zu 1 gezogen. Die Memory-Ausgaenge werden leicht zu 0 gezogen.
     double radius = sqrt(mean[0] * mean[0] + mean[1] * mean[1]);
-    if(radius > 1e-6){
-        d_output[0] += DIRECTION_REG * (radius - DIRECTION_RADIUS) * mean[0] / radius;
-        d_output[1] += DIRECTION_REG * (radius - DIRECTION_RADIUS) * mean[1] / radius;
+    if(radius > 1.0){
+        d_output[0] += DIRECTION_REG * (radius - 1.0) * mean[0] / radius;
+        d_output[1] += DIRECTION_REG * (radius - 1.0) * mean[1] / radius;
     }
-    for(int o = 3; o < NN_OUTPUT; o++) d_output[o] += MEMORY_REG * mean[o];
-    backprop_brain(actor, adam, input, d_output, ACTOR_LR);
+    for(int o = 2; o < NN_OUTPUT; o++) d_output[o] += MEMORY_REG * mean[o];
+    backprop_brain(actor, grad, input, d_output);
     return fabs(adv);
 }

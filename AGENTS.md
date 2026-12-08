@@ -16,6 +16,8 @@ Networks are stored packed in `neural_net.p` (see `NeuralLogic.h`, access via `N
 
 The dashboard opens at startup (`render_init_dashboard()`), gets its data from `dashboard_record_epoch()` in `main.c` and repaints at most every 100 ms; window messages are pumped from `process_global_hotkeys()`. Its X button only minimises it. To add a metric: extend the `METRIC_*` enum, fill it in `dashboard_record_epoch()`, add it to `charts[]` (all in `Render.c`). Use the W variants of Win32 calls (`DefWindowProcW` etc.), the project is not built with UNICODE.
 
-Per-agent work (simulation step, training step) runs in OpenMP loops; anything touched there must be per-agent state. Results are independent of the thread count.
+Per-agent work (simulation step, training step) runs in OpenMP loops; anything touched there must be per-agent state. Results are independent of the thread count. Network weights are shared by a tribe (`brain_slot(i)` in `Simulation.h`), so they are read-only inside those loops: agents sum gradients into their own `grad_buffer`, and only `apply_gradients()` in `Training.c` (serial) changes weights.
+
+Headless check of learning (no window, no prompts): compile `Simulation.c Training.c NeuralLogic.c Config.c` with a small `main` that stubs the `Render.h` symbols, sets the config globals, calls `nn_update_layout()`, `init_agents()`, `init_training()` and loops `epoche(e, false)`. Measure the cosine between agent movement and the direction to the nearest opponent; the catch rate alone says little. A link error `ld returned 5` means `SIMPLY_RL.exe` is still running.
 
 Source files use CRLF line endings; comments and prompts are German.

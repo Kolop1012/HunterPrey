@@ -12,6 +12,13 @@ typedef struct neural_net{
     double p[NN_MAX_PARAMS];
 }neural_net;
 
+// Gradienten-Sammler eines Agenten: nn_param_count Eintraege, count = Anzahl aufsummierter Samples.
+// Jeder Agent sammelt fuer sich (OpenMP), adam_collect() traegt die Gradienten in das Netz seiner Sippe ein.
+typedef struct grad_buffer{
+    double* g;
+    int count;
+}grad_buffer;
+
 // Adam-Momente (m, v) und Mini-Batch-Gradient (g) je Netz, nn_param_count Eintraege; t = Anzahl bisheriger Updates.
 typedef struct adam_state{
     double* m;
@@ -57,9 +64,11 @@ void adam_alloc(adam_state* state);
 void adam_reset(adam_state* state);
 void adam_flush(neural_net* brain, adam_state* state, double lr);
 void adam_copy(adam_state* dest, const adam_state* src);
-void backprop_brain(neural_net* brain, adam_state* adam, double input[NN_INPUT], double d_output[NN_OUTPUT], double lr);
+void grad_alloc(grad_buffer* grad);
+void adam_collect(adam_state* state, grad_buffer* grad);
+void backprop_brain(neural_net* brain, grad_buffer* grad, double input[NN_INPUT], double d_output[NN_OUTPUT]);
 double critic_value(neural_net* critic, double input[NN_INPUT]);
-double train_critic(neural_net* critic, adam_state* adam, double input[NN_INPUT], double target_value, double* value_before);
-double train_actor(neural_net* actor, adam_state* adam, double input[NN_INPUT], double mean[NN_OUTPUT], double action[NN_OUTPUT], double advantage);
+double train_critic(neural_net* critic, grad_buffer* grad, double input[NN_INPUT], double target_value, double* value_before);
+double train_actor(neural_net* actor, grad_buffer* grad, double input[NN_INPUT], double mean[NN_OUTPUT], double action[NN_OUTPUT], double advantage);
 
 #endif
