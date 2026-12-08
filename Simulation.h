@@ -60,6 +60,11 @@ static inline int brain_slot(int index){
     return HUNTER_COUNT + (index - HUNTER_COUNT) % sippen_count(COUNT_AGENTS - HUNTER_COUNT);
 }
 
+// Sichtweite: Preys sehen SIGHT_RADIUS weit, Hunter HUNTER_SIGHT_FACTOR mal so weit.
+static inline double sight_radius_for_agent(int index){
+    return is_hunter(index) ? SIGHT_RADIUS * HUNTER_SIGHT_FACTOR : SIGHT_RADIUS;
+}
+
 static inline double agility_for_agent(int index){
     return is_hunter(index) ? HUNTER_AGILITY : PREY_AGILITY;
 }

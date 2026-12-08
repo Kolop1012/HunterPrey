@@ -9,9 +9,11 @@ Every training run creates `network_persistent/session_<date>_<time>/` with:
 - `training_log.csv`: one row per epoch (steps, epoch kind, catch fraction, scores, losses, ...)
 - `agents_log.csv`: one row per agent per epoch (role, frozen, score, fitness, alive)
 - `evolution_log.csv`: every hall-of-fame entry and every replaced agent
-- `checkpoint_epoch_<n>.bin`: all networks, written every `SAVE_EVERY_EPOCHS` (20) epochs and at the end
+- `checkpoint_epoch_<n>_<hidden>x<layers>.bin`: all networks, written every `SAVE_EVERY_EPOCHS` (20) epochs and at the end
 
-On startup the latest checkpoint of each of the last sessions is listed and can be loaded as starting point (agent brains, critics, hall of fame; distributed round-robin if the agent counts differ). Old version-1 checkpoints load their hall of fame as population.
+The session folder name carries the net size too (`session_<date>_<time>_<hidden>x<layers>`), and `training_log.csv` has `nn_hidden`, `nn_layers`, `nn_params` columns.
+
+On startup the latest checkpoint of each of the last sessions with the same net size as the configured one is listed and can be loaded as starting point (agent brains, critics, hall of fame; distributed round-robin if the agent counts differ). Old version-1 checkpoints load their hall of fame as population.
 
 Checkpoint layout, version 2 (little endian): `checkpoint_header` (see `Persistence.c`), then network records in this order:
 hunter hall of fame (`hunter_hof_count`), prey hall of fame (`prey_hof_count`), agent brains (`count_agents`, hunters first), critics (`count_agents`). Agents of one tribe share a network (see `training.md`); each agent record holds the network of its tribe.

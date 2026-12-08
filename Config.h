@@ -7,6 +7,7 @@
 #define SIGHT_RADIUS 80.0 //sichtweite (kreisförmiger sichtbereich); muss ein Vielfaches der Strecke pro Step (MAX_SPEED * DT) sein,
                           // sonst ist ein Gegner schon da, bevor man auf ihn reagieren kann
 #define BODY_RADIUS 3.0 //radius des körpers (agenten sind kreisförmig)
+#define START_HUNTER_SIGHT_FACTOR 1.2 // Hunter sehen SIGHT_RADIUS * dieser Faktor weit, Preys SIGHT_RADIUS
 #define START_MAX_SPEED_HUNTER 600.0 // Hunter: schneller, aber traege (HUNTER_AGILITY)
 #define START_MAX_SPEED_PREY 500.0   // Prey: langsamer, aber wendig (PREY_AGILITY)
 #define BORDER_LENGTH 300.0 // quadratische arena mit dieser kantenlänge
@@ -102,6 +103,7 @@ extern int HUNTER_COUNT;
 extern int RL_N_STEP;
 extern int ACTION_STD_CUTOFF_EPOCH;
 extern int render_start_epoch;
+extern double HUNTER_SIGHT_FACTOR;
 extern double MAX_SPEED_HUNTER;
 extern double MAX_SPEED_PREY;
 extern bool preys_are_team;

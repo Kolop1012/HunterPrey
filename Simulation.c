@@ -92,6 +92,7 @@ void fill_input_for_agent_from_state(const agent state[], int index, double inpu
         input[i] = 0.0;
     }
 
+    double sight = sight_radius_for_agent(index);
     int input_index = 0;
     int nearest[5] = {-1, -1, -1, -1, -1};
     double nearest_dist[5] = {1e30, 1e30, 1e30, 1e30, 1e30};
@@ -101,31 +102,31 @@ void fill_input_for_agent_from_state(const agent state[], int index, double inpu
         for(int i = HUNTER_COUNT; i < COUNT_AGENTS; i++){
             if(state[i].tot) continue;
             double d = distance_agents_in_state(state, index, i);
-            if(d <= SIGHT_RADIUS) insert_nearest(nearest, nearest_dist, 0, 2, i, d);
+            if(d <= sight) insert_nearest(nearest, nearest_dist, 0, 2, i, d);
         }
         // Slots 3-4: 2 nächste Hunter-Kollegen
         for(int h = 0; h < HUNTER_COUNT; h++){
             if(h == index) continue;
             double d = distance_agents_in_state(state, index, h);
-            if(d <= SIGHT_RADIUS) insert_nearest(nearest, nearest_dist, 3, 4, h, d);
+            if(d <= sight) insert_nearest(nearest, nearest_dist, 3, 4, h, d);
         }
     } else {
         // Slots 0-1: 2 nächste Hunter
         for(int h = 0; h < HUNTER_COUNT; h++){
             double d = distance_agents_in_state(state, index, h);
-            if(d <= SIGHT_RADIUS) insert_nearest(nearest, nearest_dist, 0, 1, h, d);
+            if(d <= sight) insert_nearest(nearest, nearest_dist, 0, 1, h, d);
         }
         // Slots 2-4: 3 nächste Teammates (nur im Team-Modus)
         if(preys_are_team){
             for(int i = HUNTER_COUNT; i < COUNT_AGENTS; i++){
                 if(i == index || state[i].tot) continue;
                 double d = distance_agents_in_state(state, index, i);
-                if(d <= SIGHT_RADIUS) insert_nearest(nearest, nearest_dist, 2, 4, i, d);
+                if(d <= sight) insert_nearest(nearest, nearest_dist, 2, 4, i, d);
             }
         }
     }
 
-    // Inputs 0-19: 5 Nachbarn × 4 Werte. Naehe-Vektor = Richtung zum Nachbarn × (1 - Abstand / SIGHT_RADIUS):
+    // Inputs 0-19: 5 Nachbarn × 4 Werte. Naehe-Vektor = Richtung zum Nachbarn × (1 - Abstand / Sichtweite):
     // am Rand des Sichtbereichs 0, genau wie ein leerer Slot. Dazu die Geschwindigkeit des Nachbarn; nur daran ist
     // in einem einzelnen Bild zu erkennen, ob er naeher kommt oder sich entfernt. Bewusst nicht relativ zur eigenen
     // Geschwindigkeit: in der steckt das eigene Explorationsrauschen des letzten Steps, und ueber alle Slots
@@ -135,7 +136,7 @@ void fill_input_for_agent_from_state(const agent state[], int index, double inpu
         int other = nearest[k];
         if(other >= 0){
             double d = nearest_dist[k];
-            double closeness = d > 1e-9 ? (1.0 - d / SIGHT_RADIUS) / d : 0.0;
+            double closeness = d > 1e-9 ? (1.0 - d / sight) / d : 0.0;
             input[input_index++] = (state[other].pos[0] - state[index].pos[0]) * closeness;
             input[input_index++] = (state[other].pos[1] - state[index].pos[1]) * closeness;
             input[input_index++] = state[other].vel[0] / speed_scale;
@@ -145,11 +146,11 @@ void fill_input_for_agent_from_state(const agent state[], int index, double inpu
         }
     }
 
-    // Inputs 20-23: Wand-Abstände oben/unten/links/rechts normiert auf SIGHT_RADIUS
-    input[input_index++] = clamp((BORDER_LENGTH - state[index].pos[1]) / SIGHT_RADIUS, 0.0, 1.0);
-    input[input_index++] = clamp(state[index].pos[1]                   / SIGHT_RADIUS, 0.0, 1.0);
-    input[input_index++] = clamp(state[index].pos[0]                   / SIGHT_RADIUS, 0.0, 1.0);
-    input[input_index++] = clamp((BORDER_LENGTH - state[index].pos[0]) / SIGHT_RADIUS, 0.0, 1.0);
+    // Inputs 20-23: Wand-Abstände oben/unten/links/rechts normiert auf die eigene Sichtweite
+    input[input_index++] = clamp((BORDER_LENGTH - state[index].pos[1]) / sight, 0.0, 1.0);
+    input[input_index++] = clamp(state[index].pos[1]                   / sight, 0.0, 1.0);
+    input[input_index++] = clamp(state[index].pos[0]                   / sight, 0.0, 1.0);
+    input[input_index++] = clamp((BORDER_LENGTH - state[index].pos[0]) / sight, 0.0, 1.0);
     // Inputs 24-25: eigene Geschwindigkeit (wegen der Traegheit Teil des Zustands)
     input[input_index++] = state[index].vel[0] / max_speed_for_agent(index);
     input[input_index++] = state[index].vel[1] / max_speed_for_agent(index);
@@ -180,7 +181,7 @@ void simulation_step(void){
     memset(eaten, 0, sizeof(eaten));
     memset(step_reward, 0, sizeof(step_reward));
     memset(step_shaping, 0, sizeof(step_shaping));
-    for(int i = 0; i < COUNT_AGENTS; i++) nearest_opponent[i] = SIGHT_RADIUS;
+    for(int i = 0; i < COUNT_AGENTS; i++) nearest_opponent[i] = sight_radius_for_agent(i);
     memset(step_active, 0, sizeof(step_active));
     memcpy(previous_agents, agents, sizeof(agent) * COUNT_AGENTS);
     for(int i = 0; i < COUNT_AGENTS; i++){
@@ -281,7 +282,7 @@ void simulation_step(void){
             for(int p = HUNTER_COUNT; p < COUNT_AGENTS; p++){
                 if(agents[p].tot) continue;
                 double d = distance_agents(h, p);
-                bool in_sight = d <= SIGHT_RADIUS;
+                bool in_sight = d <= sight_radius_for_agent(h);
                 if(d < nearest_opponent[h]) nearest_opponent[h] = d;
                 if(in_sight && !prey_in_hunter_sight_prev[h][p]){
                     hunter_prey_entry_count[h][p]++;
@@ -333,7 +334,7 @@ void simulation_step(void){
     // Potentialbasiertes Shaping: Phi = Naehe zum naechsten sichtbaren Gegner (Hunter +, Prey -).
     // Der Zusatzreward gamma * Phi(neu) - Phi(alt) aendert die optimale Strategie nicht.
     for(int i = 0; i < COUNT_AGENTS; i++){
-        double closeness = 1.0 - nearest_opponent[i] / SIGHT_RADIUS;
+        double closeness = 1.0 - nearest_opponent[i] / sight_radius_for_agent(i);
         double new_potential = is_hunter(i) ? closeness : -closeness;
         if(potential_valid && step_active[i]) step_shaping[i] = SHAPING_REWARD * (RL_GAMMA * new_potential - potential[i]);
         potential[i] = new_potential;

@@ -72,7 +72,7 @@ static bool skip_nets(FILE* f, int count, int param_count){
 bool persistence_save_checkpoint(int epoch){
     if(session_dir[0] == '\0') return false;
     char path[PATH_LENGTH];
-    snprintf(path, sizeof(path), "%s/checkpoint_epoch_%06d.bin", session_dir, epoch);
+    snprintf(path, sizeof(path), "%s/checkpoint_epoch_%06d_%dx%d.bin", session_dir, epoch, NN_HIDDEN_RT, NN_LAYERS_RT);
     FILE* f = fopen(path, "wb");
     if(f == NULL){
         printf("  Checkpoint konnte nicht gespeichert werden: %s\n", path);
@@ -120,12 +120,12 @@ void persistence_log_epoch(int epoch, double seconds, bool rendered){
     if(session_dir[0] == '\0') return;
     static const char* kind_names[] = {"normal", "hof_hunters", "hof_preys"};
     if(training_log != NULL){
-        fprintf(training_log, "%d,%d,%d,%.4f,%s,%.6g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%d,%.6g,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
+        fprintf(training_log, "%d,%d,%d,%.4f,%s,%.6g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%d,%.6g,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
                 epoch, last_epoch_steps, current_step_limit, seconds, kind_names[last_epoch_kind], last_epoch_catch_fraction,
                 record_hunter_score, best_hunter_score, last_epoch_hunter_avg, last_epoch_prey_avg,
                 last_epoch_actor_loss, last_epoch_critic_loss, last_epoch_rl_updates, current_action_std, alive_prey,
                 (int)last_epoch_culled, (int)last_epoch_prey_culled, hunter_generation, prey_generation,
-                hunter_hof.count, prey_hof.count, (int)rendered, (int)prey_only_mode);
+                hunter_hof.count, prey_hof.count, (int)rendered, (int)prey_only_mode, NN_HIDDEN_RT, NN_LAYERS_RT, nn_param_count);
         fflush(training_log);
     }
     if(agents_log != NULL){
@@ -164,14 +164,19 @@ static bool find_last_checkpoint(const char* session_name, char* path, size_t pa
     DIR* dir = opendir(dir_path);
     if(dir == NULL) return false;
     int best_epoch = -1;
+    char best_name[PATH_LENGTH] = "";
     struct dirent* entry;
     while((entry = readdir(dir)) != NULL){
         int epoch;
-        if(sscanf(entry->d_name, "checkpoint_epoch_%d.bin", &epoch) == 1 && epoch > best_epoch) best_epoch = epoch;
+        bool matches = sscanf(entry->d_name, "checkpoint_epoch_%d_%*dx%*d.bin", &epoch) == 1 || sscanf(entry->d_name, "checkpoint_epoch_%d.bin", &epoch) == 1;
+        if(matches && epoch > best_epoch){
+            best_epoch = epoch;
+            snprintf(best_name, sizeof(best_name), "%s", entry->d_name);
+        }
     }
     closedir(dir);
     if(best_epoch < 0) return false;
-    snprintf(path, path_size, "%s/checkpoint_epoch_%06d.bin", dir_path, best_epoch);
+    snprintf(path, path_size, "%s/%s", dir_path, best_name);
     return read_header(path, header);
 }
 
@@ -202,11 +207,16 @@ void persistence_select_start(void){
     char paths[MAX_LISTED_CHECKPOINTS][PATH_LENGTH];
     checkpoint_header headers[MAX_LISTED_CHECKPOINTS];
     int listed = 0;
+    int other_size = 0;
     for(int i = 0; i < name_count && listed < MAX_LISTED_CHECKPOINTS; i++){
         if(!find_last_checkpoint(names[i], paths[listed], sizeof(paths[listed]), &headers[listed])) continue;
         const checkpoint_header* h = &headers[listed];
         if(h->nn_input != NN_INPUT || h->nn_output != NN_OUTPUT || h->nn_hidden > NN_MAX_HIDDEN || h->nn_layers > NN_MAX_LAYERS) continue;
-        if(listed == 0) printf("Gespeicherte Netze (%s):\n", PERSIST_DIR);
+        if(h->nn_hidden != NN_HIDDEN_RT || h->nn_layers != NN_LAYERS_RT){
+            other_size++;
+            continue;
+        }
+        if(listed == 0) printf("Gespeicherte Netze mit Netzgroesse %dx%d (%s):\n", NN_HIDDEN_RT, NN_LAYERS_RT, PERSIST_DIR);
         printf("  [%d] %s | Epoche %d | %d Agenten, %d Jaeger | Netz %dx%d | Rekord %.4f | Hunter-AVG %.4f | Prey-AVG %.4f\n",
                listed + 1, names[i], h->epoch, h->count_agents, h->hunter_count, h->nn_hidden, h->nn_layers,
                h->record, h->hunter_avg, h->prey_avg);
@@ -214,6 +224,7 @@ void persistence_select_start(void){
     }
     for(int i = 0; i < name_count; i++) free(names[i]);
     free(names);
+    if(other_size > 0) printf("  (%d Sessions mit anderer Netzgroesse als %dx%d werden nicht angeboten)\n", other_size, NN_HIDDEN_RT, NN_LAYERS_RT);
     if(listed == 0) return;
 
     char line[64];
@@ -223,15 +234,7 @@ void persistence_select_start(void){
     int choice = atoi(line);
     if(choice < 1 || choice > listed) return;
 
-    const checkpoint_header* h = &headers[choice - 1];
     snprintf(selected_checkpoint, sizeof(selected_checkpoint), "%s", paths[choice - 1]);
-    if(h->nn_hidden != NN_HIDDEN_RT || h->nn_layers != NN_LAYERS_RT){
-        printf("  Netzgroesse wird vom Checkpoint uebernommen: %d Neuronen, %d Hidden Layer\n", h->nn_hidden, h->nn_layers);
-        NN_HIDDEN_RT = h->nn_hidden;
-        NN_LAYERS_RT = h->nn_layers;
-        nn_update_layout();
-        config_save(CONFIG_FILE);
-    }
 }
 
 static bool read_hall_of_fame(FILE* f, hall_of_fame* hof, int count){
@@ -323,9 +326,9 @@ void persistence_begin_session(unsigned seed){
     char stamp[32];
     strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", localtime(&now));
     _mkdir(PERSIST_DIR);
-    snprintf(session_dir, sizeof(session_dir), "%s/session_%s", PERSIST_DIR, stamp);
+    snprintf(session_dir, sizeof(session_dir), "%s/session_%s_%dx%d", PERSIST_DIR, stamp, NN_HIDDEN_RT, NN_LAYERS_RT);
     for(int n = 2; _mkdir(session_dir) != 0 && n <= 9; n++){
-        snprintf(session_dir, sizeof(session_dir), "%s/session_%s_%d", PERSIST_DIR, stamp, n);
+        snprintf(session_dir, sizeof(session_dir), "%s/session_%s_%dx%d_%d", PERSIST_DIR, stamp, NN_HIDDEN_RT, NN_LAYERS_RT, n);
     }
     DIR* created = opendir(session_dir);
     if(created != NULL) closedir(created);
@@ -347,14 +350,14 @@ void persistence_begin_session(unsigned seed){
         fprintf(info, "hof_size=%d\nstichproben_groesse=%d\nmerz_faktor=%g\nmutation_strength=%g\nhof_epoch_probability=%g\n", HOF_SIZE, STICHPROBEN_GROESSE, MERZ_FAKTOR, MUTATION_STRENGTH, HOF_EPOCH_PROBABILITY);
         fprintf(info, "step_reward=%g\ncatch_reward=%g\nrarity_bonus=%g\nfirst_contact_bonus=%g\nassist_bonus=%g\nassist_cap=%d\nwall_penalty=%g\naction_z_clip=%g\n", STEP_REWARD, CATCH_REWARD, RARITY_BONUS, FIRST_CONTACT_BONUS, ASSIST_BONUS, ASSIST_CAP, WALL_PENALTY, ACTION_Z_CLIP);
         fprintf(info, "rl_gamma=%g\nactor_lr=%g\ncritic_lr=%g\naction_std=%g\nvalue_clip=%g\ngrad_clip=%g\n", RL_GAMMA, ACTOR_LR, CRITIC_LR, ACTION_STD, VALUE_CLIP, GRAD_CLIP);
-        fprintf(info, "dt=%g\nmax_steps_per_epoch=%d\nsight_radius=%g\nbody_radius=%g\nborder_length=%g\neat_tolerance=%g\n", DT, MAX_STEPS_PER_EPOCH, SIGHT_RADIUS, BODY_RADIUS, BORDER_LENGTH, EAT_TOLERANCE);
+        fprintf(info, "dt=%g\nmax_steps_per_epoch=%d\nsight_radius=%g\nhunter_sight_factor=%g\nbody_radius=%g\nborder_length=%g\neat_tolerance=%g\n", DT, MAX_STEPS_PER_EPOCH, SIGHT_RADIUS, HUNTER_SIGHT_FACTOR, BODY_RADIUS, BORDER_LENGTH, EAT_TOLERANCE);
         fprintf(info, "start_steps_per_epoch=%d\nsave_every_epochs=%d\n", START_STEPS_PER_EPOCH, SAVE_EVERY_EPOCHS);
         fclose(info);
     }
 
     snprintf(path, sizeof(path), "%s/training_log.csv", session_dir);
     training_log = fopen(path, "w");
-    if(training_log != NULL) fprintf(training_log, "epoch,steps,step_limit,seconds,epoch_kind,catch_fraction,record,best_hunter_score,hunter_avg,prey_avg,actor_loss,critic_loss,updates,action_std,alive_prey,hunters_culled,preys_culled,hunter_generation,prey_generation,hunter_hof_count,prey_hof_count,rendered,prey_only_mode\n");
+    if(training_log != NULL) fprintf(training_log, "epoch,steps,step_limit,seconds,epoch_kind,catch_fraction,record,best_hunter_score,hunter_avg,prey_avg,actor_loss,critic_loss,updates,action_std,alive_prey,hunters_culled,preys_culled,hunter_generation,prey_generation,hunter_hof_count,prey_hof_count,rendered,prey_only_mode,nn_hidden,nn_layers,nn_params\n");
     snprintf(path, sizeof(path), "%s/agents_log.csv", session_dir);
     agents_log = fopen(path, "w");
     if(agents_log != NULL) fprintf(agents_log, "epoch,agent,role,frozen,score,fitness,alive\n");

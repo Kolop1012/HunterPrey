@@ -19,10 +19,12 @@ Describes the current code (`Training.c`, `Simulation.c`, `NeuralLogic.c`). All 
 
 ## Simulation step
 
-- **Observation (30 inputs):** 5 neighbour slots x (closeness vector x/y, velocity x/y), 4 wall distances, own velocity x/y, 4 memory values. Hunters see the 3 nearest preys and 2 nearest hunters, preys the 2 nearest hunters and (team mode) the 3 nearest preys, all within `SIGHT_RADIUS`. Closeness vector = unit direction to the neighbour x (1 - distance / `SIGHT_RADIUS`), so a neighbour at the edge of sight looks like an empty slot. Neighbour velocities are absolute, not relative to the own velocity (see "What was wrong", point 4).
+- **Observation (30 inputs):** 5 neighbour slots x (closeness vector x/y, velocity x/y), 4 wall distances, own velocity x/y, 4 memory values. Hunters see the 3 nearest preys and 2 nearest hunters, preys the 2 nearest hunters and (team mode) the 3 nearest preys, all within the own sight radius: `SIGHT_RADIUS` for preys, `SIGHT_RADIUS` x `HUNTER_SIGHT_FACTOR` (default 1.2, also asked at start-up) for hunters. Wall distances use the own radius too. Closeness vector = unit direction to the neighbour x (1 - distance / own sight radius), so a neighbour at the edge of sight looks like an empty slot. Neighbour velocities are absolute, not relative to the own velocity (see "What was wrong", point 4).
 - **Action (6 tanh outputs):** wish velocity x/y (length clipped to 1 = top speed), 4 memory values. Executed action = mean + Gaussian noise, clamped.
 - **Inertia:** per step the velocity moves towards the wish velocity by at most `AGILITY` x top speed (`HUNTER_AGILITY` 0.2, `PREY_AGILITY` 0.7). Hunters are faster (default 600 vs 500) but turn in wide curves at full speed; preys are slower but can dodge. Hitting a wall removes the velocity component into the wall.
 - **Catching:** a prey is caught if a hunter came within `EAT_TOLERANCE` at any point of the step (swept test on the relative movement).
+
+In the arena window a prey seen by a hunter is yellow if it does not see that hunter (hunter sees further than the prey), red if both see each other, light blue if unseen.
 
 `SIGHT_RADIUS` must be several times the distance covered per step (`MAX_SPEED * DT`), otherwise an opponent arrives before it can be reacted to.
 

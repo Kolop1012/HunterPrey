@@ -694,16 +694,21 @@ void render_agents(int epoch, int step){
     for(int i = 0; i < COUNT_AGENTS; i++){
         if(is_prey(i) && agents[i].tot) continue;
 
-        bool prey_in_hunter_sight = false;
+        // Prey von einem Hunter gesehen: gelb, wenn es diesen Hunter nicht sieht, rot bei gegenseitigem Sichtkontakt.
+        bool seen_by_hunter = false;
+        bool mutual_sight = false;
         if(is_prey(i)){
             for(int h = 0; h < HUNTER_COUNT; h++){
-                if(distance_agents(h, i) <= SIGHT_RADIUS){
-                    prey_in_hunter_sight = true;
+                double d = distance_agents(h, i);
+                if(d > sight_radius_for_agent(h)) continue;
+                seen_by_hunter = true;
+                if(d <= sight_radius_for_agent(i)){
+                    mutual_sight = true;
                     break;
                 }
             }
         }
-        COLORREF color = is_hunter(i) ? RGB(0, 0, 0) : (prey_in_hunter_sight ? RGB(255, 0, 0) : RGB(120, 210, 255));
+        COLORREF color = is_hunter(i) ? RGB(0, 0, 0) : (mutual_sight ? RGB(255, 0, 0) : (seen_by_hunter ? RGB(255, 220, 0) : RGB(120, 210, 255)));
         HBRUSH brush = CreateSolidBrush(color);
         HPEN pen = CreatePen(PS_SOLID, 1, color);
         old_brush = SelectObject(hdc, brush);
