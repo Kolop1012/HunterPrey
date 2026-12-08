@@ -22,6 +22,10 @@ extern neural_net brains[MAX_COUNT_AGENTS];
 extern bool prey_only_mode;
 extern int initial_prey_count;
 extern int alive_prey;
+extern int caught_prey;     // in dieser Epoche gefangene Preys
+extern int born_prey;       // in dieser Epoche durch Teilung entstandene Preys
+extern int COUNT_AGENTS_BASE; // Agentenzahl zu Epochenbeginn; COUNT_AGENTS waechst waehrend der Epoche durch Teilung
+extern int agent_tribe[MAX_COUNT_AGENTS];
 
 extern bool step_active[MAX_COUNT_AGENTS];
 extern double step_input[MAX_COUNT_AGENTS][NN_INPUT];
@@ -53,11 +57,11 @@ static inline int sippen_count(int count){
     return sippen < 1 ? 1 : sippen;
 }
 
-// Index des Netzes (brains[], critics[]), das Agent index benutzt und trainiert: die Agenten einer Gruppe
-// verteilen sich reihum auf die ersten sippen_count() Netze ihrer Gruppe.
+// Index des Netzes (brains[], critics[]), das Agent index benutzt und trainiert. Die Agenten einer Gruppe
+// verteilen sich zu Epochenbeginn reihum auf die ersten sippen_count() Netze ihrer Gruppe (assign_tribes());
+// ein durch Teilung entstandenes Prey erbt die Sippe seines Elters.
 static inline int brain_slot(int index){
-    if(is_hunter(index)) return index % sippen_count(HUNTER_COUNT);
-    return HUNTER_COUNT + (index - HUNTER_COUNT) % sippen_count(COUNT_AGENTS - HUNTER_COUNT);
+    return agent_tribe[index];
 }
 
 // Sichtweite: Preys sehen SIGHT_RADIUS weit, Hunter HUNTER_SIGHT_FACTOR mal so weit.

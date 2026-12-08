@@ -6,12 +6,17 @@
 #include "NeuralLogic.h"
 #include "Simulation.h"
 #include "Render.h"
+#include "Training.h"
 
 agent agents[MAX_COUNT_AGENTS];
 neural_net brains[MAX_COUNT_AGENTS];
 bool prey_only_mode = false;
 int initial_prey_count = 0;
 int alive_prey = 0;
+int caught_prey = 0;
+int born_prey = 0;
+int COUNT_AGENTS_BASE = 0;
+int agent_tribe[MAX_COUNT_AGENTS];
 static bool prey_in_hunter_sight_prev[MAX_COUNT_AGENTS][MAX_COUNT_AGENTS];
 static int  hunter_prey_entry_count[MAX_COUNT_AGENTS][MAX_COUNT_AGENTS];
 
@@ -31,6 +36,7 @@ static bool eaten[MAX_COUNT_AGENTS];
 static int eating_hunter[MAX_COUNT_AGENTS];
 static uint64_t agent_rng[MAX_COUNT_AGENTS];
 static double potential[MAX_COUNT_AGENTS];
+static int unseen_steps[MAX_COUNT_AGENTS];
 static double nearest_opponent[MAX_COUNT_AGENTS];
 static bool potential_valid;
 
@@ -158,15 +164,27 @@ void fill_input_for_agent_from_state(const agent state[], int index, double inpu
 }
 
 
+static void assign_tribes(void){
+    int prey_tribes = sippen_count(COUNT_AGENTS_BASE - HUNTER_COUNT);
+    for(int i = 0; i < COUNT_AGENTS_BASE; i++){
+        agent_tribe[i] = is_hunter(i) ? i % sippen_count(HUNTER_COUNT) : HUNTER_COUNT + (i - HUNTER_COUNT) % prey_tribes;
+    }
+}
+
 void init_agents(void){
+    COUNT_AGENTS_BASE = COUNT_AGENTS;
+    assign_tribes();
+    for(int i = 0; i < MAX_COUNT_AGENTS; i++) agent_rng[i] = rng_seed_from_rand();
     for(int i = 0; i < COUNT_AGENTS; i++){
         agents[i].brain = &brains[brain_slot(i)];
         randomize_brain(&brains[i]);
-        agent_rng[i] = rng_seed_from_rand();
     }
 }
 
 void reset_simulation(void){
+    COUNT_AGENTS = COUNT_AGENTS_BASE;
+    caught_prey = 0;
+    born_prey = 0;
     reset_agent_positions();
     initial_prey_count = COUNT_AGENTS - HUNTER_COUNT;
     alive_prey = initial_prey_count;
@@ -175,6 +193,7 @@ void reset_simulation(void){
     memset(step_next_input_valid, 0, sizeof(step_next_input_valid));
     memset(step_next_mean_valid, 0, sizeof(step_next_mean_valid));
     potential_valid = false;
+    memset(unseen_steps, 0, sizeof(unseen_steps));
 }
 
 void simulation_step(void){
@@ -314,7 +333,7 @@ void simulation_step(void){
         agents[i].tot = true;
         int h = eating_hunter[i];
         // Anteil der bereits gefangenen Preys (alive_prey noch vor Dekrement): spaete Faenge sind seltener
-        double rarity = 1.0 - (double)alive_prey / (double)initial_prey_count;
+        double rarity = (double)caught_prey / (double)(initial_prey_count + born_prey);
         bool first_contact = hunter_prey_entry_count[h][i] <= 1;
         int contacts_others = -hunter_prey_entry_count[h][i];
         for(int j = 0; j < HUNTER_COUNT; j++) contacts_others += hunter_prey_entry_count[j][i];
@@ -327,6 +346,48 @@ void simulation_step(void){
         // zaehlen fuer das Prey nicht: sonst lohnt es sich, in den Sichtbereich moeglichst vieler Hunter zu laufen.
         step_reward[i] -= CATCH_REWARD + RARITY_BONUS * (1.0 - rarity) + (first_contact ? FIRST_CONTACT_BONUS : 0.0);
         alive_prey--;
+        caught_prey++;
+    }
+
+    // Prey, das PREY_SPLIT_STEPS Steps lang von keinem Hunter gesehen wurde, vermehrt sich: ein neuer Agent wird
+    // hinten angehaengt (COUNT_AGENTS waechst bis MAX_COUNT_AGENTS, am Epochenende zurueck auf COUNT_AGENTS_BASE).
+    // Er entsteht 2 Koerperradien vom Elter entfernt in zufaelliger Richtung und erbt Geschwindigkeit, Gehirn, Sippe
+    // und Memory des Elters.
+    if(PREY_SPLIT_STEPS > 0 && !prey_only_mode){
+        int count_before = COUNT_AGENTS;
+        #pragma omp parallel for schedule(static) if(HUNTER_COUNT * COUNT_AGENTS >= OMP_MIN_PAIRS)
+        for(int p = HUNTER_COUNT; p < count_before; p++){
+            if(agents[p].tot) continue;
+            bool seen = false;
+            for(int h = 0; h < HUNTER_COUNT && !seen; h++) seen = distance_agents(h, p) <= sight_radius_for_agent(h);
+            unseen_steps[p] = seen ? 0 : unseen_steps[p] + 1;
+        }
+        for(int p = HUNTER_COUNT; p < count_before && COUNT_AGENTS < MAX_COUNT_AGENTS; p++){
+            if(agents[p].tot || unseen_steps[p] < PREY_SPLIT_STEPS) continue;
+            int child = COUNT_AGENTS++;
+            double angle = rand01() * 6.283185307179586;
+            agents[child] = agents[p];
+            agents[child].score = 0.0;
+            agents[child].pos[0] = clamp(agents[p].pos[0] + 2.0 * BODY_RADIUS * cos(angle), BODY_RADIUS, BORDER_LENGTH - BODY_RADIUS);
+            agents[child].pos[1] = clamp(agents[p].pos[1] + 2.0 * BODY_RADIUS * sin(angle), BODY_RADIUS, BORDER_LENGTH - BODY_RADIUS);
+            agent_tribe[child] = agent_tribe[p];
+            agent_frozen[child] = agent_frozen[p];
+            step_active[child] = false;
+            step_next_input_valid[child] = false;
+            step_next_mean_valid[child] = false;
+            eaten[child] = false;
+            eating_hunter[child] = -1;
+            nearest_opponent[child] = sight_radius_for_agent(child);
+            potential[child] = potential[p];
+            unseen_steps[child] = 0;
+            unseen_steps[p] = 0;
+            for(int h = 0; h < HUNTER_COUNT; h++){
+                prey_in_hunter_sight_prev[h][child] = false;
+                hunter_prey_entry_count[h][child] = 0;
+            }
+            alive_prey++;
+            born_prey++;
+        }
     }
 
     } // end if(!prey_only_mode)

@@ -10,6 +10,7 @@ int HUNTER_COUNT = START_HUNTER_COUNT;
 int RL_N_STEP = START_RL_N_STEP;
 int ACTION_STD_CUTOFF_EPOCH = START_ACTION_STD_CUTOFF_EPOCH;
 int render_start_epoch = START_RENDER_AFTER_EPOCH;
+int PREY_SPLIT_STEPS = START_PREY_SPLIT_STEPS;
 double HUNTER_SIGHT_FACTOR = START_HUNTER_SIGHT_FACTOR;
 double MAX_SPEED_HUNTER = START_MAX_SPEED_HUNTER;
 double MAX_SPEED_PREY = START_MAX_SPEED_PREY;
@@ -31,6 +32,7 @@ static cfg_entry entries[] = {
     {"render_start_epoch",      "Rendern ab Epoche",              CFG_INT,    &render_start_epoch,      START_RENDER_AFTER_EPOCH},
     {"hunter_count",            "Anzahl Jaeger",                  CFG_INT,    &HUNTER_COUNT,            START_HUNTER_COUNT},
     {"hunter_sight_factor",     "Sichtfaktor Hunter (x Prey)",    CFG_DOUBLE, &HUNTER_SIGHT_FACTOR,     START_HUNTER_SIGHT_FACTOR},
+    {"prey_split_steps",        "Prey teilt sich nach Steps (0=aus)", CFG_INT, &PREY_SPLIT_STEPS,       START_PREY_SPLIT_STEPS},
     {"max_speed_hunter",        "Max Speed Hunter",               CFG_DOUBLE, &MAX_SPEED_HUNTER,        START_MAX_SPEED_HUNTER},
     {"max_speed_prey",          "Max Speed Prey",                 CFG_DOUBLE, &MAX_SPEED_PREY,          START_MAX_SPEED_PREY},
     {"preys_are_team",          "Preys als Team (0=nein, 1=ja)",  CFG_BOOL,   &preys_are_team,          START_PREYS_ARE_TEAM},
@@ -71,6 +73,7 @@ static void config_validate(void){
     if(COUNT_AGENTS > MAX_COUNT_AGENTS) COUNT_AGENTS = MAX_COUNT_AGENTS;
     if(HUNTER_COUNT < 1) HUNTER_COUNT = 1;
     if(HUNTER_COUNT >= COUNT_AGENTS) HUNTER_COUNT = COUNT_AGENTS - 1;
+    if(PREY_SPLIT_STEPS < 0) PREY_SPLIT_STEPS = 0;
     if(HUNTER_SIGHT_FACTOR <= 0.0) HUNTER_SIGHT_FACTOR = START_HUNTER_SIGHT_FACTOR;
     if(MAX_SPEED_HUNTER <= 0.0) MAX_SPEED_HUNTER = START_MAX_SPEED_HUNTER;
     if(MAX_SPEED_PREY <= 0.0) MAX_SPEED_PREY = START_MAX_SPEED_PREY;

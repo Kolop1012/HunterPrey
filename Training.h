@@ -38,6 +38,7 @@ extern double agent_fitness[MAX_COUNT_AGENTS];
 
 extern epoch_kind last_epoch_kind;
 extern int last_epoch_steps;
+extern int last_epoch_born_prey;
 extern int current_step_limit;
 extern int last_epoch_rl_updates;
 extern double last_epoch_actor_loss;

@@ -20,6 +20,7 @@ double agent_fitness[MAX_COUNT_AGENTS];
 
 epoch_kind last_epoch_kind = EPOCH_NORMAL;
 int last_epoch_steps = 0;
+int last_epoch_born_prey = 0;
 int current_step_limit = MAX_STEPS_PER_EPOCH;
 int last_epoch_rl_updates = 0;
 double last_epoch_actor_loss = 0.0;
@@ -71,6 +72,10 @@ static agent_advantage_scale advantage_scale[MAX_COUNT_AGENTS];
 static void train_n_step_transition(int agent_index, int start, int count){
     size_t base = (size_t)agent_index * (size_t)RL_N_STEP;
     int slot = brain_slot(agent_index);
+    if(actor_grad[agent_index].g == NULL){
+        grad_alloc(&actor_grad[agent_index]);
+        grad_alloc(&critic_grad[agent_index]);
+    }
     rl_transition* buffer = &n_step_buffer[base];
     const double* rewards = &n_step_rewards[base];
     unsigned char* flags = &n_step_flags[base];
@@ -167,7 +172,7 @@ static bool begin_training_epoch(int epoch){
     last_epoch_prey_culled = false;
     evolution_event_count = 0;
 
-    size_t transition_count = (size_t)COUNT_AGENTS * (size_t)RL_N_STEP;
+    size_t transition_count = (size_t)MAX_COUNT_AGENTS * (size_t)RL_N_STEP;
     n_step_buffer = malloc(transition_count * sizeof(rl_transition));
     n_step_rewards = malloc(transition_count * sizeof(double));
     n_step_flags = calloc(transition_count, 1);
@@ -320,10 +325,10 @@ static void end_training_epoch(int epoch){
         last_epoch_critic_loss /= (double)last_epoch_rl_updates;
     }
 
-    int prey_count = COUNT_AGENTS - HUNTER_COUNT;
+    int prey_count = COUNT_AGENTS_BASE - HUNTER_COUNT;
     bool hunters_learned = last_epoch_steps > 0 && last_epoch_kind != EPOCH_HOF_HUNTERS && !prey_only_mode;
     bool preys_learned = last_epoch_steps > 0 && last_epoch_kind != EPOCH_HOF_PREYS;
-    last_epoch_catch_fraction = (double)(initial_prey_count - alive_prey) / (double)initial_prey_count;
+    last_epoch_catch_fraction = (double)caught_prey / (double)(initial_prey_count + born_prey);
     last_epoch_hunter_avg = score_group(0, HUNTER_COUNT, hunters_learned);
     last_epoch_prey_avg = score_group(HUNTER_COUNT, prey_count, preys_learned);
 
@@ -338,9 +343,15 @@ static void end_training_epoch(int epoch){
     if(preys_learned){
         last_epoch_prey_culled = evolve_group('P', HUNTER_COUNT, prey_count, &prey_hof, &prey_generation_epochs, &prey_generation, epoch);
     }
+    last_epoch_born_prey = born_prey;
+    COUNT_AGENTS = COUNT_AGENTS_BASE;
 }
 
 void init_training(void){
+    for(int i = 0; i < MAX_COUNT_AGENTS; i++){
+        advantage_scale[i].mean_square = 1.0;
+        advantage_scale[i].count = 0;
+    }
     for(int i = 0; i < COUNT_AGENTS; i++){
         randomize_brain(&critics[i]);
         adam_alloc(&actor_adam[i]);
