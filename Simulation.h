@@ -26,6 +26,8 @@ extern int caught_prey;     // in dieser Epoche gefangene Preys
 extern int born_prey;       // in dieser Epoche durch Teilung entstandene Preys
 extern int COUNT_AGENTS_BASE; // Agentenzahl zu Epochenbeginn; COUNT_AGENTS waechst waehrend der Epoche durch Teilung
 extern int agent_tribe[MAX_COUNT_AGENTS];
+extern int agent_lineage[MAX_COUNT_AGENTS];     // Index des urspruenglichen Preys, von dem ein Agent abstammt
+extern int lineage_offspring[MAX_COUNT_AGENTS]; // Nachkommen (alle Generationen) je urspruenglichem Prey in dieser Epoche
 
 extern bool step_active[MAX_COUNT_AGENTS];
 extern double step_input[MAX_COUNT_AGENTS][NN_INPUT];

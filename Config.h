@@ -8,6 +8,8 @@
                           // sonst ist ein Gegner schon da, bevor man auf ihn reagieren kann
 #define BODY_RADIUS 3.0 //radius des körpers (agenten sind kreisförmig)
 #define START_HUNTER_SIGHT_FACTOR 1.2 // Hunter sehen SIGHT_RADIUS * dieser Faktor weit, Preys SIGHT_RADIUS
+#define PREY_OFFSPRING_BONUS 0.25 // nur Fitness (Selektion), nicht RL-Reward: Aufschlag auf den Epochen-Score eines urspruenglichen Preys je Nachkomme
+                                  // (Kinder, Enkel, ...). Sippen, deren Preys sich viel vermehren, werden so oefter kopiert.
 #define START_PREY_SPLIT_STEPS 150 // Prey, das so viele Steps von keinem Hunter gesehen wurde, dupliziert sich (0 = aus)
 #define START_MAX_SPEED_HUNTER 600.0 // Hunter: schneller, aber traege (HUNTER_AGILITY)
 #define START_MAX_SPEED_PREY 500.0   // Prey: langsamer, aber wendig (PREY_AGILITY)

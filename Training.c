@@ -227,18 +227,24 @@ static void record_training_step(void){
 
 // Fitness einer Epoche = z-Score des Epochen-Scores innerhalb der eigenen Gruppe.
 // Damit sind Epochen mit unterschiedlicher Laenge, Preyzahl und Gegnerstaerke vergleichbar.
-static double score_group(int first, int count, bool learned){
+static double score_group(int first, int count, bool learned, bool with_offspring){
+    double raw_sum = 0.0;
+    double value[MAX_COUNT_AGENTS];
     double sum = 0.0;
-    for(int i = first; i < first + count; i++) sum += agents[i].score;
+    for(int i = first; i < first + count; i++){
+        raw_sum += agents[i].score;
+        value[i] = agents[i].score + (with_offspring ? PREY_OFFSPRING_BONUS * (double)lineage_offspring[i] : 0.0);
+        sum += value[i];
+    }
     double mean = sum / (double)count;
     double variance = 0.0;
-    for(int i = first; i < first + count; i++) variance += (agents[i].score - mean) * (agents[i].score - mean);
+    for(int i = first; i < first + count; i++) variance += (value[i] - mean) * (value[i] - mean);
     double deviation = sqrt(variance / (double)count);
     for(int i = first; i < first + count; i++){
-        agent_fitness[i] = (learned && deviation > 1e-9) ? (agents[i].score - mean) / deviation : 0.0;
+        agent_fitness[i] = (learned && deviation > 1e-9) ? (value[i] - mean) / deviation : 0.0;
         if(learned) fitness_sum[i] += agent_fitness[i];
     }
-    return mean;
+    return raw_sum / (double)count;
 }
 
 static void add_evolution_event(char group, char type, int target, int source, double target_fitness, double source_fitness){
@@ -329,8 +335,8 @@ static void end_training_epoch(int epoch){
     bool hunters_learned = last_epoch_steps > 0 && last_epoch_kind != EPOCH_HOF_HUNTERS && !prey_only_mode;
     bool preys_learned = last_epoch_steps > 0 && last_epoch_kind != EPOCH_HOF_PREYS;
     last_epoch_catch_fraction = (double)caught_prey / (double)(initial_prey_count + born_prey);
-    last_epoch_hunter_avg = score_group(0, HUNTER_COUNT, hunters_learned);
-    last_epoch_prey_avg = score_group(HUNTER_COUNT, prey_count, preys_learned);
+    last_epoch_hunter_avg = score_group(0, HUNTER_COUNT, hunters_learned, false);
+    last_epoch_prey_avg = score_group(HUNTER_COUNT, prey_count, preys_learned, true);
 
     if(hunters_learned){
         best_hunter_score = agents[0].score;

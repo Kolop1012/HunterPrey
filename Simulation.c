@@ -17,6 +17,8 @@ int caught_prey = 0;
 int born_prey = 0;
 int COUNT_AGENTS_BASE = 0;
 int agent_tribe[MAX_COUNT_AGENTS];
+int agent_lineage[MAX_COUNT_AGENTS];
+int lineage_offspring[MAX_COUNT_AGENTS];
 static bool prey_in_hunter_sight_prev[MAX_COUNT_AGENTS][MAX_COUNT_AGENTS];
 static int  hunter_prey_entry_count[MAX_COUNT_AGENTS][MAX_COUNT_AGENTS];
 
@@ -185,6 +187,8 @@ void reset_simulation(void){
     COUNT_AGENTS = COUNT_AGENTS_BASE;
     caught_prey = 0;
     born_prey = 0;
+    memset(lineage_offspring, 0, sizeof(lineage_offspring));
+    for(int i = 0; i < MAX_COUNT_AGENTS; i++) agent_lineage[i] = i;
     reset_agent_positions();
     initial_prey_count = COUNT_AGENTS - HUNTER_COUNT;
     alive_prey = initial_prey_count;
@@ -371,6 +375,8 @@ void simulation_step(void){
             agents[child].pos[0] = clamp(agents[p].pos[0] + 2.0 * BODY_RADIUS * cos(angle), BODY_RADIUS, BORDER_LENGTH - BODY_RADIUS);
             agents[child].pos[1] = clamp(agents[p].pos[1] + 2.0 * BODY_RADIUS * sin(angle), BODY_RADIUS, BORDER_LENGTH - BODY_RADIUS);
             agent_tribe[child] = agent_tribe[p];
+            agent_lineage[child] = agent_lineage[p];
+            lineage_offspring[agent_lineage[p]]++;
             agent_frozen[child] = agent_frozen[p];
             step_active[child] = false;
             step_next_input_valid[child] = false;
