@@ -15,6 +15,7 @@ typedef struct session_option{
     int hunter_count;
     int nn_hidden;
     int nn_layers;
+    int nn_input;
     double record;
     double hunter_avg;
     double prey_avg;
@@ -22,8 +23,8 @@ typedef struct session_option{
 
 #define MAX_SESSION_OPTIONS 64
 
-// Alle Sessions mit kompatibler Netzgroesse (nn_hidden x nn_layers), neueste zuerst.
-int persistence_list_sessions(int nn_hidden, int nn_layers, session_option* out, int max_count);
+// Alle Sessions mit kompatibler Netzgroesse (nn_hidden x nn_layers x nn_input), neueste zuerst.
+int persistence_list_sessions(int nn_hidden, int nn_layers, int nn_input, session_option* out, int max_count);
 
 // checkpoint_path == NULL: frisches Training. Legt den Session-Ordner an und oeffnet die Logs.
 void persistence_begin_session(arena* a, unsigned seed, const char* checkpoint_path);

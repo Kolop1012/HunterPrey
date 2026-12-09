@@ -5,11 +5,12 @@
 #include "Config.h"
 #include "NeuralLogic.h"
 
+// input/next_input zeigen in a->n_step_data (Slab je Ring-Slot, Groesse = layout.input).
 typedef struct rl_transition{
-    double input[NN_INPUT];
+    double* input;
+    double* next_input;
     double mean[NN_OUTPUT];
     double action[NN_OUTPUT];
-    double next_input[NN_INPUT];
 } rl_transition;
 
 typedef struct hall_of_fame{

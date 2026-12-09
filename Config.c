@@ -18,7 +18,9 @@ static const cfg_param cfg_params[] = {
     // Population
     CFG_I(count_agents,            "Anzahl Agenten",                  CFG_EPOCH,   2.0, MAX_COUNT_AGENTS, DEF_COUNT_AGENTS),
     CFG_I(hunter_count,            "Anzahl Jaeger",                   CFG_EPOCH,   1.0, MAX_COUNT_AGENTS - 1, DEF_HUNTER_COUNT),
-    CFG_B(preys_are_team,          "Preys als Team (0/1)",            CFG_EPOCH,   DEF_PREYS_ARE_TEAM),
+    CFG_B(preys_are_team,          "Preys als Team",                  CFG_EPOCH,   DEF_PREYS_ARE_TEAM),
+    CFG_B(everything_mode,         "Everything-Mode",                 CFG_RESTART, DEF_EVERYTHING_MODE),
+    CFG_I(agent_input_cap,         "Max. Agenten (Everything)",       CFG_RESTART, 2.0, MAX_COUNT_AGENTS, DEF_AGENT_INPUT_CAP),
     CFG_I(epochs,                  "Anzahl Epochen",                  CFG_LIVE,    1.0, CFG_NO_MAX, DEF_EPOCHS),
     CFG_I(render_start_epoch,      "Rendern ab Epoche",               CFG_LIVE,    1.0, CFG_NO_MAX, DEF_RENDER_START_EPOCH),
     // Physik
@@ -54,7 +56,7 @@ static const cfg_param cfg_params[] = {
     CFG_D(wall_penalty,            "Wand-Strafe",                     CFG_LIVE,    0.0, CFG_NO_MAX, DEF_WALL_PENALTY),
     CFG_D(shaping_reward,          "Shaping-Reward (0=aus)",          CFG_LIVE,    0.0, CFG_NO_MAX, DEF_SHAPING_REWARD),
     // Netz / RL
-    CFG_I(nn_hidden,               "Neuronen pro Hidden Layer",       CFG_RESTART, 1.0, NN_MAX_HIDDEN, DEF_NN_HIDDEN),
+    CFG_I(nn_hidden,               "Neuronen pro Hidden Layer",       CFG_RESTART, 1.0, NN_MAX_INPUT, DEF_NN_HIDDEN),
     CFG_I(nn_layers,               "Anzahl Hidden Layer",             CFG_RESTART, 1.0, NN_MAX_LAYERS, DEF_NN_LAYERS),
     CFG_I(rl_n_step,               "N-Step Backpropagation",          CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_RL_N_STEP),
     CFG_D(rl_gamma,                "RL Gamma",                        CFG_LIVE,    0.0, 1.0, DEF_RL_GAMMA),
@@ -147,6 +149,15 @@ void cfg_validate(sim_config* cfg){
         double v = cfg_get(cfg, p);
         if(v < p->min) cfg_set(cfg, p, p->min);
         else if(v > p->max) cfg_set(cfg, p, p->max);
+    }
+    if(cfg->everything_mode && cfg->count_agents > cfg->agent_input_cap) cfg->count_agents = cfg->agent_input_cap;
+    // Everything-Mode: die Hidden-Weite wird mindestens auf die Input-Groesse angehoben, damit
+    // alle Agenten-Slots das Netz durchlaufen koennen. Im Normalmodus bleibt NN_MAX_HIDDEN die Grenze.
+    if(cfg->everything_mode){
+        int input = cfg_nn_input(cfg);
+        if(cfg->nn_hidden < input) cfg->nn_hidden = input;
+    } else if(cfg->nn_hidden > NN_MAX_HIDDEN){
+        cfg->nn_hidden = NN_MAX_HIDDEN;
     }
     if(cfg->hunter_count >= cfg->count_agents) cfg->hunter_count = cfg->count_agents - 1;
     if(cfg->rl_n_step > cfg->max_steps_per_epoch) cfg->rl_n_step = cfg->max_steps_per_epoch;

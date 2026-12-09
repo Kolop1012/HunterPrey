@@ -72,9 +72,11 @@ static void free_n_step_buffers(arena* a){
     free(a->n_step_buffer);
     free(a->n_step_rewards);
     free(a->n_step_flags);
+    free(a->n_step_data);
     a->n_step_buffer = NULL;
     a->n_step_rewards = NULL;
     a->n_step_flags = NULL;
+    a->n_step_data = NULL;
 }
 
 // In einer HOF-Epoche spielt eine Gruppe komplett mit eingefrorenen Champions aus ihrer Hall of Fame.
@@ -117,13 +119,19 @@ static bool begin_training_epoch(arena* a, int epoch){
     a->last_epoch_prey_culled = false;
     a->evolution_event_count = 0;
 
-    size_t transition_count = (size_t)MAX_COUNT_AGENTS * (size_t)a->cfg.rl_n_step;
+    size_t transition_count = (size_t)a->max_live_agents * (size_t)a->cfg.rl_n_step;
+    size_t input = (size_t)a->layout.input;
     a->n_step_buffer = malloc(transition_count * sizeof(rl_transition));
     a->n_step_rewards = malloc(transition_count * sizeof(double));
     a->n_step_flags = calloc(transition_count, 1);
-    if(a->n_step_buffer == NULL || a->n_step_rewards == NULL || a->n_step_flags == NULL){
+    a->n_step_data = malloc(transition_count * 2 * input * sizeof(double));
+    if(a->n_step_buffer == NULL || a->n_step_rewards == NULL || a->n_step_flags == NULL || a->n_step_data == NULL){
         free_n_step_buffers(a);
         return false;
+    }
+    for(size_t t = 0; t < transition_count; t++){
+        a->n_step_buffer[t].input = a->n_step_data + t * 2 * input;
+        a->n_step_buffer[t].next_input = a->n_step_buffer[t].input + input;
     }
     memset(a->n_step_head, 0, sizeof(a->n_step_head));
     memset(a->n_step_count, 0, sizeof(a->n_step_count));
@@ -138,10 +146,10 @@ static void record_training_step(arena* a){
         if(!a->step_active[i] || a->agent_frozen[i]) continue;
         double reward = a->step_reward[i] + a->step_shaping[i];
         bool terminal = (sim_is_prey(a, i) && a->agents[i].tot) || a->alive_prey <= 0;
-        double* next_input = a->step_next_input[i];
+        double* next_input = a->step_next_input + (size_t)i * (size_t)a->layout.input;
         fill_input_for_agent_from_state(a, a->agents, i, next_input);
         a->step_next_input_valid[i] = true;
-        for(int m = 0; m < 4; m++) next_input[NN_INPUT - 4 + m] = a->agents[i].memory_state[m];
+        for(int m = 0; m < 4; m++) next_input[a->layout.input - 4 + m] = a->agents[i].memory_state[m];
         if(a->n_step_count[i] == a->cfg.rl_n_step){
             train_n_step_transition(a, i, a->n_step_head[i], a->cfg.rl_n_step);
             a->n_step_count[i]--;
@@ -150,10 +158,10 @@ static void record_training_step(arena* a){
         rl_transition* transition = &a->n_step_buffer[slot];
         a->n_step_flags[slot] = terminal ? (TRANSITION_ACTIVE | TRANSITION_TERMINAL) : TRANSITION_ACTIVE;
         a->n_step_rewards[slot] = reward;
-        memcpy(transition->input, a->step_input[i], sizeof(double) * NN_INPUT);
+        memcpy(transition->input, a->step_input + (size_t)i * (size_t)a->layout.input, sizeof(double) * (size_t)a->layout.input);
         memcpy(transition->mean, a->step_mean[i], sizeof(double) * NN_OUTPUT);
         memcpy(transition->action, a->step_action[i], sizeof(double) * NN_OUTPUT);
-        memcpy(transition->next_input, a->step_next_input[i], sizeof(double) * NN_INPUT);
+        memcpy(transition->next_input, a->step_next_input + (size_t)i * (size_t)a->layout.input, sizeof(double) * (size_t)a->layout.input);
         a->n_step_head[i] = (a->n_step_head[i] + 1) % a->cfg.rl_n_step;
         a->n_step_count[i]++;
         if(terminal){
@@ -163,7 +171,7 @@ static void record_training_step(arena* a){
                 a->n_step_count[i]--;
             }
         } else {
-            forward_brain(&a->layout, a->agents[i].brain, a->step_next_input[i], a->step_next_mean[i]);
+            forward_brain(&a->layout, a->agents[i].brain, next_input, a->step_next_mean[i]);
             a->step_next_mean_valid[i] = true;
         }
     }

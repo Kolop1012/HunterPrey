@@ -23,6 +23,10 @@ For hall-of-fame records `score` is the fitness and `number` the epoch of entry;
 
 See `training.md` for the training algorithm.
 
+## Everything mode
+
+The `everything_mode` switch in the startup window gives each net input for *all* agents at fixed neuron positions: `agent_input_cap` (default 200) slots x the usual 4 values (closeness vector + velocity), one slot per agent index — hunters first, then preys; dead/own/unborn slots are zero, closeness is normalised by the arena diagonal. The cap is also the maximum number of living agents (prey splitting stops there), so it must cover population growth. It changes the network shape, so switching it resets training; in this mode `nn_hidden` is automatically raised to at least the input size (checkpoints from the other mode are filtered out of the session dropdown automatically). In this mode the AgentPOV panel shows all living agents as dots (red = hunters, blue = preys) without connecting lines.
+
 ## Agent Arena window
 
 Keys: V toggles rendering / fast training, Enter skips the epoch. Clicking an agent selects it and opens the AgentPOV panel on the right: it shows what the agent currently perceives — its sight circle, the arena borders within it, and the up to 5 neighbours the network receives as black dots connected by lines — plus two arrows for the wish velocity the network outputs and the actual velocity. Clicking empty space deselects.

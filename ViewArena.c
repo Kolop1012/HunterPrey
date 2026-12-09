@@ -134,7 +134,9 @@ static void draw_agent_pov(HDC hdc, const arena* a){
     int cy = POV_Y0 + POV_SIZE / 2;
     int r = POV_SIZE / 2 - 16;
     double sight = sim_sight_radius(a, i);
-    double scale = (double)r / sight;
+    // Everything-Mode: Eingang ist die ganze Arena -> Skala = Arena-Diagonale.
+    double range = a->cfg.everything_mode ? a->cfg.border_length * 1.4142135623730951 : sight;
+    double scale = (double)r / range;
 
     // Panel-Hintergrund
     fill_round_rect(hdc, POV_X0 - 8, POV_Y0 - 34, POV_X0 + POV_SIZE + 8, POV_Y0 + POV_SIZE + 30, 10, RGB(245, 245, 245), RGB(160, 160, 160));
@@ -171,7 +173,21 @@ static void draw_agent_pov(HDC hdc, const arena* a){
     SelectObject(hdc, old_pen);
     DeleteObject(wall_pen);
 
-    // Wahrgenommene Nachbarn: kleine schwarze Punkte mit feiner Linie zur Mitte
+    // Wahrgenommene Nachbarn: normal die 5 Input-Slots (schwarze Punkte, Linie zur Mitte);
+    // im Everything-Mode alle lebenden Agenten als Punkte (rot = Hunter, blau = Prey), ohne Linien.
+    if(a->cfg.everything_mode){
+        for(int o = 0; o < a->count_agents; o++){
+            if(o == i || (sim_is_prey(a, o) && a->agents[o].tot)) continue;
+            int ox = cx + (int)((a->agents[o].pos[0] - a->agents[i].pos[0]) * scale + 0.5);
+            int oy = cy + (int)((a->agents[o].pos[1] - a->agents[i].pos[1]) * scale + 0.5);
+            if(ox < POV_X0 || ox > POV_X0 + POV_SIZE || oy < POV_Y0 || oy > POV_Y0 + POV_SIZE) continue;
+            HBRUSH dot = CreateSolidBrush(sim_is_hunter(a, o) ? RGB(170, 50, 40) : RGB(50, 60, 170));
+            old_brush = SelectObject(hdc, dot);
+            Ellipse(hdc, ox - 4, oy - 4, ox + 4, oy + 4);
+            SelectObject(hdc, old_brush);
+            DeleteObject(dot);
+        }
+    } else {
     int idx[5];
     double dist[5];
     sim_visible_neighbours(a, a->agents, i, idx, dist);
@@ -186,6 +202,7 @@ static void draw_agent_pov(HDC hdc, const arena* a){
         Ellipse(hdc, ox - 5, oy - 5, ox + 5, oy + 5);
         SelectObject(hdc, old_brush);
         DeleteObject(dot);
+    }
     }
 
     // Pfeile: Wunschrichtung (Netz-Output) und aktuelle Geschwindigkeit

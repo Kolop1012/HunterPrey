@@ -4,25 +4,36 @@
 // Gegner (Hunter: hin, Prey: weg). Positive Werte zeigen, dass gelernt wird.
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 #include "Config.h"
 #include "NeuralLogic.h"
 #include "Simulation.h"
 #include "Training.h"
 
-int main(void){
+int main(int argc, char** argv){
     setvbuf(stdout, NULL, _IONBF, 0);
     sim_config cfg;
     cfg_defaults(&cfg);
     cfg.count_agents = 60;
     cfg.hunter_count = 4;
     cfg.epochs = 150;
+    for(int i = 1; i < argc; i++){
+        if(strcmp(argv[i], "everything") == 0){
+            cfg.everything_mode = true;
+            cfg.agent_input_cap = 100;
+            printf("Everything-Mode aktiv (cap=%d, input=%d)\n", cfg.agent_input_cap, cfg_nn_input(&cfg));
+        }
+        if(strncmp(argv[i], "epochs=", 7) == 0) cfg.epochs = atoi(argv[i] + 7);
+    }
     srand(7);
     arena* a = arena_create(&cfg);
     if(a == NULL){
         printf("arena_create fehlgeschlagen\n");
         return 1;
     }
+    printf("Netz: %d -> %dx%d -> %d (%d Parameter)\n",
+           a->layout.input, a->layout.hidden, a->layout.layers, a->layout.output, a->layout.param_count);
     for(int e = 0; e < cfg.epochs; e++){
         if(arena_epoch_begin(a, e + 1)){
             while(arena_epoch_running(a)) arena_epoch_step(a);

@@ -109,13 +109,33 @@ int sim_visible_neighbours(const arena* a, const agent state[], int index, int i
     return count;
 }
 
-void fill_input_for_agent_from_state(const arena* a, const agent state[], int index, double input[NN_INPUT]){
-    for(int i = 0; i < NN_INPUT; i++){
+void fill_input_for_agent_from_state(const arena* a, const agent state[], int index, double input[]){
+    for(int i = 0; i < a->layout.input; i++){
         input[i] = 0.0;
     }
 
     double sight = sim_sight_radius(a, index);
     int input_index = 0;
+    double speed_scale = a->cfg.max_speed_hunter > a->cfg.max_speed_prey ? a->cfg.max_speed_hunter : a->cfg.max_speed_prey;
+
+    if(a->cfg.everything_mode){
+        // Everything-Mode: fester Slot je Agenten-Index (Hunter 0..hunter_count-1, Preys danach),
+        // dieselben 4 Werte pro Agent. Keine Sichtgrenze: die Naehe wird auf die Arena-Diagonale
+        // normiert, tote/eigene/noch nicht geborene Slots bleiben 0.
+        double range = a->cfg.border_length * 1.4142135623730951;
+        for(int o = 0; o < a->count_agents && o < a->cfg.agent_input_cap; o++){
+            if(o == index || (sim_is_prey(a, o) && state[o].tot)) continue;
+            double dx = state[o].pos[0] - state[index].pos[0];
+            double dy = state[o].pos[1] - state[index].pos[1];
+            double d = sqrt(dx * dx + dy * dy);
+            double closeness = d > 1e-9 ? (1.0 - d / range) / d : 0.0;
+            input[o * 4]     = dx * closeness;
+            input[o * 4 + 1] = dy * closeness;
+            input[o * 4 + 2] = state[o].vel[0] / speed_scale;
+            input[o * 4 + 3] = state[o].vel[1] / speed_scale;
+        }
+        input_index = a->cfg.agent_input_cap * 4;
+    } else {
     int nearest[5];
     double nearest_dist[5];
     sim_visible_neighbours(a, state, index, nearest, nearest_dist);
@@ -125,7 +145,6 @@ void fill_input_for_agent_from_state(const arena* a, const agent state[], int in
     // in einem einzelnen Bild zu erkennen, ob er naeher kommt oder sich entfernt. Bewusst nicht relativ zur eigenen
     // Geschwindigkeit: in der steckt das eigene Explorationsrauschen des letzten Steps, und ueber alle Slots
     // verteilt lernt das Netz damit vor allem, die eigene Bewegung fortzusetzen (geradeaus bis in die Wand).
-    double speed_scale = a->cfg.max_speed_hunter > a->cfg.max_speed_prey ? a->cfg.max_speed_hunter : a->cfg.max_speed_prey;
     for(int k = 0; k < 5; k++){
         int other = nearest[k];
         if(other >= 0){
@@ -139,16 +158,17 @@ void fill_input_for_agent_from_state(const arena* a, const agent state[], int in
             input_index += 4;
         }
     }
+    }
 
-    // Inputs 20-23: Wand-Abstaende oben/unten/links/rechts normiert auf die eigene Sichtweite
+    // Wand-Abstaende oben/unten/links/rechts normiert auf die eigene Sichtweite
     input[input_index++] = clamp((a->cfg.border_length - state[index].pos[1]) / sight, 0.0, 1.0);
     input[input_index++] = clamp(state[index].pos[1]                            / sight, 0.0, 1.0);
     input[input_index++] = clamp(state[index].pos[0]                            / sight, 0.0, 1.0);
     input[input_index++] = clamp((a->cfg.border_length - state[index].pos[0]) / sight, 0.0, 1.0);
-    // Inputs 24-25: eigene Geschwindigkeit (wegen der Traegheit Teil des Zustands)
+    // eigene Geschwindigkeit (wegen der Traegheit Teil des Zustands)
     input[input_index++] = state[index].vel[0] / sim_max_speed(a, index);
     input[input_index++] = state[index].vel[1] / sim_max_speed(a, index);
-    // Inputs 26-29: Memory (wird extern befuellt)
+    // letzte 4 Inputs: Memory (wird extern befuellt)
 }
 
 
@@ -208,20 +228,21 @@ void simulation_step(arena* a){
             continue;
         }
 
+        double* step_in = a->step_input + (size_t)i * (size_t)a->layout.input;
         if(a->step_next_input_valid[i]){
-            memcpy(a->step_input[i], a->step_next_input[i], sizeof(double) * NN_INPUT);
+            memcpy(step_in, a->step_next_input + (size_t)i * (size_t)a->layout.input, sizeof(double) * (size_t)a->layout.input);
             a->step_next_input_valid[i] = false;
         } else {
-            fill_input_for_agent_from_state(a, a->previous_agents, i, a->step_input[i]);
+            fill_input_for_agent_from_state(a, a->previous_agents, i, step_in);
         }
         double noise[NN_OUTPUT];
         rng_normal_fill(&a->agent_rng[i], noise, NN_OUTPUT, a->current_action_std);
-        for(int m = 0; m < 4; m++) a->step_input[i][NN_INPUT - 4 + m] = a->agents[i].memory_state[m];
+        for(int m = 0; m < 4; m++) step_in[a->layout.input - 4 + m] = a->agents[i].memory_state[m];
         if(a->step_next_mean_valid[i]){
             memcpy(a->step_mean[i], a->step_next_mean[i], sizeof(double) * NN_OUTPUT);
             a->step_next_mean_valid[i] = false;
         } else {
-            forward_brain(&a->layout, a->agents[i].brain, a->step_input[i], a->step_mean[i]);
+            forward_brain(&a->layout, a->agents[i].brain, step_in, a->step_mean[i]);
         }
         for(int o = 0; o < NN_OUTPUT; o++) a->step_action[i][o] = clamp(a->step_mean[i][o] + noise[o], -1.0, 1.0);
         a->step_active[i] = true;
@@ -336,7 +357,7 @@ void simulation_step(arena* a){
             for(int h = 0; h < a->cfg.hunter_count && !seen; h++) seen = distance_agents(a, h, p) <= sim_sight_radius(a, h);
             a->unseen_steps[p] = seen ? 0 : a->unseen_steps[p] + 1;
         }
-        for(int p = a->cfg.hunter_count; p < count_before && a->count_agents < MAX_COUNT_AGENTS; p++){
+        for(int p = a->cfg.hunter_count; p < count_before && a->count_agents < sim_agent_limit(a); p++){
             if(a->agents[p].tot || a->unseen_steps[p] < a->cfg.prey_split_steps) continue;
             int child = a->count_agents++;
             double angle = rand01() * 6.283185307179586;
@@ -379,25 +400,56 @@ void simulation_step(arena* a){
     for(int i = 0; i < a->count_agents; i++) a->agents[i].score += a->step_reward[i];
 }
 
+// Legt alle Netz-Parameterbloecke und die Input-Step-Puffer passend zu layout/max_live_agents an.
+// Vorhandene Zeiger werden dabei freigegeben (Reset-Pfad).
+static void arena_alloc_nets_and_io(arena* a){
+    for(int s = 0; s < 2 * SIPPEN_MAX; s++){
+        nn_alloc(&a->layout, &a->brains[s]);
+        nn_alloc(&a->layout, &a->critics[s]);
+    }
+    for(int s = 0; s < HOF_SIZE; s++){
+        nn_alloc(&a->layout, &a->hunter_hof.brains[s]);
+        nn_alloc(&a->layout, &a->prey_hof.brains[s]);
+    }
+    free(a->step_input);
+    free(a->step_next_input);
+    a->step_input = malloc(sizeof(double) * (size_t)a->max_live_agents * (size_t)a->layout.input);
+    a->step_next_input = malloc(sizeof(double) * (size_t)a->max_live_agents * (size_t)a->layout.input);
+}
+
 arena* arena_create(const sim_config* cfg){
     arena* a = calloc(1, sizeof(arena));
     if(a == NULL) return NULL;
     a->cfg = *cfg;
     cfg_validate(&a->cfg);
-    a->layout.input = NN_INPUT;
+    a->layout.input = cfg_nn_input(&a->cfg);
     a->layout.output = NN_OUTPUT;
     a->layout.hidden = a->cfg.nn_hidden;
     a->layout.layers = a->cfg.nn_layers;
     nn_update_layout(&a->layout);
+    a->max_live_agents = sim_agent_limit(a);
     a->prey_in_hunter_sight_prev = malloc(sizeof(bool) * MAX_COUNT_AGENTS * MAX_COUNT_AGENTS);
     a->hunter_prey_entry_count = malloc(sizeof(int) * MAX_COUNT_AGENTS * MAX_COUNT_AGENTS);
-    if(a->prey_in_hunter_sight_prev == NULL || a->hunter_prey_entry_count == NULL){
+    arena_alloc_nets_and_io(a);
+    if(a->prey_in_hunter_sight_prev == NULL || a->hunter_prey_entry_count == NULL
+       || a->step_input == NULL || a->step_next_input == NULL || a->brains[0].p == NULL){
         arena_destroy(a);
         return NULL;
     }
     arena_init_agents(a);
     arena_init_training(a);
     return a;
+}
+
+static void arena_free_nets(arena* a){
+    for(int s = 0; s < 2 * SIPPEN_MAX; s++){
+        nn_free(&a->brains[s]);
+        nn_free(&a->critics[s]);
+    }
+    for(int s = 0; s < HOF_SIZE; s++){
+        nn_free(&a->hunter_hof.brains[s]);
+        nn_free(&a->prey_hof.brains[s]);
+    }
 }
 
 void arena_destroy(arena* a){
@@ -410,9 +462,13 @@ void arena_destroy(arena* a){
         grad_free(&a->actor_grad[i]);
         grad_free(&a->critic_grad[i]);
     }
+    arena_free_nets(a);
     free(a->n_step_buffer);
     free(a->n_step_rewards);
     free(a->n_step_flags);
+    free(a->n_step_data);
+    free(a->step_input);
+    free(a->step_next_input);
     free(a->prey_in_hunter_sight_prev);
     free(a->hunter_prey_entry_count);
     free(a);
@@ -431,14 +487,24 @@ void arena_reset_all(arena* a){
     free(a->n_step_buffer);
     free(a->n_step_rewards);
     free(a->n_step_flags);
+    free(a->n_step_data);
     a->n_step_buffer = NULL;
     a->n_step_rewards = NULL;
     a->n_step_flags = NULL;
+    a->n_step_data = NULL;
+    arena_free_nets(a);
+    free(a->step_input);
+    free(a->step_next_input);
+    a->step_input = NULL;
+    a->step_next_input = NULL;
 
     cfg_validate(&a->cfg);
+    a->layout.input = cfg_nn_input(&a->cfg);
     a->layout.hidden = a->cfg.nn_hidden;
     a->layout.layers = a->cfg.nn_layers;
     nn_update_layout(&a->layout);
+    a->max_live_agents = sim_agent_limit(a);
+    arena_alloc_nets_and_io(a);
 
     a->best_hunter_score = 0.0;
     a->record_hunter_score = 0.0;

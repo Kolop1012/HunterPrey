@@ -45,8 +45,13 @@ static int session_count = 0;
 static void cfg_populate_fields(void){
     wchar_t value[64];
     for(int i = 0; i < cfg_edit_count; i++){
-        cfg_format(cfg_target, cfg_param_at(i), value, 64);
-        SetWindowTextW(cfg_edits[i], value);
+        const cfg_param* p = cfg_param_at(i);
+        if(p->type == CFG_T_BOOL){
+            SendMessageW(cfg_edits[i], BM_SETCHECK, cfg_get(cfg_target, p) != 0.0 ? BST_CHECKED : BST_UNCHECKED, 0);
+        } else {
+            cfg_format(cfg_target, p, value, 64);
+            SetWindowTextW(cfg_edits[i], value);
+        }
     }
 }
 
@@ -64,8 +69,8 @@ static void cfg_fill_presets(const char* select_name){
     if(sel >= 0) SendMessageW(preset_combo, CB_SETCURSEL, sel, 0);
 }
 
-static void cfg_fill_sessions(void){
-    session_count = persistence_list_sessions(cfg_target->nn_hidden, cfg_target->nn_layers, sessions, MAX_SESSION_OPTIONS);
+static void cfg_fill_sessions(const sim_config* c){
+    session_count = persistence_list_sessions(c->nn_hidden, c->nn_layers, cfg_nn_input(c), sessions, MAX_SESSION_OPTIONS);
     SendMessageW(session_combo, CB_RESETCONTENT, 0, 0);
     SendMessageW(session_combo, CB_ADDSTRING, 0, (LPARAM)L"Neues Training (Zufallsnetze)");
     for(int i = 0; i < session_count; i++){
@@ -87,6 +92,10 @@ static bool cfg_fields_to_config(void){
     char narrow[64];
     for(int i = 0; i < cfg_edit_count; i++){
         const cfg_param* p = cfg_param_at(i);
+        if(p->type == CFG_T_BOOL){
+            cfg_set(cfg_target, p, SendMessageW(cfg_edits[i], BM_GETCHECK, 0, 0) == BST_CHECKED ? 1.0 : 0.0);
+            continue;
+        }
         GetWindowTextW(cfg_edits[i], wide, 64);
         WideCharToMultiByte(CP_UTF8, 0, wide, -1, narrow, sizeof(narrow), NULL, NULL);
         double v;
@@ -117,7 +126,7 @@ static void cfg_on_select_preset(void){
     cfg_combo_text(preset_combo, sel, name, sizeof(name));
     if(cfg_load_preset(cfg_target, name)){
         cfg_populate_fields();
-        cfg_fill_sessions();   // Netzgroesse kann sich geaendert haben
+        cfg_fill_sessions(cfg_target);   // Netzgroesse kann sich geaendert haben
         wchar_t msg[80];
         swprintf(msg, 80, L"Preset \"%hs\" geladen", name);
         wchar_t w[64];
@@ -161,7 +170,8 @@ static void cfg_on_train(HWND hwnd){
     int sel = (int)SendMessageW(session_combo, CB_GETCURSEL, 0, 0);
     if(sel > 0 && sel - 1 < session_count){
         const session_option* o = &sessions[sel - 1];
-        if(o->nn_hidden != cfg_target->nn_hidden || o->nn_layers != cfg_target->nn_layers){
+        if(o->nn_hidden != cfg_target->nn_hidden || o->nn_layers != cfg_target->nn_layers
+           || o->nn_input != cfg_nn_input(cfg_target)){
             MessageBoxW(hwnd, L"Die Netzgroesse des gewaehlten Checkpoints passt nicht zur Konfiguration.",
                         L"Checkpoint", MB_OK | MB_ICONWARNING);
             return;
@@ -218,8 +228,13 @@ static void cfg_create_controls(HWND hwnd){
         int y = CFG_GRID_TOP + row * CFG_ROW_H;
         HWND label = CreateWindowExW(0, L"STATIC", p->label, WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP,
             x, y + 4, col_w - 92, 20, hwnd, NULL, inst, NULL);
-        cfg_edits[i] = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP,
-            x + col_w - 88, y, 80, 23, hwnd, (HMENU)(INT_PTR)(IDC_CFG_EDIT_BASE + i), inst, NULL);
+        if(p->type == CFG_T_BOOL){
+            cfg_edits[i] = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
+                x + col_w - 60, y + 2, 18, 20, hwnd, (HMENU)(INT_PTR)(IDC_CFG_EDIT_BASE + i), inst, NULL);
+        } else {
+            cfg_edits[i] = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP,
+                x + col_w - 88, y, 80, 23, hwnd, (HMENU)(INT_PTR)(IDC_CFG_EDIT_BASE + i), inst, NULL);
+        }
         SendMessageW(label, WM_SETFONT, (WPARAM)font_small, TRUE);
         SendMessageW(cfg_edits[i], WM_SETFONT, (WPARAM)font_text, TRUE);
     }
@@ -241,7 +256,7 @@ static LRESULT CALLBACK config_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         char last_preset[64];
         gui_state_load(last_preset, sizeof(last_preset));
         cfg_fill_presets(last_preset[0] != '\0' ? last_preset : NULL);
-        cfg_fill_sessions();
+        cfg_fill_sessions(cfg_target);
         cfg_populate_fields();
         if(last_preset[0] != '\0'){
             wchar_t w[64];
@@ -256,6 +271,49 @@ static LRESULT CALLBACK config_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         if(id == IDC_PRESET_SAVE && HIWORD(wparam) == BN_CLICKED){ cfg_on_save_preset(); return 0; }
         if(id == IDC_CFG_TRAIN && HIWORD(wparam) == BN_CLICKED){ cfg_on_train(hwnd); return 0; }
         if(id == IDC_CFG_QUIT && HIWORD(wparam) == BN_CLICKED){ DestroyWindow(hwnd); return 0; }
+        // Netzform-Felder: Checkpoint-Liste live aktualisieren. Alle vier form-relevanten Felder
+        // werden aktuell eingelesen (cfg_target selbst wird erst bei Train/Save beschrieben).
+        if(id >= IDC_CFG_EDIT_BASE && id < IDC_CFG_EDIT_BASE + cfg_edit_count
+           && (HIWORD(wparam) == EN_KILLFOCUS || HIWORD(wparam) == BN_CLICKED)){
+            int pi = id - IDC_CFG_EDIT_BASE;
+            const cfg_param* p = cfg_param_at(pi);
+            static const char* shape_keys[] = {"nn_hidden", "nn_layers", "everything_mode", "agent_input_cap"};
+            bool is_shape = false;
+            for(int k = 0; k < 4; k++) is_shape = is_shape || strcmp(p->key, shape_keys[k]) == 0;
+            if(is_shape){
+                sim_config temp = *cfg_target;
+                wchar_t wide[64];
+                for(int j = 0; j < cfg_edit_count; j++){
+                    const cfg_param* fp = cfg_param_at(j);
+                    bool is_related = false;
+                    for(int k = 0; k < 4; k++) is_related = is_related || strcmp(fp->key, shape_keys[k]) == 0;
+                    if(!is_related) continue;
+                    if(fp->type == CFG_T_BOOL){
+                        cfg_set(&temp, fp, SendMessageW(cfg_edits[j], BM_GETCHECK, 0, 0) == BST_CHECKED ? 1.0 : 0.0);
+                    } else {
+                        char narrow[64];
+                        GetWindowTextW(cfg_edits[j], wide, 64);
+                        WideCharToMultiByte(CP_UTF8, 0, wide, -1, narrow, sizeof(narrow), NULL, NULL);
+                        double v;
+                        if(cfg_parse(fp, narrow, &v)) cfg_set(&temp, fp, v);
+                    }
+                }
+                cfg_validate(&temp);
+                // Everything-Mode hebt nn_hidden auf die Input-Groesse an -> Feld direkt nachziehen.
+                if(strcmp(p->key, "everything_mode") == 0 || strcmp(p->key, "agent_input_cap") == 0){
+                    for(int j = 0; j < cfg_edit_count; j++){
+                        const cfg_param* hp = cfg_param_at(j);
+                        if(strcmp(hp->key, "nn_hidden") == 0){
+                            cfg_format(&temp, hp, wide, 64);
+                            SetWindowTextW(cfg_edits[j], wide);
+                            break;
+                        }
+                    }
+                }
+                cfg_fill_sessions(&temp);
+            }
+            return 0;
+        }
         return 0;
     }
     if(msg == WM_CLOSE){

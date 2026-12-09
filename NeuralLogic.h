@@ -5,15 +5,16 @@
 #include <stdbool.h>
 #include "Config.h"
 
-// Alle Parameter liegen dicht gepackt (passend zu layout->hidden / layout->layers) am Anfang von p:
-// w_in | w_h | b_h | w_out | b_out. Nur die ersten layout->param_count Eintraege sind belegt.
+// Alle Parameter liegen dicht gepackt (passend zu layout->hidden / layout->layers / layout->input) in p:
+// w_in | w_h | b_h | w_out | b_out. p wird mit nn_alloc() auf param_count Doubles angelegt und mit
+// nn_free() freigegeben — die Input-Dimension ist zur Laufzeit variabel (Everything-Mode).
 typedef struct neural_net{
-    double p[NN_MAX_PARAMS];
+    double* p;
 }neural_net;
 
-// Geometrie eines Netzes. input/output sind derzeit fest (NN_INPUT/NN_OUTPUT), liegen aber schon
-// in der Struct, damit spaeter Arenen mit eigenen Regeln andere Ein-/Ausgabedimensionen bekommen
-// koennen (dann: NN_MAX_INPUT/NN_MAX_OUTPUT als Compile-Zeit-Deckel).
+// Geometrie eines Netzes. input ist variabel: 30 (NN_INPUT, 5-Nachbarn-Modus) oder
+// 4*agent_input_cap + NN_INPUT_TAIL im Everything-Mode (cfg_nn_input() in Config.h).
+// output ist fest NN_OUTPUT.
 typedef struct nn_layout{
     int input, hidden, layers, output;
     int off_w_h, off_b_h, off_w_out, off_b_out, param_count;
@@ -42,6 +43,8 @@ typedef struct adam_state{
 #define NN_B_OUT(L, net, o)        ((net)->p[(L)->off_b_out + (o)])                                // Bias Output
 
 void nn_update_layout(nn_layout* layout);
+void nn_alloc(const nn_layout* layout, neural_net* net);   // alloziert p auf param_count (altes p wird frei)
+void nn_free(neural_net* net);
 
 double rand01(void);
 double rand_range(double min, double max);
@@ -56,7 +59,7 @@ void randomize_brain(const nn_layout* layout, neural_net* brain, double output_i
 void mutate_brain(const nn_layout* layout, neural_net* brain, double strength);
 void copy_brain(const nn_layout* layout, neural_net* dest, const neural_net* src);
 
-void forward_brain_cached(const nn_layout* layout, const neural_net* brain, const double* input, double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN], double* output);
+void forward_brain_cached(const nn_layout* layout, const neural_net* brain, const double* input, double* hidden, double* output);
 void forward_brain(const nn_layout* layout, const neural_net* brain, const double* input, double* output);
 void adam_alloc(const nn_layout* layout, adam_state* state);
 void adam_reset(const nn_layout* layout, adam_state* state);

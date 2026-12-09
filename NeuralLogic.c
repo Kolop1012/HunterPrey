@@ -5,6 +5,16 @@
 #include <math.h>
 #include "NeuralLogic.h"
 
+void nn_alloc(const nn_layout* layout, neural_net* net){
+    free(net->p);
+    net->p = calloc((size_t)layout->param_count, sizeof(double));
+}
+
+void nn_free(neural_net* net){
+    free(net->p);
+    net->p = NULL;
+}
+
 void nn_update_layout(nn_layout* layout){
     int H = layout->hidden, L = layout->layers;
     layout->off_w_h = H * layout->input;
@@ -212,67 +222,84 @@ void adam_flush(const nn_layout* layout, neural_net* brain, adam_state* state, d
     zero_gradient(layout, state);
 }
 
-static void forward_outputs(const nn_layout* layout, const neural_net* brain, const double* input, double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN], double* output, int n_out, bool linear){
+// Thread-lokaler Scratch fuer die Hidden-Aktivierungen (flach, [l * H + h]). Heap statt Stack:
+// im Everything-Mode kann hidden == input mehrere tausend Neuronen gross sein. Laeuft je
+// OMP-Thread einmal mit, waechst bei Bedarf.
+static _Thread_local double* nn_scratch_buf[2] = {NULL, NULL};
+static _Thread_local size_t nn_scratch_size[2] = {0, 0};
+
+// Wichtig: jeder Puffer waechst unabhaengig — backprop_outputs haelt hidden (Slot 0) vom
+// Aufrufer, waehrend Slot 1 fuer hidden_delta waechst; ein gemeinsames Realloc waere UAF.
+static double* nn_scratch(int which, size_t count){
+    if(nn_scratch_size[which] < count){
+        free(nn_scratch_buf[which]);
+        nn_scratch_buf[which] = (double*)malloc(count * sizeof(double));
+        nn_scratch_size[which] = count;
+    }
+    return nn_scratch_buf[which];
+}
+
+static void forward_outputs(const nn_layout* layout, const neural_net* brain, const double* input, double* hidden, double* output, int n_out, bool linear){
     int H = layout->hidden, L = layout->layers;
     for(int h = 0; h < H; h++){
-        hidden[0][h] = activation(dot_product(&NN_W_IN(layout, brain, h, 0), input, layout->input, NN_B_H(layout, brain, 0, h)));
+        hidden[h] = activation(dot_product(&NN_W_IN(layout, brain, h, 0), input, layout->input, NN_B_H(layout, brain, 0, h)));
     }
     for(int l = 1; l < L; l++){
         for(int h = 0; h < H; h++){
-            hidden[l][h] = activation(dot_product(&NN_W_H(layout, brain, l-1, h, 0), hidden[l-1], H, NN_B_H(layout, brain, l, h)));
+            hidden[l * H + h] = activation(dot_product(&NN_W_H(layout, brain, l-1, h, 0), hidden + (l-1) * H, H, NN_B_H(layout, brain, l, h)));
         }
     }
     for(int o = 0; o < n_out; o++){
-        double sum = dot_product(&NN_W_OUT(layout, brain, o, 0), hidden[L-1], H, NN_B_OUT(layout, brain, o));
+        double sum = dot_product(&NN_W_OUT(layout, brain, o, 0), hidden + (L-1) * H, H, NN_B_OUT(layout, brain, o));
         output[o] = linear ? sum : activation(sum);
     }
 }
 
-void forward_brain_cached(const nn_layout* layout, const neural_net* brain, const double* input, double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN], double* output){
+void forward_brain_cached(const nn_layout* layout, const neural_net* brain, const double* input, double* hidden, double* output){
     forward_outputs(layout, brain, input, hidden, output, layout->output, false);
 }
 
 void forward_brain(const nn_layout* layout, const neural_net* brain, const double* input, double* output){
-    double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN];
-    forward_brain_cached(layout, brain, input, hidden, output);
+    forward_brain_cached(layout, brain, input, nn_scratch(0, (size_t)layout->layers * (size_t)layout->hidden), output);
 }
 
-static void backprop_outputs(const nn_layout* layout, const neural_net* brain, grad_buffer* grad, const double* input, double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN], const double* output, const double* d_output, int n_out, bool linear, double grad_clip){
-    neural_net* g = (neural_net*)grad->g;
+static void backprop_outputs(const nn_layout* layout, const neural_net* brain, grad_buffer* grad, const double* input, const double* hidden, const double* output, const double* d_output, int n_out, bool linear, double grad_clip){
+    neural_net g_wrap = { .p = grad->g };
+    const neural_net* g = &g_wrap;
     int H = layout->hidden, L = layout->layers;
     double out_delta[NN_OUTPUT];
-    double hidden_delta[NN_MAX_LAYERS][NN_MAX_HIDDEN];
+    double* hidden_delta = nn_scratch(1, (size_t)L * (size_t)H);
     for(int o = 0; o < n_out; o++){
         double clipped = clamp(d_output[o], -grad_clip, grad_clip);
         out_delta[o] = linear ? clipped : clipped * (1.0 - output[o] * output[o]);
     }
-    for(int h = 0; h < H; h++) hidden_delta[L-1][h] = 0.0;
-    for(int o = 0; o < n_out; o++) add_scaled(hidden_delta[L-1], &NN_W_OUT(layout, brain, o, 0), out_delta[o], H);
-    for(int h = 0; h < H; h++) hidden_delta[L-1][h] *= 1.0 - hidden[L-1][h] * hidden[L-1][h];
+    for(int h = 0; h < H; h++) hidden_delta[(L-1) * H + h] = 0.0;
+    for(int o = 0; o < n_out; o++) add_scaled(hidden_delta + (L-1) * H, &NN_W_OUT(layout, brain, o, 0), out_delta[o], H);
+    for(int h = 0; h < H; h++) hidden_delta[(L-1) * H + h] *= 1.0 - hidden[(L-1) * H + h] * hidden[(L-1) * H + h];
     for(int l = L - 2; l >= 0; l--){
-        for(int h = 0; h < H; h++) hidden_delta[l][h] = 0.0;
-        for(int next = 0; next < H; next++) add_scaled(hidden_delta[l], &NN_W_H(layout, brain, l, next, 0), hidden_delta[l+1][next], H);
-        for(int h = 0; h < H; h++) hidden_delta[l][h] *= 1.0 - hidden[l][h] * hidden[l][h];
+        for(int h = 0; h < H; h++) hidden_delta[l * H + h] = 0.0;
+        for(int next = 0; next < H; next++) add_scaled(hidden_delta + l * H, &NN_W_H(layout, brain, l, next, 0), hidden_delta[(l+1) * H + next], H);
+        for(int h = 0; h < H; h++) hidden_delta[l * H + h] *= 1.0 - hidden[l * H + h] * hidden[l * H + h];
     }
     for(int o = 0; o < n_out; o++){
         NN_B_OUT(layout, g, o) += out_delta[o];
-        add_scaled(&NN_W_OUT(layout, g, o, 0), hidden[L-1], out_delta[o], H);
+        add_scaled(&NN_W_OUT(layout, g, o, 0), hidden + (L-1) * H, out_delta[o], H);
     }
     for(int l = L - 1; l >= 1; l--){
         for(int h = 0; h < H; h++){
-            NN_B_H(layout, g, l, h) += hidden_delta[l][h];
-            add_scaled(&NN_W_H(layout, g, l-1, h, 0), hidden[l-1], hidden_delta[l][h], H);
+            NN_B_H(layout, g, l, h) += hidden_delta[l * H + h];
+            add_scaled(&NN_W_H(layout, g, l-1, h, 0), hidden + (l-1) * H, hidden_delta[l * H + h], H);
         }
     }
     for(int h = 0; h < H; h++){
-        NN_B_H(layout, g, 0, h) += hidden_delta[0][h];
-        add_scaled(&NN_W_IN(layout, g, h, 0), input, hidden_delta[0][h], layout->input);
+        NN_B_H(layout, g, 0, h) += hidden_delta[h];
+        add_scaled(&NN_W_IN(layout, g, h, 0), input, hidden_delta[h], layout->input);
     }
     grad->count++;
 }
 
 void backprop_brain(const nn_layout* layout, const neural_net* brain, grad_buffer* grad, const double* input, const double* d_output, double grad_clip){
-    double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN];
+    double* hidden = nn_scratch(0, (size_t)layout->layers * (size_t)layout->hidden);
     double output[NN_OUTPUT];
     forward_outputs(layout, brain, input, hidden, output, layout->output, false);
     backprop_outputs(layout, brain, grad, input, hidden, output, d_output, layout->output, false, grad_clip);
@@ -281,14 +308,14 @@ void backprop_brain(const nn_layout* layout, const neural_net* brain, grad_buffe
 // Der Critic hat einen linearen Ausgang (kein tanh): Returns sind nach oben nicht begrenzt, ein gesaettigter
 // Ausgang lernt nicht mehr. VALUE_CLIP ist nur noch der Massstab des Ausgangs.
 double critic_value(const nn_layout* layout, const neural_net* critic, const double* input, double value_clip){
-    double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN];
+    double* hidden = nn_scratch(0, (size_t)layout->layers * (size_t)layout->hidden);
     double output[NN_OUTPUT];
     forward_outputs(layout, critic, input, hidden, output, 1, true);
     return output[0] * value_clip;
 }
 
 double train_critic(const nn_layout* layout, const neural_net* critic, grad_buffer* grad, const double* input, double target_value, double* value_before, double value_clip, double grad_clip){
-    double hidden[NN_MAX_LAYERS][NN_MAX_HIDDEN];
+    double* hidden = nn_scratch(0, (size_t)layout->layers * (size_t)layout->hidden);
     double output[NN_OUTPUT];
     double d_output[NN_OUTPUT] = {0.0};
     forward_outputs(layout, critic, input, hidden, output, 1, true);

@@ -183,7 +183,7 @@ static int compare_names_descending(const void* a, const void* b){
     return strcmp(*(const char* const*)b, *(const char* const*)a);
 }
 
-int persistence_list_sessions(int nn_hidden, int nn_layers, session_option* out, int max_count){
+int persistence_list_sessions(int nn_hidden, int nn_layers, int nn_input, session_option* out, int max_count){
     char pattern[PATH_LENGTH];
     snprintf(pattern, sizeof(pattern), "%s/*", PERSIST_DIR);
     WIN32_FIND_DATAA fd;
@@ -210,7 +210,7 @@ int persistence_list_sessions(int nn_hidden, int nn_layers, session_option* out,
         checkpoint_header header;
         char path[PATH_LENGTH];
         if(!find_last_checkpoint(names[i], path, sizeof(path), &header)) continue;
-        if(header.nn_input != NN_INPUT || header.nn_output != NN_OUTPUT
+        if(header.nn_input != nn_input || header.nn_output != NN_OUTPUT
            || header.nn_hidden != nn_hidden || header.nn_layers != nn_layers) continue;
         session_option* o = &out[listed++];
         snprintf(o->session, sizeof(o->session), "%s", names[i]);
@@ -220,6 +220,7 @@ int persistence_list_sessions(int nn_hidden, int nn_layers, session_option* out,
         o->hunter_count = header.hunter_count;
         o->nn_hidden = header.nn_hidden;
         o->nn_layers = header.nn_layers;
+        o->nn_input = header.nn_input;
         o->record = header.record;
         o->hunter_avg = header.hunter_avg;
         o->prey_avg = header.prey_avg;

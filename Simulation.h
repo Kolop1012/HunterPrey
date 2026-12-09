@@ -28,6 +28,7 @@ typedef struct arena{
 
     int count_agents;       // waechst waehrend einer Epoche durch Prey-Teilung
     int count_agents_base;  // Agentenzahl zu Epochenbeginn
+    int max_live_agents;    // Deckel: MAX_COUNT_AGENTS oder agent_input_cap (Everything-Mode)
     int initial_prey_count;
     int alive_prey;
     int caught_prey;        // in dieser Epoche gefangene Preys
@@ -49,12 +50,12 @@ typedef struct arena{
 
     // Step-Puffer (vor/waehrend/nach einem simulation_step)
     bool step_active[MAX_COUNT_AGENTS];
-    double step_input[MAX_COUNT_AGENTS][NN_INPUT];
+    double* step_input;      // [max_live_agents * layout.input] Zeile i: +i*layout.input
     double step_mean[MAX_COUNT_AGENTS][NN_OUTPUT];
     double step_action[MAX_COUNT_AGENTS][NN_OUTPUT];
     double step_reward[MAX_COUNT_AGENTS];
     double step_shaping[MAX_COUNT_AGENTS];
-    double step_next_input[MAX_COUNT_AGENTS][NN_INPUT];
+    double* step_next_input; // [max_live_agents * layout.input]
     bool step_next_input_valid[MAX_COUNT_AGENTS];
     double step_next_mean[MAX_COUNT_AGENTS][NN_OUTPUT];
     bool step_next_mean_valid[MAX_COUNT_AGENTS];
@@ -77,6 +78,7 @@ typedef struct arena{
     grad_buffer actor_grad[MAX_COUNT_AGENTS];
     grad_buffer critic_grad[MAX_COUNT_AGENTS];
     rl_transition* n_step_buffer;
+    double* n_step_data;     // input/next_input-Slab hinter n_step_buffer
     double* n_step_rewards;
     unsigned char* n_step_flags;
     int n_step_head[MAX_COUNT_AGENTS];
@@ -142,6 +144,12 @@ static inline double sim_agility(const arena* a, int index){
     return sim_is_hunter(a, index) ? a->cfg.hunter_agility : a->cfg.prey_agility;
 }
 
+// Obergrenze der lebenden Agenten (Teilungs-Deckel): normal MAX_COUNT_AGENTS,
+// im Everything-Mode die Input-Kapazitaet agent_input_cap.
+static inline int sim_agent_limit(const arena* a){
+    return a->cfg.everything_mode ? a->cfg.agent_input_cap : MAX_COUNT_AGENTS;
+}
+
 arena* arena_create(const sim_config* cfg);
 void arena_destroy(arena* a);
 void arena_reset_all(arena* a);   // Netze + Training neu (nach CFG_RESTART-Parametern)
@@ -149,7 +157,7 @@ void reset_simulation(arena* a);
 void simulation_step(arena* a);
 
 double distance_agents(const arena* a, int i, int j);
-void fill_input_for_agent_from_state(const arena* a, const agent state[], int index, double input[NN_INPUT]);
+void fill_input_for_agent_from_state(const arena* a, const agent state[], int index, double input[]);
 // Die bis zu 5 Nachbarn, die das Netz des Agenten tatsaechlich als Input bekommt
 // (gleiche Auswahl wie fill_input); gibt die Anzahl gefuellter Slots zurueck.
 int sim_visible_neighbours(const arena* a, const agent state[], int index, int idx[5], double dist[5]);

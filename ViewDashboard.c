@@ -369,8 +369,13 @@ static void param_controls_create(HWND parent){
                  p->apply == CFG_RESTART ? L" (Reset)" : (p->apply == CFG_EPOCH ? L" (Epoche)" : L""));
         param_labels[i] = CreateWindowExW(0, L"STATIC", label, WS_CHILD | SS_LEFTNOWORDWRAP,
             x, y + 4, col_w - 100, 20, parent, NULL, GetModuleHandleW(NULL), NULL);
-        param_edits[i] = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL | WS_TABSTOP,
-            x + col_w - 96, y, 88, 23, parent, (HMENU)(INT_PTR)(IDC_PARAM_EDIT_BASE + i), GetModuleHandleW(NULL), NULL);
+        if(p->type == CFG_T_BOOL){
+            param_edits[i] = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | BS_AUTOCHECKBOX | WS_TABSTOP,
+                x + col_w - 70, y + 2, 18, 20, parent, (HMENU)(INT_PTR)(IDC_PARAM_EDIT_BASE + i), GetModuleHandleW(NULL), NULL);
+        } else {
+            param_edits[i] = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL | WS_TABSTOP,
+                x + col_w - 96, y, 88, 23, parent, (HMENU)(INT_PTR)(IDC_PARAM_EDIT_BASE + i), GetModuleHandleW(NULL), NULL);
+        }
         SendMessageW(param_labels[i], WM_SETFONT, (WPARAM)font_small, TRUE);
         SendMessageW(param_edits[i], WM_SETFONT, (WPARAM)font_text, TRUE);
     }
@@ -400,8 +405,13 @@ static void param_controls_show(bool show){
 static void param_controls_populate(void){
     wchar_t value[64];
     for(int i = 0; i < param_control_count; i++){
-        cfg_format(&app.pending_cfg, cfg_param_at(i), value, 64);
-        SetWindowTextW(param_edits[i], value);
+        const cfg_param* p = cfg_param_at(i);
+        if(p->type == CFG_T_BOOL){
+            SendMessageW(param_edits[i], BM_SETCHECK, cfg_get(&app.pending_cfg, p) != 0.0 ? BST_CHECKED : BST_UNCHECKED, 0);
+        } else {
+            cfg_format(&app.pending_cfg, p, value, 64);
+            SetWindowTextW(param_edits[i], value);
+        }
     }
 }
 
@@ -410,6 +420,10 @@ static void param_controls_apply(HWND parent){
     char narrow[64];
     for(int i = 0; i < param_control_count; i++){
         const cfg_param* p = cfg_param_at(i);
+        if(p->type == CFG_T_BOOL){
+            cfg_set(&app.pending_cfg, p, SendMessageW(param_edits[i], BM_GETCHECK, 0, 0) == BST_CHECKED ? 1.0 : 0.0);
+            continue;
+        }
         GetWindowTextW(param_edits[i], wide, 64);
         WideCharToMultiByte(CP_UTF8, 0, wide, -1, narrow, sizeof(narrow), NULL, NULL);
         double v;

@@ -8,9 +8,10 @@
 #define MAX_COUNT_AGENTS 1900
 #define NN_INPUT       30
 #define NN_OUTPUT       6
+#define NN_INPUT_TAIL  10   // Anhang des Inputs: 4 Wand-Abstaende + 2 eigene Geschw. + 4 Memory
+#define NN_MAX_INPUT   (4 * MAX_COUNT_AGENTS + NN_INPUT_TAIL)  // groesster Input (Everything-Mode, cap = MAX)
 #define NN_MAX_HIDDEN  64
 #define NN_MAX_LAYERS   5
-#define NN_MAX_PARAMS (NN_MAX_HIDDEN * NN_INPUT + (NN_MAX_LAYERS - 1) * NN_MAX_HIDDEN * NN_MAX_HIDDEN + NN_MAX_LAYERS * NN_MAX_HIDDEN + NN_OUTPUT * NN_MAX_HIDDEN + NN_OUTPUT)
 #define SIPPEN_MAX      4
 #define HOF_SIZE       32
 #define MAX_EPOCH_HISTORY 10000
@@ -33,6 +34,8 @@
 #define DEF_COUNT_AGENTS            10
 #define DEF_HUNTER_COUNT            1
 #define DEF_PREYS_ARE_TEAM          0
+#define DEF_EVERYTHING_MODE         0
+#define DEF_AGENT_INPUT_CAP         200
 #define DEF_EPOCHS                  500
 #define DEF_RENDER_START_EPOCH      100
 #define DEF_SIGHT_RADIUS            80.0   // muss ein Vielfaches der Strecke pro Step (MAX_SPEED * DT) sein,
@@ -93,6 +96,8 @@ typedef struct sim_config{
     int    count_agents;
     int    hunter_count;
     bool   preys_are_team;
+    bool   everything_mode;    // 1 = alle Agenten stehen an festen Input-Slots (statt 5 naechste)
+    int    agent_input_cap;    // Everything-Mode: max. Agentenzahl = Input-Slots (auch Teilungs-Deckel)
     int    epochs;
     int    render_start_epoch;
     // Physik
@@ -175,6 +180,12 @@ typedef struct cfg_param{
 
 #define CFG_NO_MIN (-1e30)
 #define CFG_NO_MAX ( 1e30)
+
+// Effektive Input-Dimension der Netze: normal 5 Nachbarn x 4 + Tail, im Everything-Mode
+// agent_input_cap feste Agenten-Slots x 4 + Tail.
+static inline int cfg_nn_input(const sim_config* cfg){
+    return cfg->everything_mode ? 4 * cfg->agent_input_cap + NN_INPUT_TAIL : NN_INPUT;
+}
 
 int              cfg_param_count(void);
 const cfg_param* cfg_param_at(int index);
