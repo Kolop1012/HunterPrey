@@ -1,5 +1,7 @@
 // Headless-Lerncheck (kein Fenster, keine Prompts):
 //   gcc -O3 -march=native -fopenmp headless_check.c Simulation.c Training.c NeuralLogic.c Config.c Persistence.c -o headless_check.exe
+// Argumente: everything (Everything-Mode, cap 100), epochs=N, grow=N (Wachstum alle N Epochen, 0 = aus),
+// split=N (Prey-Teilung nach N ungesehenen Steps, 0 = aus).
 // Misst am Ende den mittleren Cosinus zwischen Bewegung und Richtung zum naechsten
 // Gegner (Hunter: hin, Prey: weg). Positive Werte zeigen, dass gelernt wird.
 #include <stdio.h>
@@ -25,6 +27,8 @@ int main(int argc, char** argv){
             printf("Everything-Mode aktiv (cap=%d, input=%d)\n", cfg.agent_input_cap, cfg_nn_input(&cfg));
         }
         if(strncmp(argv[i], "epochs=", 7) == 0) cfg.epochs = atoi(argv[i] + 7);
+        if(strncmp(argv[i], "split=", 6) == 0) cfg.prey_split_steps = atoi(argv[i] + 6);
+        if(strncmp(argv[i], "grow=", 5) == 0) cfg.grow_every_epochs = atoi(argv[i] + 5);
     }
     srand(7);
     arena* a = arena_create(&cfg);
@@ -32,16 +36,17 @@ int main(int argc, char** argv){
         printf("arena_create fehlgeschlagen\n");
         return 1;
     }
-    printf("Netz: %d -> %dx%d -> %d (%d Parameter)\n",
-           a->layout.input, a->layout.hidden, a->layout.layers, a->layout.output, a->layout.param_count);
+    printf("Netz: %d -> Encoder %dx%d -> GRU %d -> %d (%d Parameter)\n",
+           a->layout.input, a->layout.hidden, a->layout.layers, a->layout.memory, a->layout.output, a->layout.param_count);
     for(int e = 0; e < cfg.epochs; e++){
         if(arena_epoch_begin(a, e + 1)){
             while(arena_epoch_running(a)) arena_epoch_step(a);
         }
         arena_epoch_end(a, e + 1);
         if((e + 1) % 25 == 0){
-            printf("Epoche %d | Fangquote %.1f%% | Hunter-AVG %.3f | Prey-AVG %.3f | Updates %d\n",
-                   e + 1, 100.0 * a->last_epoch_catch_fraction, a->last_epoch_hunter_avg, a->last_epoch_prey_avg, a->last_epoch_rl_updates);
+            printf("Epoche %d | Fangquote %.1f%% | Hunter-AVG %.3f | Prey-AVG %.3f | Updates %d | Netz %dx%d GRU %d | LR %.2g | N-Step %.1f | STD %.3f\n",
+                   e + 1, 100.0 * a->last_epoch_catch_fraction, a->last_epoch_hunter_avg, a->last_epoch_prey_avg, a->last_epoch_rl_updates,
+                   a->layout.hidden, a->layout.layers, a->layout.memory, a->mean_actor_lr, a->mean_n_step, a->current_action_std);
         }
     }
 
@@ -89,6 +94,11 @@ int main(int argc, char** argv){
         if(a->agent_own_brains[i].p != NULL) own++;
     }
     printf("Private Klon-Gehirne: %d | Geborene Preys letzte Epoche: %d\n", own, a->last_epoch_born_prey);
+    for(int s = 0; s < 2 * SIPPEN_MAX; s++){
+        const tribe_hparams* hp = &a->tribe_hp[s];
+        printf("Sippe %d: LR %.2e  Beta1 %.3f  Beta2 %.5f  Gamma %.4f  STD %.3f  N-Step %d  BPTT %d  Batch %d\n",
+               s, hp->actor_lr, hp->adam_beta1, hp->adam_beta2, hp->rl_gamma, hp->action_std, hp->rl_n_step, hp->bptt_steps, hp->adam_batch);
+    }
     arena_destroy(a);
     return 0;
 }

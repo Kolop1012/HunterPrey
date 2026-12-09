@@ -4,25 +4,28 @@ Describes the current code (`Training.c`, `Simulation.c`, `NeuralLogic.c`). The 
 
 ## Overview
 
-- **Tribes (Sippen).** The agents of a group (hunters, preys) share a few networks: agent `i` uses and trains the actor ("brain") and critic of its tribe (`brain_slot(i)`, round robin over the first `sippen_count()` networks of the group). A group has `count / SIPPEN_MIN_AGENTS` tribes, at most `SIPPEN_MAX` (4), at least 1. Networks are persistent from epoch to epoch.
-- **Reinforcement learning** inside every epoch: n-step advantage actor-critic. Every agent collects gradients, the tribe's network makes one Adam step per `ADAM_BATCH` samples.
-- **Evolution** every `STICHPROBEN_GROESSE` (8) scored epochs per group: the worst `MERZ_FAKTOR` (25 %) of the tribes are replaced by copies of the best (actor, critic and Adam moments). Groups with fewer than 4 tribes have no replacement, only RL.
-- **Hall of fame (HOF).** At each generation end the best tribe's actor is stored (`HOF_SIZE` slots, then random replacement). The HOF is only an opponent pool: in `HOF_EPOCH_PROBABILITY` (25 %) of the epochs one group plays entirely with frozen HOF brains, so the other group keeps training against old strategies.
+- **Network:** encoder -> GRU -> output (see "Network"). The GRU state is each agent's memory and is carried from step to step; it is trained with truncated backpropagation through time (BPTT).
+- **Tribes (Sippen).** The agents of a group (hunters, preys) share a few networks: agent `i` uses and trains the network of its tribe (`brain_slot(i)`, round robin over the first `sippen_count()` networks of the group). A group has `count / SIPPEN_MIN_AGENTS` tribes, at most `SIPPEN_MAX` (8), at least 1. Networks are persistent from epoch to epoch.
+- **Reinforcement learning** inside every epoch: policy gradient with n-step returns and a running baseline. There is **no critic** any more (removed December 2026). Every agent collects gradients, the tribe's network makes one Adam step per `adam_batch` samples of that tribe.
+- **Population Based Training (PBT).** Every tribe has its own hyperparameters (`tribe_hparams`): learning rate, Adam betas, gamma, exploration std, n-step horizon, BPTT window, batch size, gradient clip, advantage EMA, z-clip, weight-mutation strength. Rewards are deliberately not mutated, so the score measures the same goal for every tribe.
+- **Evolution = PBT exploit/explore** every `STICHPROBEN_GROESSE` (8) scored epochs per group: the worst `MERZ_FAKTOR` (25 %, but at least one as soon as a group has 2 tribes) are replaced by copies of better tribes (weights, Adam moments, hyperparameters); the copied hyperparameters are then perturbed. A group with only one tribe has no evolution, only RL.
+- **Growth (Net2Net).** The networks start small (`nn_hidden` 8, `nn_memory` 8) and grow every `grow_every_epochs` epochs by `grow_hidden_step` / `grow_memory_step` units up to `grow_max_hidden` / `grow_max_memory`, without changing what they compute at that moment.
+- **Hall of fame (HOF).** At each generation end the best tribe's network is stored (`HOF_SIZE` slots, then random replacement), with that tribe's exploration std. The HOF is only an opponent pool: in `HOF_EPOCH_PROBABILITY` (25 %) of the epochs one group plays entirely with frozen HOF brains, so the other group keeps training against old strategies. HOF networks grow along with the tribes.
 
 ## One epoch
 
-1. Random positions, zero velocity.
-2. Schedules, linear from epoch 1 to the "Action-STD Cutoff Epoche": exploration noise `ACTION_STD` -> `ACTION_STD_MIN` (both 0.20 at the moment, so constant), step limit `START_STEPS_PER_EPOCH` -> `MAX_STEPS_PER_EPOCH`.
+1. Random positions, zero velocity, GRU state zero.
+2. If a "(PBT-Start)" parameter was edited in the GUI, all tribes take over that value (otherwise the evolved values stay). Step limit schedule: linear from `START_STEPS_PER_EPOCH` to `MAX_STEPS_PER_EPOCH` until `step_ramp_epochs` (formerly "Action-STD Cutoff Epoche"; old config files with `action_std_cutoff_epoch` are still read).
 3. Epoch kind: normal, HOF hunters or HOF preys. Frozen agents act but do not learn and are not scored.
 4. Step loop until the step limit or until all preys are caught: simulation step, then training step.
-5. Remaining n-step buffers and partial batches are trained, then fitness and (at generation end) evolution.
+5. Remaining history is trained, partial batches are applied, then fitness, (at generation end) evolution, and (every `grow_every_epochs`) growth.
 
 ## Simulation step
 
-- **Observation (30 inputs):** 5 neighbour slots x (closeness vector x/y, velocity x/y), 4 wall distances, own velocity x/y, 4 memory values. In **Everything-Mode** (`everything_mode`, restart) the neighbour slots are replaced by `agent_input_cap` fixed slots, one per agent index (hunters first, then preys), same 4 values each, closeness normalised by the arena diagonal instead of the sight radius (no sight limit); dead/self/unborn slots are zero. The cap also bounds `count_agents` and prey splitting. Wall/velocity/memory tail unchanged, at offset `4 x cap`. Hunters see the 3 nearest preys and 2 nearest hunters, preys the 2 nearest hunters and (team mode) the 3 nearest preys, all within the own sight radius: `SIGHT_RADIUS` for preys, `SIGHT_RADIUS` x `HUNTER_SIGHT_FACTOR` (default 1.2, set in the start-up window) for hunters. Wall distances use the own radius too. Closeness vector = unit direction to the neighbour x (1 - distance / own sight radius), so a neighbour at the edge of sight looks like an empty slot. Neighbour velocities are absolute, not relative to the own velocity (see "What was wrong", point 4).
-- **Action (6 tanh outputs):** wish velocity x/y (length clipped to 1 = top speed), 4 memory values. Executed action = mean + Gaussian noise, clamped.
+- **Observation (26 inputs):** 5 neighbour slots x (closeness vector x/y, velocity x/y), 4 wall distances, own velocity x/y. (The 4 memory inputs are gone; memory is the GRU state.) In **Everything-Mode** (`everything_mode`, restart) the neighbour slots are replaced by `agent_input_cap` fixed slots, one per agent index (hunters first, then preys), same 4 values each, closeness normalised by the arena diagonal instead of the sight radius (no sight limit); dead/self/unborn slots are zero. The cap also bounds `count_agents` and prey splitting. Wall/velocity tail unchanged, at offset `4 x cap`. Hunters see the 3 nearest preys and 2 nearest hunters, preys the 2 nearest hunters and (team mode) the 3 nearest preys, all within the own sight radius: `SIGHT_RADIUS` for preys, `SIGHT_RADIUS` x `HUNTER_SIGHT_FACTOR` (default 1.2, set in the start-up window) for hunters. Wall distances use the own radius too. Closeness vector = unit direction to the neighbour x (1 - distance / own sight radius), so a neighbour at the edge of sight looks like an empty slot. Neighbour velocities are absolute, not relative to the own velocity (see "What was wrong", point 4).
+- **Action (2 tanh outputs):** wish velocity x/y (length clipped to 1 = top speed). Executed action = mean + Gaussian noise with the std of the agent's tribe (or of the HOF champion), clamped.
 - **Inertia:** per step the velocity moves towards the wish velocity by at most `AGILITY` x top speed (`HUNTER_AGILITY` 0.2, `PREY_AGILITY` 0.7). Hunters are faster (default 600 vs 500) but turn in wide curves at full speed; preys are slower but can dodge. Hitting a wall removes the velocity component into the wall.
-- **Prey splitting:** a prey that no hunter has seen for `PREY_SPLIT_STEPS` steps (default 150, runtime setting `prey_split_steps`, 0 = off; "seen" uses the hunter sight radius) multiplies: a new prey is appended (`COUNT_AGENTS` grows during the epoch, at most `MAX_COUNT_AGENTS` = 500) 2 body radii away in a random direction, inheriting the parent's velocity, memory and tribe. The clone gets a private copy of the parent's brain mutated by `mutation_strength` (`agent_own_brains[]`) — it plays its own variant for the rest of the epoch, while its gradients still train the shared tribe net (parameter-space exploration). At the epoch end `COUNT_AGENTS` returns to `COUNT_AGENTS_BASE`; the clones are gone. Clones train their tribe's network like everyone else; fitness and evolution are computed for the original agents only, but each original is credited with all its descendants (see Fitness). Catch rate = caught / (initial + born); the console line shows "Geboren". Exponential growth hits the 500 cap quickly if hunters lose sight of preys (in a test with 100 agents it took about 500 steps), so a smaller base count or a larger split time may be needed.
+- **Prey splitting:** a prey that no hunter has seen for `PREY_SPLIT_STEPS` steps (default 150, runtime setting `prey_split_steps`, 0 = off; "seen" uses the hunter sight radius) multiplies: a new prey is appended (`COUNT_AGENTS` grows during the epoch, at most `MAX_COUNT_AGENTS` = 500) 2 body radii away in a random direction, inheriting the parent's velocity, GRU state, baseline and tribe. The clone gets a private copy of the parent's brain mutated by `mutation_strength` (`agent_own_brains[]`) — it plays its own variant for the rest of the epoch, while its gradients still train the shared tribe net (parameter-space exploration). At the epoch end `COUNT_AGENTS` returns to `COUNT_AGENTS_BASE`; the clones are gone. Clones train their tribe's network like everyone else; fitness and evolution are computed for the original agents only, but each original is credited with all its descendants (see Fitness). Catch rate = caught / (initial + born); the console line shows "Geboren". Exponential growth hits the 500 cap quickly if hunters lose sight of preys (in a test with 100 agents it took about 500 steps), so a smaller base count or a larger split time may be needed.
 - **Catching:** a prey is caught if a hunter came within `EAT_TOLERANCE` at any point of the step (swept test on the relative movement).
 
 In the arena window a prey seen by a hunter is yellow if it does not see that hunter (hunter sees further than the prey), red if both see each other, light blue if unseen.
@@ -44,24 +47,38 @@ Prey:
 
 The **score** of an agent is the sum of these rewards over the epoch.
 
-**Shaping** (learning aid, not part of the score): potential `Phi` = closeness to the nearest visible opponent (hunters `+`, preys `-`); extra reward `SHAPING_REWARD x (gamma Phi_new - Phi_old)`. Potential-based, so it does not change which strategy is optimal. It only helps while the critic is still bad: an accurate critic cancels it exactly.
+**Shaping** (learning aid, not part of the score): potential `Phi` = closeness to the nearest visible opponent (hunters `+`, preys `-`); extra reward `SHAPING_REWARD x (gamma Phi_new - Phi_old)`. Potential-based, so it does not change which strategy is optimal; gamma is the agent's tribe gamma. Without a critic it matters more than before: over an n-step return the shaping terms add up to roughly "how much closer did I get in n steps", which is the main dense learning signal for approaching and fleeing.
+
+## Network
+
+`NeuralLogic.c`. Encoder: `nn_layers` tanh layers of width `nn_hidden`. GRU with `nn_memory` units on top of the last encoder layer: z = sig(Wz x + Uz h + bz), r = sig(Wr x + Ur h + br), n = tanh(Wn x + r * (Un h) + bn), h' = (1 - z) n + z h. Output: 2 tanh units from h'. Each agent keeps its own h (`arena.agent_h`); it starts at zero every epoch. `nn_check.c` tests the gradients numerically and checks that growth keeps the network's outputs unchanged.
 
 ## Training step
 
-Ring buffer of `RL_N_STEP` transitions per agent (default 3); the oldest is trained when the buffer is full:
+- **History:** every learning agent stores input, GRU state before the step, mean, action, reward and terminal flag in a ring buffer (`hist_*`, capacity = largest `rl_n_step + bptt_steps + 1` of all tribes).
+- **Return:** step t is ready once its `rl_n_step` rewards are in: G = sum of gamma^k r over the next n steps, cut at a terminal step (prey caught, or all preys caught). No bootstrap: without a critic, n is the whole credit horizon. The step limit is not terminal; at the epoch end the remaining steps are trained with the rewards available.
+- **Advantage:** (G - baseline) / running RMS, clipped to +-`advantage_clip`. The baseline and RMS are running averages per agent (plain mean at first, then EMA with the tribe's `advantage_ema`).
+- **Policy gradient:** output gradient `-A x z` with `z = (action - mean) / std` clipped to +-`action_z_clip`.
+- **BPTT:** ready steps are trained in windows of `bptt_steps`: starting from the stored GRU state before the first step, the window is recomputed with the current weights and the gradient flows back through the GRU across the whole window. Memory that pays off within a window can be learned; longer-range dependencies are cut at the window border.
+- **Regulariser:** a wish velocity longer than 1 is pulled back to 1.
+- **Optimiser:** every agent sums its gradients in its own buffer (OpenMP loop, weights are read-only there). After the loop `apply_gradients()` adds them to the tribe's mini-batch and makes one Adam step (mean gradient, the tribe's learning rate and betas, bias correction) once the tribe's `adam_batch` samples are there; at the epoch end also for a partial batch.
+- **Initialisation:** Xavier for the encoder, +-1/sqrt(memory) for the GRU, small output layer, zero biases.
 
-- **Target:** n-step return + `gamma^n V(s_n)`, no bootstrap after a terminal transition (prey caught, or all preys caught). The step limit is not terminal.
-- **Critic:** linear output x `VALUE_CLIP` (only a scale), squared error.
-- **Advantage:** target - V(s), divided by a running RMS of the agent's advantages (plain mean at first, then EMA).
-- **Actor:** output gradient `-A x z x (std / ACTION_STD)` with `z = (action - mean) / std` clipped to +-`ACTION_Z_CLIP`.
-- **Regularisers:** a wish velocity longer than 1 is pulled back to 1 (beyond that it only drifts into tanh saturation); memory outputs are pulled weakly to 0.
-- **Optimiser:** every agent sums its gradients in its own buffer (OpenMP loop, weights are read-only there). After the loop `apply_gradients()` adds them to the tribe's mini-batch and makes one Adam step (mean gradient, `ACTOR_LR` / `CRITIC_LR`, bias correction) once `ADAM_BATCH` (64) samples are there; at the epoch end also for a partial batch.
-- **Initialisation:** Xavier, small output layer, zero biases.
+## PBT details
+
+- **Start values:** each tribe draws every hyperparameter log-uniformly from [value / `pbt_init_spread`, value x `pbt_init_spread`] around the "(PBT-Start)" value of the config (spread 2 by default). Values near 1 (gamma, Adam betas) are drawn and mutated on the scale of 1 - value.
+- **Explore:** after a copy, every hyperparameter of the copy is multiplied or divided by `pbt_perturb` (1.25). Integers (n-step, BPTT window, batch) move by at least 1. Every second copy additionally gets uniform weight noise of its tribe's `mutation_strength`.
+- **Bounds:** learning rate 1e-6..0.1, beta1 0..0.999, beta2 0.9..0.99999, gamma 0.5..0.9999, std 0.01..1, grad clip 0.1..100, advantage EMA 1e-5..0.1, z-clip 0.5..10, mutation 1e-5..0.1, batch 8..512, n-step 1..`PBT_N_STEP_MAX` (32), BPTT 1..`PBT_BPTT_MAX` (32).
+- `pbt_log.csv` in the session folder lists the hyperparameters of all tribes of a group after each generation with replacements.
+
+## Net2Net growth
+
+`nn_grow()` widens the encoder layers and the GRU (Net2WiderNet). Every new unit is a copy of a random existing unit (same incoming weights); the outgoing weights of the original are split between the original and its copies with random shares that sum to 1. So the grown network computes exactly the same function, but the copies receive different gradients and drift apart. Adam moments are carried along (m like the weights, v with the squared share). Depth does not grow: with tanh there is no exact identity layer. In Everything-Mode the encoder is already as wide as the input, so only the GRU grows there.
 
 ## Fitness and evolution
 
 - **Fitness per epoch:** z-score of the agent's score within its group. For preys the score used here is raw score + `PREY_OFFSPRING_BONUS` (0.25) x number of descendants (children, grandchildren, ...) of that original prey in the epoch, so tribes whose preys multiply a lot are copied more often. This bonus only affects selection, not the RL reward and not the logged scores. Agents of all tribes of a group are mixed on the field against the same opponents. A group that played frozen gets no fitness for that epoch.
-- **Generation end** (after 8 scored epochs of the group): tribe fitness = mean of the summed fitness of its agents; best tribe -> HOF; worst 25 % of the tribes replaced by copies of the best.
+- **Generation end** (after 8 scored epochs of the group): tribe fitness = mean of the summed fitness of its agents; best tribe -> HOF; worst 25 % (at least one) of the tribes replaced by copies of better tribes, with perturbed hyperparameters (see PBT details).
 - "Hunters/Preys GEMERZT" in the console marks a generation end with replacements. `evolution_log.csv` lists every copy and HOF entry (target/source = network index of the tribe).
 
 ## Reading the numbers
@@ -71,6 +88,8 @@ Ring buffer of `RL_N_STEP` transitions per agent (default 3); the oldest is trai
 - Expect a flat start: with 60-70 agents the catch rate stays low for the first 150-350 epochs and then rises quickly once hunters start to pursue.
 
 ## What was wrong (found by measurement, December 2026)
+
+This section describes the earlier actor-critic version (before the GRU/PBT rewrite); it explains why the inputs, physics and rewards look the way they do.
 
 Measured with a headless harness: mean cosine between an agent's movement and the direction to (hunter) / away from (prey) the nearest visible opponent. Before: about 0 for hunters, slightly negative for preys, at any training length. After: about +0.6 to +0.8 for hunters, +0.5 for preys after 300-400 epochs with 60 agents.
 
@@ -89,8 +108,9 @@ Measured with a headless harness: mean cosine between an agent's movement and th
 ## Known limits
 
 - Tuned on 20-70 agents and 300-1000 epochs. With 300 agents in the 300 x 300 arena the field is so crowded that hunters catch everything within about 350 steps; use fewer agents or a larger `BORDER_LENGTH` for real pursuit.
-- The game favours hunters (80-90 % catch rate after training at 60 agents with speeds 600/500). Lower `START_MAX_SPEED_HUNTER` or `HUNTER_AGILITY` to shift the balance.
-- Few hunters mean one hunter tribe, so no hunter evolution and few samples per hunter Adam step.
-- `FIRST_CONTACT_BONUS` is nearly always paid now, because a prey rarely leaves a sight radius of 80 before it is caught.
-- The memory outputs are trained without backpropagation through time; it is not known whether they carry anything useful.
-- Adam moments are not saved in checkpoints and restart at zero after loading. Checkpoints from before this change (28 inputs, 7 outputs) are not offered for loading.
+- The game favours hunters early on. Lower `START_MAX_SPEED_HUNTER` or `HUNTER_AGILITY` to shift the balance.
+- **PBT needs at least 2 tribes per group** (`count / sippen_min_agents` >= 2). With the default 10 agents and 1 hunter there is one hunter tribe, so hunters only learn by RL; set `sippen_min_agents` lower or use more agents.
+- **No critic:** credit is only assigned within `rl_n_step` steps (up to 32). Anything that pays off later (e.g. searching the arena for a long time before finding prey) is only learned through the shaping reward and through evolution selecting on the full epoch score.
+- The baseline is per agent and state-independent, so advantages are noisier than with a good critic.
+- Memory is learned only within one BPTT window (`bptt_steps`); the GRU state itself is carried over the whole epoch.
+- Adam moments are not saved in checkpoints and restart at zero after loading. Checkpoints of earlier versions (version 1/2: 30 inputs, critic) are not offered for loading.

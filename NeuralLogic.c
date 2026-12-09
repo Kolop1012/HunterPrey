@@ -16,12 +16,15 @@ void nn_free(neural_net* net){
 }
 
 void nn_update_layout(nn_layout* layout){
-    int H = layout->hidden, L = layout->layers;
-    layout->off_w_h = H * layout->input;
+    int I = layout->input, H = layout->hidden, L = layout->layers, M = layout->memory, O = layout->output;
+    layout->off_w_h = H * I;
     layout->off_b_h = layout->off_w_h + (L - 1) * H * H;
-    layout->off_w_out = layout->off_b_h + L * H;
-    layout->off_b_out = layout->off_w_out + layout->output * H;
-    layout->param_count = layout->off_b_out + layout->output;
+    layout->off_gru_w = layout->off_b_h + L * H;
+    layout->off_gru_u = layout->off_gru_w + 3 * M * H;
+    layout->off_gru_b = layout->off_gru_u + 3 * M * M;
+    layout->off_w_out = layout->off_gru_b + 3 * M;
+    layout->off_b_out = layout->off_w_out + O * M;
+    layout->param_count = layout->off_b_out + O;
 }
 
 double rand01(void){
@@ -75,10 +78,6 @@ double clamp(double value, double min, double max){
     return value;
 }
 
-double activation(double x){
-    return tanh(x);
-}
-
 void normalize2(double v[2]){
     double length = sqrt(v[0] * v[0] + v[1] * v[1]);
     if(length > 0.000001){
@@ -90,45 +89,41 @@ void normalize2(double v[2]){
     }
 }
 
-// Xavier-Initialisierung: die Gewichte sind so skaliert, dass tanh am Anfang nicht saettigt.
-// Die Ausgabeschicht startet klein, damit Aktionen und Critic-Werte anfangs nahe 0 liegen.
+static inline double sigmoid(double x){
+    return 1.0 / (1.0 + exp(-x));
+}
+
+// Encoder: Xavier, damit tanh am Anfang nicht saettigt. GRU: gleichverteilt +-1/sqrt(memory) (wie ueblich),
+// Bias 0. Die Ausgabeschicht startet klein, damit die Aktionen anfangs nahe 0 liegen.
 void randomize_brain(const nn_layout* layout, neural_net* brain, double output_init_scale){
-    int H = layout->hidden, L = layout->layers;
+    int H = layout->hidden, L = layout->layers, M = layout->memory;
+    memset(brain->p, 0, sizeof(double) * (size_t)layout->param_count);
     double limit_in = sqrt(6.0 / (double)(layout->input + H));
     double limit_hidden = sqrt(6.0 / (double)(H + H));
-    double limit_out = output_init_scale * sqrt(6.0 / (double)(H + layout->output));
+    double limit_gru_w = sqrt(6.0 / (double)(H + M));
+    double limit_gru_u = 1.0 / sqrt((double)M);
+    double limit_out = output_init_scale * sqrt(6.0 / (double)(M + layout->output));
     for(int h = 0; h < H; h++){
-        NN_B_H(layout, brain, 0, h) = 0.0;
         for(int i = 0; i < layout->input; i++) NN_W_IN(layout, brain, h, i) = rand_range(-limit_in, limit_in);
     }
-    for(int l = 0; l < L-1; l++){
+    for(int l = 0; l < L - 1; l++){
         for(int h = 0; h < H; h++){
-            NN_B_H(layout, brain, l+1, h) = 0.0;
             for(int prev = 0; prev < H; prev++) NN_W_H(layout, brain, l, h, prev) = rand_range(-limit_hidden, limit_hidden);
         }
     }
+    for(int g = 0; g < 3; g++){
+        for(int m = 0; m < M; m++){
+            for(int k = 0; k < H; k++) NN_GRU_W(layout, brain, g, m, k) = rand_range(-limit_gru_w, limit_gru_w);
+            for(int k = 0; k < M; k++) NN_GRU_U(layout, brain, g, m, k) = rand_range(-limit_gru_u, limit_gru_u);
+        }
+    }
     for(int o = 0; o < layout->output; o++){
-        NN_B_OUT(layout, brain, o) = 0.0;
-        for(int h = 0; h < H; h++) NN_W_OUT(layout, brain, o, h) = rand_range(-limit_out, limit_out);
+        for(int m = 0; m < M; m++) NN_W_OUT(layout, brain, o, m) = rand_range(-limit_out, limit_out);
     }
 }
 
 void mutate_brain(const nn_layout* layout, neural_net* brain, double strength){
-    int H = layout->hidden, L = layout->layers;
-    for(int h = 0; h < H; h++){
-        NN_B_H(layout, brain, 0, h) += rand_range(-strength, strength);
-        for(int i = 0; i < layout->input; i++) NN_W_IN(layout, brain, h, i) += rand_range(-strength, strength);
-    }
-    for(int l = 0; l < L-1; l++){
-        for(int h = 0; h < H; h++){
-            NN_B_H(layout, brain, l+1, h) += rand_range(-strength, strength);
-            for(int prev = 0; prev < H; prev++) NN_W_H(layout, brain, l, h, prev) += rand_range(-strength, strength);
-        }
-    }
-    for(int o = 0; o < layout->output; o++){
-        NN_B_OUT(layout, brain, o) += rand_range(-strength, strength);
-        for(int h = 0; h < H; h++) NN_W_OUT(layout, brain, o, h) += rand_range(-strength, strength);
-    }
+    for(int i = 0; i < layout->param_count; i++) brain->p[i] += rand_range(-strength, strength);
 }
 
 void copy_brain(const nn_layout* layout, neural_net* dest, const neural_net* src){
@@ -222,14 +217,12 @@ void adam_flush(const nn_layout* layout, neural_net* brain, adam_state* state, d
     zero_gradient(layout, state);
 }
 
-// Thread-lokaler Scratch fuer die Hidden-Aktivierungen (flach, [l * H + h]). Heap statt Stack:
-// im Everything-Mode kann hidden == input mehrere tausend Neuronen gross sein. Laeuft je
-// OMP-Thread einmal mit, waechst bei Bedarf.
+// Thread-lokaler Scratch (Heap statt Stack: im Everything-Mode ist der Encoder mehrere tausend Neuronen breit).
+// Slot 0: Vorwaerts-Aktivierungen, Slot 1: Deltas der Rueckwaertsrechnung. Waechst je OMP-Thread bei Bedarf;
+// jeder Slot waechst unabhaengig, ein gemeinsames Realloc wuerde einen noch benutzten Puffer freigeben.
 static _Thread_local double* nn_scratch_buf[2] = {NULL, NULL};
 static _Thread_local size_t nn_scratch_size[2] = {0, 0};
 
-// Wichtig: jeder Puffer waechst unabhaengig — backprop_outputs haelt hidden (Slot 0) vom
-// Aufrufer, waehrend Slot 1 fuer hidden_delta waechst; ein gemeinsames Realloc waere UAF.
 static double* nn_scratch(int which, size_t count){
     if(nn_scratch_size[which] < count){
         free(nn_scratch_buf[which]);
@@ -239,114 +232,261 @@ static double* nn_scratch(int which, size_t count){
     return nn_scratch_buf[which];
 }
 
-static void forward_outputs(const nn_layout* layout, const neural_net* brain, const double* input, double* hidden, double* output, int n_out, bool linear){
-    int H = layout->hidden, L = layout->layers;
-    for(int h = 0; h < H; h++){
-        hidden[h] = activation(dot_product(&NN_W_IN(layout, brain, h, 0), input, layout->input, NN_B_H(layout, brain, 0, h)));
+// Aktivierungen eines Steps, wie sie BPTT braucht. Je Step liegen sie hintereinander:
+// enc[layers*hidden] | z[M] | r[M] | n[M] | un[M] (= Un h_prev, ohne r) | h[M] | out[output]
+static inline int step_stride(const nn_layout* layout){
+    return layout->layers * layout->hidden + 5 * layout->memory + layout->output;
+}
+
+static void step_forward(const nn_layout* layout, const neural_net* brain, const double* input, const double* h_prev, double* act){
+    int H = layout->hidden, L = layout->layers, M = layout->memory;
+    double* enc = act;
+    double* z = enc + L * H;
+    double* r = z + M;
+    double* n = r + M;
+    double* un = n + M;
+    double* h = un + M;
+    double* out = h + M;
+    for(int k = 0; k < H; k++){
+        enc[k] = tanh(dot_product(&NN_W_IN(layout, brain, k, 0), input, layout->input, NN_B_H(layout, brain, 0, k)));
     }
     for(int l = 1; l < L; l++){
-        for(int h = 0; h < H; h++){
-            hidden[l * H + h] = activation(dot_product(&NN_W_H(layout, brain, l-1, h, 0), hidden + (l-1) * H, H, NN_B_H(layout, brain, l, h)));
+        for(int k = 0; k < H; k++){
+            enc[l * H + k] = tanh(dot_product(&NN_W_H(layout, brain, l - 1, k, 0), enc + (l - 1) * H, H, NN_B_H(layout, brain, l, k)));
         }
     }
-    for(int o = 0; o < n_out; o++){
-        double sum = dot_product(&NN_W_OUT(layout, brain, o, 0), hidden + (L-1) * H, H, NN_B_OUT(layout, brain, o));
-        output[o] = linear ? sum : activation(sum);
+    const double* x = enc + (L - 1) * H;
+    for(int m = 0; m < M; m++){
+        z[m] = sigmoid(dot_product(&NN_GRU_U(layout, brain, NN_GATE_Z, m, 0), h_prev, M,
+                       dot_product(&NN_GRU_W(layout, brain, NN_GATE_Z, m, 0), x, H, NN_GRU_B(layout, brain, NN_GATE_Z, m))));
+        r[m] = sigmoid(dot_product(&NN_GRU_U(layout, brain, NN_GATE_R, m, 0), h_prev, M,
+                       dot_product(&NN_GRU_W(layout, brain, NN_GATE_R, m, 0), x, H, NN_GRU_B(layout, brain, NN_GATE_R, m))));
+        un[m] = dot_product(&NN_GRU_U(layout, brain, NN_GATE_N, m, 0), h_prev, M, 0.0);
+    }
+    for(int m = 0; m < M; m++){
+        n[m] = tanh(dot_product(&NN_GRU_W(layout, brain, NN_GATE_N, m, 0), x, H, NN_GRU_B(layout, brain, NN_GATE_N, m)) + r[m] * un[m]);
+        h[m] = (1.0 - z[m]) * n[m] + z[m] * h_prev[m];
+    }
+    for(int o = 0; o < layout->output; o++){
+        out[o] = tanh(dot_product(&NN_W_OUT(layout, brain, o, 0), h, M, NN_B_OUT(layout, brain, o)));
     }
 }
 
-void forward_brain_cached(const nn_layout* layout, const neural_net* brain, const double* input, double* hidden, double* output){
-    forward_outputs(layout, brain, input, hidden, output, layout->output, false);
+void nn_step(const nn_layout* layout, const neural_net* brain, const double* input, const double* h_prev, double* h_out, double* output){
+    double* act = nn_scratch(0, (size_t)step_stride(layout));
+    step_forward(layout, brain, input, h_prev, act);
+    const double* h = act + layout->layers * layout->hidden + 4 * layout->memory;
+    memcpy(h_out, h, sizeof(double) * (size_t)layout->memory);
+    memcpy(output, h + layout->memory, sizeof(double) * (size_t)layout->output);
 }
 
-void forward_brain(const nn_layout* layout, const neural_net* brain, const double* input, double* output){
-    forward_brain_cached(layout, brain, input, nn_scratch(0, (size_t)layout->layers * (size_t)layout->hidden), output);
-}
-
-static void backprop_outputs(const nn_layout* layout, const neural_net* brain, grad_buffer* grad, const double* input, const double* hidden, const double* output, const double* d_output, int n_out, bool linear, double grad_clip){
+void nn_bptt(const nn_layout* layout, const neural_net* brain, grad_buffer* grad, int T, const double* inputs, const double* h0, const double* d_output, double grad_clip){
+    if(T <= 0) return;
+    int I = layout->input, H = layout->hidden, L = layout->layers, M = layout->memory, O = layout->output;
+    int stride = step_stride(layout);
     neural_net g_wrap = { .p = grad->g };
     const neural_net* g = &g_wrap;
-    int H = layout->hidden, L = layout->layers;
+
+    // Vorwaerts: alle T Steps mit den aktuellen Gewichten, Start im gespeicherten Zustand h0.
+    double* acts = nn_scratch(0, (size_t)T * (size_t)stride);
+    for(int t = 0; t < T; t++){
+        const double* h_prev = t == 0 ? h0 : acts + (size_t)(t - 1) * (size_t)stride + L * H + 4 * M;
+        step_forward(layout, brain, inputs + (size_t)t * (size_t)I, h_prev, acts + (size_t)t * (size_t)stride);
+    }
+
+    // Rueckwaerts. Deltas: dh_next[M] | dh[M] | dh_prev[M] | da[3M] | dun[M] | enc_delta[L*H]
+    double* work = nn_scratch(1, (size_t)(8 * M + L * H));
+    double* dh_next = work;
+    double* dh = dh_next + M;
+    double* dh_prev = dh + M;
+    double* da = dh_prev + M;
+    double* dun = da + 3 * M;
+    double* enc_delta = dun + M;
     double out_delta[NN_OUTPUT];
-    double* hidden_delta = nn_scratch(1, (size_t)L * (size_t)H);
-    for(int o = 0; o < n_out; o++){
-        double clipped = clamp(d_output[o], -grad_clip, grad_clip);
-        out_delta[o] = linear ? clipped : clipped * (1.0 - output[o] * output[o]);
+    memset(dh_next, 0, sizeof(double) * (size_t)M);
+
+    for(int t = T - 1; t >= 0; t--){
+        const double* act = acts + (size_t)t * (size_t)stride;
+        const double* enc = act;
+        const double* z = enc + L * H;
+        const double* r = z + M;
+        const double* n = r + M;
+        const double* un = n + M;
+        const double* h = un + M;
+        const double* out = h + M;
+        const double* h_prev = t == 0 ? h0 : acts + (size_t)(t - 1) * (size_t)stride + L * H + 4 * M;
+        const double* x = enc + (L - 1) * H;
+        const double* input = inputs + (size_t)t * (size_t)I;
+
+        // Output
+        memcpy(dh, dh_next, sizeof(double) * (size_t)M);
+        for(int o = 0; o < O; o++){
+            out_delta[o] = clamp(d_output[(size_t)t * (size_t)O + o], -grad_clip, grad_clip) * (1.0 - out[o] * out[o]);
+            NN_B_OUT(layout, g, o) += out_delta[o];
+            add_scaled(&NN_W_OUT(layout, g, o, 0), h, out_delta[o], M);
+            add_scaled(dh, &NN_W_OUT(layout, brain, o, 0), out_delta[o], M);
+        }
+
+        // GRU: h = (1 - z) n + z h_prev, n = tanh(Wn x + bn + r * un)
+        for(int m = 0; m < M; m++){
+            double dn = dh[m] * (1.0 - z[m]);
+            double dz = dh[m] * (h_prev[m] - n[m]);
+            double dan = dn * (1.0 - n[m] * n[m]);
+            double dr = dan * un[m];
+            dh_prev[m] = dh[m] * z[m];
+            da[NN_GATE_Z * M + m] = dz * z[m] * (1.0 - z[m]);
+            da[NN_GATE_R * M + m] = dr * r[m] * (1.0 - r[m]);
+            da[NN_GATE_N * M + m] = dan;
+            dun[m] = dan * r[m];
+        }
+        double* dx = enc_delta + (L - 1) * H;
+        memset(dx, 0, sizeof(double) * (size_t)H);
+        for(int gate = 0; gate < 3; gate++){
+            for(int m = 0; m < M; m++){
+                double d = da[gate * M + m];
+                double du = gate == NN_GATE_N ? dun[m] : d;
+                NN_GRU_B(layout, g, gate, m) += d;
+                add_scaled(&NN_GRU_W(layout, g, gate, m, 0), x, d, H);
+                add_scaled(dx, &NN_GRU_W(layout, brain, gate, m, 0), d, H);
+                add_scaled(&NN_GRU_U(layout, g, gate, m, 0), h_prev, du, M);
+                add_scaled(dh_prev, &NN_GRU_U(layout, brain, gate, m, 0), du, M);
+            }
+        }
+
+        // Encoder
+        for(int k = 0; k < H; k++) dx[k] *= 1.0 - x[k] * x[k];
+        for(int l = L - 1; l >= 1; l--){
+            double* delta = enc_delta + l * H;
+            double* delta_below = enc_delta + (l - 1) * H;
+            memset(delta_below, 0, sizeof(double) * (size_t)H);
+            for(int k = 0; k < H; k++){
+                NN_B_H(layout, g, l, k) += delta[k];
+                add_scaled(&NN_W_H(layout, g, l - 1, k, 0), enc + (l - 1) * H, delta[k], H);
+                add_scaled(delta_below, &NN_W_H(layout, brain, l - 1, k, 0), delta[k], H);
+            }
+            for(int k = 0; k < H; k++) delta_below[k] *= 1.0 - enc[(l - 1) * H + k] * enc[(l - 1) * H + k];
+        }
+        for(int k = 0; k < H; k++){
+            NN_B_H(layout, g, 0, k) += enc_delta[k];
+            add_scaled(&NN_W_IN(layout, g, k, 0), input, enc_delta[k], I);
+        }
+        memcpy(dh_next, dh_prev, sizeof(double) * (size_t)M);
     }
-    for(int h = 0; h < H; h++) hidden_delta[(L-1) * H + h] = 0.0;
-    for(int o = 0; o < n_out; o++) add_scaled(hidden_delta + (L-1) * H, &NN_W_OUT(layout, brain, o, 0), out_delta[o], H);
-    for(int h = 0; h < H; h++) hidden_delta[(L-1) * H + h] *= 1.0 - hidden[(L-1) * H + h] * hidden[(L-1) * H + h];
-    for(int l = L - 2; l >= 0; l--){
-        for(int h = 0; h < H; h++) hidden_delta[l * H + h] = 0.0;
-        for(int next = 0; next < H; next++) add_scaled(hidden_delta + l * H, &NN_W_H(layout, brain, l, next, 0), hidden_delta[(l+1) * H + next], H);
-        for(int h = 0; h < H; h++) hidden_delta[l * H + h] *= 1.0 - hidden[l * H + h] * hidden[l * H + h];
+    grad->count += T;
+}
+
+// ===== Net2Net =====
+
+// Flache Indizes eines Layouts ohne Netz (fuer die Abbildung neu -> alt in nn_grow).
+static inline int ix_w_in(const nn_layout* L, int h, int i){ return h * L->input + i; }
+static inline int ix_w_h(const nn_layout* L, int l, int h, int prev){ return L->off_w_h + (l * L->hidden + h) * L->hidden + prev; }
+static inline int ix_b_h(const nn_layout* L, int l, int h){ return L->off_b_h + l * L->hidden + h; }
+static inline int ix_gru_w(const nn_layout* L, int g, int m, int k){ return L->off_gru_w + (g * L->memory + m) * L->hidden + k; }
+static inline int ix_gru_u(const nn_layout* L, int g, int m, int k){ return L->off_gru_u + (g * L->memory + m) * L->memory + k; }
+static inline int ix_gru_b(const nn_layout* L, int g, int m){ return L->off_gru_b + g * L->memory + m; }
+static inline int ix_w_out(const nn_layout* L, int o, int m){ return L->off_w_out + o * L->memory + m; }
+static inline int ix_b_out(const nn_layout* L, int o){ return L->off_b_out + o; }
+
+// Fuer eine Schicht von old_n auf new_n Einheiten: src[u] = alte Einheit, die u nachbildet (u < old_n: sich selbst),
+// frac[u] = Anteil an den ausgehenden Gewichten. Die Anteile einer Gruppe (Original + Kopien) summieren zu 1,
+// sind aber zufaellig verschieden: so bleibt die Funktion exakt, und die Kopien lernen trotzdem auseinander.
+static void widen_units(int old_n, int new_n, int* src, double* frac){
+    double* group_sum = calloc((size_t)old_n, sizeof(double));
+    int* group_size = calloc((size_t)old_n, sizeof(int));
+    for(int u = 0; u < new_n; u++){
+        src[u] = u < old_n ? u : rand() % old_n;
+        group_size[src[u]]++;
     }
-    for(int o = 0; o < n_out; o++){
-        NN_B_OUT(layout, g, o) += out_delta[o];
-        add_scaled(&NN_W_OUT(layout, g, o, 0), hidden + (L-1) * H, out_delta[o], H);
+    for(int u = 0; u < new_n; u++){
+        frac[u] = group_size[src[u]] > 1 ? rand_range(0.5, 1.5) : 1.0;
+        group_sum[src[u]] += frac[u];
     }
-    for(int l = L - 1; l >= 1; l--){
-        for(int h = 0; h < H; h++){
-            NN_B_H(layout, g, l, h) += hidden_delta[l * H + h];
-            add_scaled(&NN_W_H(layout, g, l-1, h, 0), hidden + (l-1) * H, hidden_delta[l * H + h], H);
+    for(int u = 0; u < new_n; u++) frac[u] /= group_sum[src[u]];
+    free(group_sum);
+    free(group_size);
+}
+
+typedef struct grow_target{
+    double* p;
+    double* m;
+    double* v;
+    const double* old_p;
+    const double* old_m;
+    const double* old_v;
+} grow_target;
+
+static inline void grow_set(grow_target* t, int dst, int src, double scale){
+    t->p[dst] = t->old_p[src] * scale;
+    if(t->m != NULL){
+        t->m[dst] = t->old_m[src] * scale;
+        t->v[dst] = t->old_v[src] * scale * scale;
+    }
+}
+
+void nn_grow(const nn_layout* from, const nn_layout* to, neural_net* net, adam_state* adam){
+    int I = to->input, L = to->layers, O = to->output;
+    int H0 = from->hidden, H1 = to->hidden, M0 = from->memory, M1 = to->memory;
+    int* src_h = malloc(sizeof(int) * (size_t)(L * H1));
+    double* frac_h = malloc(sizeof(double) * (size_t)(L * H1));
+    int* src_m = malloc(sizeof(int) * (size_t)M1);
+    double* frac_m = malloc(sizeof(double) * (size_t)M1);
+    for(int l = 0; l < L; l++) widen_units(H0, H1, src_h + l * H1, frac_h + l * H1);
+    widen_units(M0, M1, src_m, frac_m);
+
+    grow_target t = {0};
+    t.old_p = net->p;
+    t.p = calloc((size_t)to->param_count, sizeof(double));
+    if(adam != NULL){
+        t.old_m = adam->m;
+        t.old_v = adam->v;
+        t.m = calloc((size_t)to->param_count, sizeof(double));
+        t.v = calloc((size_t)to->param_count, sizeof(double));
+    }
+
+    // Eine neue Verbindung (Ziel u <- Quelle s) = alte Verbindung (src(u) <- src(s)) x Anteil der Quelle.
+    for(int h = 0; h < H1; h++){
+        int sh = src_h[h];
+        for(int i = 0; i < I; i++) grow_set(&t, ix_w_in(to, h, i), ix_w_in(from, sh, i), 1.0);
+        grow_set(&t, ix_b_h(to, 0, h), ix_b_h(from, 0, sh), 1.0);
+    }
+    for(int l = 0; l < L - 1; l++){
+        const int* src_below = src_h + l * H1;
+        const double* frac_below = frac_h + l * H1;
+        const int* src_here = src_h + (l + 1) * H1;
+        for(int h = 0; h < H1; h++){
+            for(int prev = 0; prev < H1; prev++){
+                grow_set(&t, ix_w_h(to, l, h, prev), ix_w_h(from, l, src_here[h], src_below[prev]), frac_below[prev]);
+            }
+            grow_set(&t, ix_b_h(to, l + 1, h), ix_b_h(from, l + 1, src_here[h]), 1.0);
         }
     }
-    for(int h = 0; h < H; h++){
-        NN_B_H(layout, g, 0, h) += hidden_delta[h];
-        add_scaled(&NN_W_IN(layout, g, h, 0), input, hidden_delta[h], layout->input);
+    const int* src_last = src_h + (L - 1) * H1;
+    const double* frac_last = frac_h + (L - 1) * H1;
+    for(int g = 0; g < 3; g++){
+        for(int m = 0; m < M1; m++){
+            for(int k = 0; k < H1; k++) grow_set(&t, ix_gru_w(to, g, m, k), ix_gru_w(from, g, src_m[m], src_last[k]), frac_last[k]);
+            for(int k = 0; k < M1; k++) grow_set(&t, ix_gru_u(to, g, m, k), ix_gru_u(from, g, src_m[m], src_m[k]), frac_m[k]);
+            grow_set(&t, ix_gru_b(to, g, m), ix_gru_b(from, g, src_m[m]), 1.0);
+        }
     }
-    grad->count++;
-}
-
-void backprop_brain(const nn_layout* layout, const neural_net* brain, grad_buffer* grad, const double* input, const double* d_output, double grad_clip){
-    double* hidden = nn_scratch(0, (size_t)layout->layers * (size_t)layout->hidden);
-    double output[NN_OUTPUT];
-    forward_outputs(layout, brain, input, hidden, output, layout->output, false);
-    backprop_outputs(layout, brain, grad, input, hidden, output, d_output, layout->output, false, grad_clip);
-}
-
-// Der Critic hat einen linearen Ausgang (kein tanh): Returns sind nach oben nicht begrenzt, ein gesaettigter
-// Ausgang lernt nicht mehr. VALUE_CLIP ist nur noch der Massstab des Ausgangs.
-double critic_value(const nn_layout* layout, const neural_net* critic, const double* input, double value_clip){
-    double* hidden = nn_scratch(0, (size_t)layout->layers * (size_t)layout->hidden);
-    double output[NN_OUTPUT];
-    forward_outputs(layout, critic, input, hidden, output, 1, true);
-    return output[0] * value_clip;
-}
-
-double train_critic(const nn_layout* layout, const neural_net* critic, grad_buffer* grad, const double* input, double target_value, double* value_before, double value_clip, double grad_clip){
-    double* hidden = nn_scratch(0, (size_t)layout->layers * (size_t)layout->hidden);
-    double output[NN_OUTPUT];
-    double d_output[NN_OUTPUT] = {0.0};
-    forward_outputs(layout, critic, input, hidden, output, 1, true);
-    double prediction = output[0] * value_clip;
-    double error = prediction - target_value;
-    d_output[0] = error / value_clip;
-    backprop_outputs(layout, critic, grad, input, hidden, output, d_output, 1, true, grad_clip);
-    *value_before = prediction;
-    return error * error;
-}
-
-double train_actor(const nn_layout* layout, const neural_net* actor, grad_buffer* grad, const double* input, const double* mean, const double* action, double advantage, const sim_config* cfg, double action_std_now){
-    double d_output[NN_OUTPUT] = {0.0};
-    double adv = clamp(advantage, -cfg->value_clip, cfg->value_clip);
-    // Policy-Gradient eines Gauss-Aktors, mit std^2 skaliert (natuerlicher Gradient): -A * z * std,
-    // z = normierte Exploration. Mit kleiner Exploration werden auch die Schritte kleiner, sonst
-    // wuerde das Netz bei kaum noch messbarem Signal nur noch zufaellig driften.
-    double step_scale = cfg->action_std > 0.0 ? action_std_now / cfg->action_std : 1.0;
-    for(int o = 0; o < layout->output; o++){
-        double z = action_std_now > 0.0 ? clamp((action[o] - mean[o]) / action_std_now, -cfg->action_z_clip, cfg->action_z_clip) : 0.0;
-        d_output[o] = -adv * z * step_scale;
+    for(int o = 0; o < O; o++){
+        for(int m = 0; m < M1; m++) grow_set(&t, ix_w_out(to, o, m), ix_w_out(from, o, src_m[m]), frac_m[m]);
+        grow_set(&t, ix_b_out(to, o), ix_b_out(from, o), 1.0);
     }
-    // (mean[0], mean[1]) ist die Wunschgeschwindigkeit, alles ueber Laenge 1 wird abgeschnitten. Jenseits davon
-    // driftet die Laenge frei in die tanh-Saettigung (dann sind nur noch die vier Diagonalen moeglich), deshalb
-    // wird sie dort zurueck zu 1 gezogen. Die Memory-Ausgaenge werden leicht zu 0 gezogen.
-    double radius = sqrt(mean[0] * mean[0] + mean[1] * mean[1]);
-    if(radius > 1.0){
-        d_output[0] += cfg->direction_reg * (radius - 1.0) * mean[0] / radius;
-        d_output[1] += cfg->direction_reg * (radius - 1.0) * mean[1] / radius;
+
+    free(net->p);
+    net->p = t.p;
+    if(adam != NULL){
+        free(adam->m);
+        free(adam->v);
+        free(adam->g);
+        adam->m = t.m;
+        adam->v = t.v;
+        adam->g = calloc((size_t)to->param_count, sizeof(double));
+        adam->batch_count = 0;
     }
-    for(int o = 2; o < layout->output; o++) d_output[o] += cfg->memory_reg * mean[o];
-    backprop_brain(layout, actor, grad, input, d_output, cfg->grad_clip);
-    return fabs(adv);
+    free(src_h);
+    free(frac_h);
+    free(src_m);
+    free(frac_m);
 }
