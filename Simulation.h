@@ -16,6 +16,7 @@ typedef struct agent{
     double normed_direction[2]; //normierter richtungsvektor
     double speed; //geschwindigkeit 0 bis MAX_SPEED
     double vel[2]; //geschwindigkeitsvektor (= normed_direction * speed)
+    double energy; //Regel Energie: 0..1, nur Hunter verbrauchen sie beim Sprint
     neural_net* brain; //neurales netz bzw gehirn des agenten
 
     double score; //Summe aller Rewards der Epoche
@@ -36,6 +37,13 @@ typedef struct arena{
     int caught_prey;        // in dieser Epoche gefangene Preys
     int born_prey;          // in dieser Epoche durch Teilung entstandene Preys
     int epoch_step;         // laufender Step der Epoche (Controller-Loop)
+
+    // Regeln: Gelaende je Epoche (Hoehenkarte = Summe weicher Gauss-Huegel, Hoehlen = Kreise)
+    int hill_count;
+    double hill_pos[MAX_HILLS][2], hill_sigma[MAX_HILLS], hill_amp[MAX_HILLS];
+    int cave_count;
+    double cave_pos[MAX_CAVES][2], cave_radius[MAX_CAVES];
+    int terrain_version;    // zaehlt bei jedem neuen Gelaende hoch (die Ansicht baut ihr Bild dann neu)
 
     agent agents[MAX_COUNT_AGENTS];
     neural_net agent_own_brains[MAX_COUNT_AGENTS];  // private (mutierte) Gehirne von Teilungs-Klonen, lazy
@@ -139,6 +147,11 @@ static inline int sim_sippen_count(const sim_config* cfg, int count){
     return sippen < 1 ? 1 : sippen;
 }
 
+// Hive-Mind: alle Hunter teilen ein Netz (eine Sippe).
+static inline int sim_hunter_sippen(const sim_config* cfg){
+    return cfg->rule_hive_mind ? 1 : sim_sippen_count(cfg, cfg->hunter_count);
+}
+
 static inline bool sim_is_hunter(const arena* a, int index){
     return index >= 0 && index < a->cfg.hunter_count;
 }
@@ -175,6 +188,16 @@ static inline int sim_agent_limit(const arena* a){
 static inline int sim_buffer_limit(const arena* a){
     return a->cfg.everything_mode ? sim_agent_limit(a) : MAX_COUNT_AGENTS;
 }
+
+// Hoehenkarte: Hoehe 0..1 an (x, y); gx/gy (optional) = Steigung je Welteinheit.
+double sim_height(const arena* a, double x, double y, double* gx, double* gy);
+// Hoehle, in der (x, y) liegt, sonst -1 (immer -1 ohne Regel).
+int sim_cave_of(const arena* a, double x, double y);
+// Sieht Agent i Agent j? Abstand d innerhalb der Sichtweite von i, und j steckt nicht in einer Hoehle,
+// in der i nicht selbst ist (Hoehlen verbergen in beide Richtungen).
+bool sim_can_see(const arena* a, const agent state[], int i, int j, double d);
+// Faktor auf die Maximalgeschwindigkeit an einer Position (Hoehenkarte), 1 ohne Regel.
+double sim_terrain_speed(const arena* a, double x, double y);
 
 arena* arena_create(const sim_config* cfg);
 void arena_destroy(arena* a);

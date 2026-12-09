@@ -103,6 +103,17 @@
 #define DEF_ADVANTAGE_EMA           0.001
 #define DEF_ACTION_Z_CLIP           3.0
 #define DEF_SAVE_EVERY_EPOCHS       20
+// Regeln
+#define DEF_HILL_COUNT              6      // Hoehenkarte: Anzahl weicher Huegel (neu je Epoche)
+#define DEF_HILL_SLOWDOWN           0.5    // Hoehenkarte: Geschwindigkeitsverlust auf Hoehe 1 (0.5 = halbe Geschw.)
+#define DEF_ENERGY_DASH_FACTOR      1.6    // Energie: Sprint-Geschwindigkeit der Hunter = Faktor x Maximalgeschw.
+#define DEF_ENERGY_DRAIN            0.02   // Energie: Verbrauch je Step bei vollem Sprint (Energie 0..1)
+#define DEF_ENERGY_REGEN            0.004  // Energie: Erholung je Step ohne Sprint
+#define DEF_CAVE_COUNT              3      // Hoehle: Anzahl Hoehlen (neu je Epoche)
+#define DEF_CAVE_RADIUS             0.07   // Hoehle: Radius als Anteil der Arena-Kantenlaenge
+#define DEF_CROSSOVER_MIX           0.5    // Sexuelle Fortpflanzung: max. Abweichung des Mischanteils von 50:50
+#define MAX_HILLS                  16
+#define MAX_CAVES                   8
 
 // Alle zur Laufzeit einstellbaren Parameter einer Arena. Die Registry (cfg_params[]) beschreibt
 // jeden Eintrag (Schluessel, Beschriftung, Typ, Offset, Grenzen, Apply-Zeitpunkt) und liefert so
@@ -183,12 +194,20 @@ typedef struct sim_config{
     double action_z_clip;      // (PBT)
     double pbt_perturb;
     double pbt_init_spread;
-    // Regel-Flags (fuer spaetere Arenen mit eigenen Regeln; derzeit ohne Wirkung)
+    // Regel-Flags (frei kombinierbar)
     bool   rule_cave;
     bool   rule_sexual_reproduction;
     bool   rule_energy;
     bool   rule_hive_mind;
     bool   rule_height_map;
+    int    hill_count;
+    double hill_slowdown;
+    double energy_dash_factor;
+    double energy_drain;
+    double energy_regen;
+    int    cave_count;
+    double cave_radius;
+    double crossover_mix;
     // Sonstiges
     int    save_every_epochs;
 } sim_config;
@@ -212,10 +231,31 @@ typedef struct cfg_param{
 #define CFG_NO_MIN (-1e30)
 #define CFG_NO_MAX ( 1e30)
 
-// Effektive Input-Dimension der Netze: normal 5 Nachbarn x 4 + Tail, im Everything-Mode
-// agent_input_cap feste Agenten-Slots x 4 + Tail.
+// Zusatz-Inputs der Regeln (hinter dem Tail, in dieser Reihenfolge):
+// Energie 1 (eigene Energie), Hoehenkarte 3 (Hoehe, Steigung x/y), Hoehle 3 (in Hoehle, Naehe-Vektor zur naechsten).
+#define RULE_INPUT_ENERGY 1
+#define RULE_INPUT_HEIGHT 3
+#define RULE_INPUT_CAVE   3
+#define HIVE_INPUT_EXTRA  2   // je weiterem Hunter im Hive: relative Position x/y
+
+// Beobachtung eines einzelnen Agenten: normal 5 Nachbarn x 4 + Tail, im Everything-Mode
+// agent_input_cap feste Agenten-Slots x 4 + Tail; dazu die Regel-Inputs.
+static inline int cfg_agent_obs(const sim_config* cfg){
+    int base = cfg->everything_mode ? 4 * cfg->agent_input_cap + NN_INPUT_TAIL : NN_INPUT;
+    return base + (cfg->rule_energy ? RULE_INPUT_ENERGY : 0) + (cfg->rule_height_map ? RULE_INPUT_HEIGHT : 0)
+                + (cfg->rule_cave ? RULE_INPUT_CAVE : 0);
+}
+
+// Effektive Input-Dimension der Netze. Hive-Mind: das eine Hunter-Netz sieht die Beobachtungen aller Hunter
+// (eigene zuerst, dann die der anderen mit ihrer relativen Position); Preys bekommen ihre Beobachtung, Rest 0.
 static inline int cfg_nn_input(const sim_config* cfg){
-    return cfg->everything_mode ? 4 * cfg->agent_input_cap + NN_INPUT_TAIL : NN_INPUT;
+    int obs = cfg_agent_obs(cfg);
+    return cfg->rule_hive_mind ? obs + (cfg->hunter_count - 1) * (obs + HIVE_INPUT_EXTRA) : obs;
+}
+
+// Regeln, die die Bedeutung der Inputs aendern (Checkpoints passen nur bei gleicher Maske).
+static inline int cfg_rule_mask(const sim_config* cfg){
+    return (cfg->rule_energy ? 1 : 0) | (cfg->rule_height_map ? 2 : 0) | (cfg->rule_cave ? 4 : 0) | (cfg->rule_hive_mind ? 8 : 0);
 }
 
 int              cfg_param_count(void);

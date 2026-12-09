@@ -29,7 +29,7 @@ typedef struct checkpoint_header{
     int32_t hof_size;
     int32_t hunter_hof_count;
     int32_t prey_hof_count;
-    int32_t reserved;
+    int32_t rules;              // cfg_rule_mask (Regeln mit eigenen Inputs); alte Checkpoints: 0
     int32_t preys_are_team;
     double record;
     double hunter_avg;
@@ -85,6 +85,7 @@ bool persistence_save_checkpoint(arena* a, int epoch){
     header.version = CHECKPOINT_VERSION;
     header.epoch = epoch;
     header.nn_input = a->layout.input;
+    header.rules = cfg_rule_mask(&a->cfg);
     header.nn_output = a->layout.output;
     header.nn_hidden = a->layout.hidden;
     header.nn_layers = a->layout.layers;
@@ -147,7 +148,7 @@ void persistence_log_epoch(arena* a, int epoch, double seconds, bool rendered){
         for(int i = 0; i < a->evolution_event_count; i++){
             const evolution_event* event = &a->evolution_events[i];
             fprintf(evolution_log, "%d,%s,%s,%d,%d,%.6g,%.6g,%d,%d,%d\n", epoch, event->group == 'H' ? "hunter" : "prey",
-                    event->type == 'H' ? "hall_of_fame" : (event->type == 'M' ? "mutated_copy" : (event->type == 'A' ? "architecture" : "copy")),
+                    event->type == 'H' ? "hall_of_fame" : (event->type == 'M' ? "mutated_copy" : (event->type == 'A' ? "architecture" : (event->type == 'X' ? "crossover" : "copy"))),
                     event->target, event->source, event->target_fitness, event->source_fitness, event->hidden, event->layers, event->memory);
         }
         fflush(evolution_log);
@@ -156,7 +157,7 @@ void persistence_log_epoch(arena* a, int epoch, double seconds, bool rendered){
     if(pbt_log != NULL && (a->last_epoch_culled || a->last_epoch_prey_culled)){
         for(int group = 0; group < 2; group++){
             if(group == 0 ? !a->last_epoch_culled : !a->last_epoch_prey_culled) continue;
-            int sippen = group == 0 ? sim_sippen_count(&a->cfg, a->cfg.hunter_count) : sim_sippen_count(&a->cfg, a->count_agents_base - a->cfg.hunter_count);
+            int sippen = group == 0 ? sim_hunter_sippen(&a->cfg) : sim_sippen_count(&a->cfg, a->count_agents_base - a->cfg.hunter_count);
             for(int s = 0; s < sippen; s++){
                 int slot = group * SIPPEN_MAX + s;
                 const tribe_hparams* hp = &a->tribe_hp[slot];
@@ -209,7 +210,7 @@ static int compare_names_descending(const void* a, const void* b){
     return strcmp(*(const char* const*)b, *(const char* const*)a);
 }
 
-int persistence_list_sessions(int nn_layers, int nn_input, session_option* out, int max_count){
+int persistence_list_sessions(int nn_layers, int nn_input, int rules, session_option* out, int max_count){
     char pattern[PATH_LENGTH];
     snprintf(pattern, sizeof(pattern), "%s/*", PERSIST_DIR);
     WIN32_FIND_DATAA fd;
@@ -238,7 +239,7 @@ int persistence_list_sessions(int nn_layers, int nn_input, session_option* out, 
         if(!find_last_checkpoint(names[i], path, sizeof(path), &header)) continue;
         // Netzform (Breite, Tiefe, GRU) muss nicht passen: sie waechst, die Arena uebernimmt sie beim Laden.
         (void)nn_layers;
-        if(header.nn_input != nn_input || header.nn_output != NN_OUTPUT) continue;
+        if(header.nn_input != nn_input || header.nn_output != NN_OUTPUT || header.rules != rules) continue;
         session_option* o = &out[listed++];
         snprintf(o->session, sizeof(o->session), "%s", names[i]);
         snprintf(o->path, sizeof(o->path), "%s", path);
@@ -288,7 +289,7 @@ static void assign_loaded_group(const nn_layout* layout, neural_net* dest, int s
 
 static bool load_checkpoint(arena* a, const char* path){
     checkpoint_header header;
-    if(!read_header(path, &header) || header.nn_input != a->layout.input
+    if(!read_header(path, &header) || header.nn_input != a->layout.input || header.rules != cfg_rule_mask(&a->cfg)
        || header.nn_output != NN_OUTPUT || header.hparams_size != (int32_t)sizeof(tribe_hparams)) return false;
     // Das Netz kann gewachsen sein: die Arena uebernimmt die Form des Checkpoints.
     if(header.nn_hidden != a->layout.hidden || header.nn_layers != a->layout.layers || header.nn_memory != a->layout.memory){
@@ -299,7 +300,7 @@ static bool load_checkpoint(arena* a, const char* path){
     if(f == NULL) return false;
     int saved_hunters = header.hunter_count;
     int saved_preys = header.count_agents - header.hunter_count;
-    int hunter_tribes = sim_sippen_count(&a->cfg, a->cfg.hunter_count);
+    int hunter_tribes = sim_hunter_sippen(&a->cfg);
     int prey_tribes = sim_sippen_count(&a->cfg, a->count_agents_base - a->cfg.hunter_count);
     checkpoint_net_info info;
     double* saved = malloc(sizeof(double) * (size_t)header.count_agents * (size_t)a->layout.param_count);

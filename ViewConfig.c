@@ -70,7 +70,7 @@ static void cfg_fill_presets(const char* select_name){
 }
 
 static void cfg_fill_sessions(const sim_config* c){
-    session_count = persistence_list_sessions(c->nn_layers, cfg_nn_input(c), sessions, MAX_SESSION_OPTIONS);
+    session_count = persistence_list_sessions(c->nn_layers, cfg_nn_input(c), cfg_rule_mask(c), sessions, MAX_SESSION_OPTIONS);
     SendMessageW(session_combo, CB_RESETCONTENT, 0, 0);
     SendMessageW(session_combo, CB_ADDSTRING, 0, (LPARAM)L"Neues Training (Zufallsnetze)");
     for(int i = 0; i < session_count; i++){
