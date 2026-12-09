@@ -20,7 +20,7 @@ static const cfg_param cfg_params[] = {
     CFG_I(hunter_count,            "Anzahl Jaeger",                   CFG_EPOCH,   1.0, MAX_COUNT_AGENTS - 1, DEF_HUNTER_COUNT),
     CFG_B(preys_are_team,          "Preys als Team",                  CFG_EPOCH,   DEF_PREYS_ARE_TEAM),
     CFG_B(everything_mode,         "Everything-Mode",                 CFG_RESTART, DEF_EVERYTHING_MODE),
-    CFG_I(agent_input_cap,         "Max. Agenten (Everything)",       CFG_RESTART, 2.0, MAX_COUNT_AGENTS, DEF_AGENT_INPUT_CAP),
+    CFG_I(agent_input_cap,         "Max. Agenten (inkl. Teilung)",    CFG_RESTART, 2.0, MAX_COUNT_AGENTS, DEF_AGENT_INPUT_CAP),
     CFG_I(epochs,                  "Anzahl Epochen",                  CFG_LIVE,    1.0, CFG_NO_MAX, DEF_EPOCHS),
     CFG_I(render_start_epoch,      "Rendern ab Epoche",               CFG_LIVE,    1.0, CFG_NO_MAX, DEF_RENDER_START_EPOCH),
     // Physik
@@ -164,7 +164,8 @@ void cfg_validate(sim_config* cfg){
         if(v < p->min) cfg_set(cfg, p, p->min);
         else if(v > p->max) cfg_set(cfg, p, p->max);
     }
-    if(cfg->everything_mode && cfg->count_agents > cfg->agent_input_cap) cfg->count_agents = cfg->agent_input_cap;
+    // Max. Agenten deckelt die ganze Population (Start + Prey-Teilung), in jedem Modus.
+    if(cfg->count_agents > cfg->agent_input_cap) cfg->count_agents = cfg->agent_input_cap;
     // Everything-Mode: die Hidden-Weite wird mindestens auf die Input-Groesse angehoben, damit
     // alle Agenten-Slots das Netz durchlaufen koennen. Im Normalmodus bleibt NN_MAX_HIDDEN die Grenze.
     if(cfg->everything_mode){

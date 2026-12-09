@@ -434,7 +434,7 @@ arena* arena_create(const sim_config* cfg){
     a->cfg = *cfg;
     cfg_validate(&a->cfg);
     a->layout = nn_make_layout(cfg_nn_input(&a->cfg), a->cfg.nn_hidden, a->cfg.nn_layers, a->cfg.nn_memory);
-    a->max_live_agents = sim_agent_limit(a);
+    a->max_live_agents = sim_buffer_limit(a);
     a->prey_in_hunter_sight_prev = malloc(sizeof(bool) * MAX_COUNT_AGENTS * MAX_COUNT_AGENTS);
     a->hunter_prey_entry_count = malloc(sizeof(int) * MAX_COUNT_AGENTS * MAX_COUNT_AGENTS);
     arena_alloc_nets_and_io(a);
@@ -488,7 +488,7 @@ void arena_reset_all(arena* a){
 
     cfg_validate(&a->cfg);
     a->layout = nn_make_layout(cfg_nn_input(&a->cfg), a->cfg.nn_hidden, a->cfg.nn_layers, a->cfg.nn_memory);
-    a->max_live_agents = sim_agent_limit(a);
+    a->max_live_agents = sim_buffer_limit(a);
     arena_alloc_nets_and_io(a);
 
     a->best_hunter_score = 0.0;

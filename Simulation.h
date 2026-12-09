@@ -30,7 +30,7 @@ typedef struct arena{
 
     int count_agents;       // waechst waehrend einer Epoche durch Prey-Teilung
     int count_agents_base;  // Agentenzahl zu Epochenbeginn
-    int max_live_agents;    // Deckel: MAX_COUNT_AGENTS oder agent_input_cap (Everything-Mode)
+    int max_live_agents;    // Puffergroesse: MAX_COUNT_AGENTS, im Everything-Mode agent_input_cap
     int initial_prey_count;
     int alive_prey;
     int caught_prey;        // in dieser Epoche gefangene Preys
@@ -165,10 +165,15 @@ static inline double sim_agility(const arena* a, int index){
     return sim_is_hunter(a, index) ? a->cfg.hunter_agility : a->cfg.prey_agility;
 }
 
-// Obergrenze der lebenden Agenten (Teilungs-Deckel): normal MAX_COUNT_AGENTS,
-// im Everything-Mode die Input-Kapazitaet agent_input_cap.
+// Obergrenze der lebenden Agenten (Teilungs-Deckel): "Max. Agenten" (agent_input_cap), in jedem Modus.
 static inline int sim_agent_limit(const arena* a){
-    return a->cfg.everything_mode ? a->cfg.agent_input_cap : MAX_COUNT_AGENTS;
+    return a->cfg.agent_input_cap < MAX_COUNT_AGENTS ? a->cfg.agent_input_cap : MAX_COUNT_AGENTS;
+}
+
+// Groesse der Agenten-Puffer. Im Normalmodus immer das Maximum, damit "Max. Agenten" dort ohne Neustart
+// geaendert werden kann; im Everything-Mode legt die Kappe auch die Input-Groesse fest.
+static inline int sim_buffer_limit(const arena* a){
+    return a->cfg.everything_mode ? sim_agent_limit(a) : MAX_COUNT_AGENTS;
 }
 
 arena* arena_create(const sim_config* cfg);

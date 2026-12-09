@@ -113,7 +113,7 @@ typedef struct sim_config{
     int    hunter_count;
     bool   preys_are_team;
     bool   everything_mode;    // 1 = alle Agenten stehen an festen Input-Slots (statt 5 naechste)
-    int    agent_input_cap;    // Everything-Mode: max. Agentenzahl = Input-Slots (auch Teilungs-Deckel)
+    int    agent_input_cap;    // max. Agentenzahl inkl. Prey-Teilung; im Everything-Mode zugleich die Input-Slots
     int    epochs;
     int    render_start_epoch;
     // Physik
