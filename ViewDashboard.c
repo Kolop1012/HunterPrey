@@ -22,6 +22,9 @@ enum {
     METRIC_ACTOR_LOSS,
     METRIC_NN_HIDDEN,
     METRIC_NN_MEMORY,
+    METRIC_NN_LAYERS,
+    METRIC_ANCHOR_HUNTERS,
+    METRIC_ANCHOR_PREYS,
     METRIC_PBT_LR,
     METRIC_PBT_N_STEP,
     METRIC_UPDATES,
@@ -61,9 +64,9 @@ static const chart_def charts[] = {
     {L"Score pro Epoche (Durchschnitt)", 2, {{L"Hunter (links)", METRIC_HUNTER_AVG, DASH_HUNTER}, {L"Prey (rechts)", METRIC_PREY_AVG, DASH_PREY}}, true, false},
     {L"Fangquote in % (gefangene Preys)", 3, {{L"Normal", METRIC_CATCH, DASH_STEPS}, {L"gegen HOF-Preys", METRIC_CATCH_VS_HOF_PREYS, DASH_HUNTER}, {L"HOF-Hunter", METRIC_CATCH_HOF_HUNTERS, DASH_PREY}}, false, true},
     {L"Hunter-Score pro Epoche", 2, {{L"Bester Hunter", METRIC_BEST_HUNTER, DASH_HUNTER}, {L"Rekord", METRIC_RECORD, DASH_RECORD}}, false, true},
-    {L"Netzgroesse (Net2Net)", 2, {{L"Encoder-Breite", METRIC_NN_HIDDEN, DASH_ACTOR}, {L"GRU-Breite", METRIC_NN_MEMORY, DASH_PBT}}, false, true},
+    {L"Netzform (Sippen-Mittel)", 3, {{L"Encoder-Breite", METRIC_NN_HIDDEN, DASH_ACTOR}, {L"GRU-Breite", METRIC_NN_MEMORY, DASH_PBT}, {L"Schichten", METRIC_NN_LAYERS, DASH_RECORD}}, false, true},
     {L"RL-Updates / Actor-Loss", 2, {{L"Updates (links)", METRIC_UPDATES, DASH_UPDATES}, {L"Actor-Loss (rechts)", METRIC_ACTOR_LOSS, DASH_ACTOR}}, true, true},
-    {L"Steps pro Epoche", 2, {{L"Steps", METRIC_STEPS, DASH_STEPS}, {L"Limit", METRIC_STEP_LIMIT, DASH_SECONDS}}, false, true},
+    {L"Fortschritt gegen Anker (0..1)", 2, {{L"Hunter", METRIC_ANCHOR_HUNTERS, DASH_HUNTER}, {L"Preys", METRIC_ANCHOR_PREYS, DASH_PREY}}, false, true},
     {L"PBT-Mittel der Sippen", 2, {{L"N-Step (links)", METRIC_PBT_N_STEP, DASH_PBT}, {L"Lernrate x1000 (rechts)", METRIC_PBT_LR, DASH_RECORD}}, true, true},
     {L"Action-STD (Sippen-Mittel)", 1, {{L"Action-STD", METRIC_ACTION_STD, DASH_STD}}, false, true},
 };
@@ -284,8 +287,8 @@ static void paint_dashboard(HDC hdc, int width, int height){
 
     put_text(hdc, margin, 12, font_title, DASH_TEXT, ALIGN_LEFT, L"HunterPrey Dashboard");
     if(dash_arena != NULL){
-        swprintf(text, 256, L"%d Agenten  \u00b7  %d J\u00e4ger  \u00b7  Encoder %d \u00d7 %d  \u00b7  GRU %d  \u00b7  N-Step \u00d8 %.1f  \u00b7  Preys %ls",
-                 dash_arena->count_agents, dash_arena->cfg.hunter_count, dash_arena->layout.hidden, dash_arena->layout.layers, dash_arena->layout.memory, dash_arena->mean_n_step,
+        swprintf(text, 256, L"%d Agenten  \u00b7  %d J\u00e4ger  \u00b7  Encoder \u00d8 %.0f \u00d7 %.1f  \u00b7  GRU \u00d8 %.0f  \u00b7  N-Step \u00d8 %.1f  \u00b7  Preys %ls",
+                 dash_arena->count_agents, dash_arena->cfg.hunter_count, dash_arena->mean_hidden, dash_arena->mean_layers, dash_arena->mean_memory, dash_arena->mean_n_step,
                  dash_arena->cfg.preys_are_team ? L"als Team" : L"einzeln");
         put_text(hdc, margin, 42, font_text, DASH_TEXT_DIM, ALIGN_LEFT, text);
     }
@@ -298,6 +301,10 @@ static void paint_dashboard(HDC hdc, int width, int height){
         if(dash_arena->last_epoch_kind == EPOCH_HOF_PREYS) pill_right = draw_pill(hdc, pill_right, 14, L"HOF-Preys", DASH_PREY);
         if(dash_arena->last_epoch_culled) pill_right = draw_pill(hdc, pill_right, 14, L"Hunter gemerzt", DASH_ALERT);
         if(dash_arena->last_epoch_prey_culled) pill_right = draw_pill(hdc, pill_right, 14, L"Preys gemerzt", DASH_ALERT);
+        if(dash_arena->last_epoch_kind == EPOCH_ANCHOR_PREYS) pill_right = draw_pill(hdc, pill_right, 14, L"Anker-Test Hunter", DASH_HUNTER);
+        if(dash_arena->last_epoch_kind == EPOCH_ANCHOR_HUNTERS) pill_right = draw_pill(hdc, pill_right, 14, L"Anker-Test Preys", DASH_PREY);
+        if(dash_arena->last_epoch_plateau[0]) pill_right = draw_pill(hdc, pill_right, 14, L"Plateau Hunter", DASH_ALERT);
+        if(dash_arena->last_epoch_plateau[1]) pill_right = draw_pill(hdc, pill_right, 14, L"Plateau Preys", DASH_ALERT);
     }
     put_text(hdc, width - margin, 44, font_small, DASH_TEXT_DIM, ALIGN_RIGHT, L"V: Rendering an/aus");
 
@@ -584,8 +591,11 @@ void dashboard_record_epoch(arena* a, int epoch, double seconds, bool rendered){
     metric_history[METRIC_CATCH_VS_HOF_PREYS][i] = a->last_epoch_kind == EPOCH_HOF_PREYS ? catch_percent : NAN;
     metric_history[METRIC_CATCH_HOF_HUNTERS][i] = a->last_epoch_kind == EPOCH_HOF_HUNTERS ? catch_percent : NAN;
     metric_history[METRIC_ACTOR_LOSS][i] = a->last_epoch_actor_loss;
-    metric_history[METRIC_NN_HIDDEN][i] = (double)a->layout.hidden;
-    metric_history[METRIC_NN_MEMORY][i] = (double)a->layout.memory;
+    metric_history[METRIC_NN_HIDDEN][i] = a->mean_hidden;
+    metric_history[METRIC_NN_MEMORY][i] = a->mean_memory;
+    metric_history[METRIC_NN_LAYERS][i] = a->mean_layers;
+    metric_history[METRIC_ANCHOR_HUNTERS][i] = a->last_anchor_score[0];
+    metric_history[METRIC_ANCHOR_PREYS][i] = a->last_anchor_score[1];
     metric_history[METRIC_PBT_LR][i] = 1000.0 * a->mean_actor_lr;
     metric_history[METRIC_PBT_N_STEP][i] = a->mean_n_step;
     metric_history[METRIC_UPDATES][i] = (double)a->last_epoch_rl_updates;

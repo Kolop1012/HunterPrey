@@ -64,6 +64,13 @@ static const cfg_param cfg_params[] = {
     CFG_I(grow_memory_step,        "Wachstum GRU +",                  CFG_LIVE,    0.0, NN_MAX_MEMORY, DEF_GROW_MEMORY_STEP),
     CFG_I(grow_max_hidden,         "Encoder-Breite max.",             CFG_LIVE,    1.0, NN_MAX_HIDDEN, DEF_GROW_MAX_HIDDEN),
     CFG_I(grow_max_memory,         "GRU-Breite max.",                 CFG_LIVE,    1.0, NN_MAX_MEMORY, DEF_GROW_MAX_MEMORY),
+    CFG_B(grow_on_plateau,         "Wachsen bei Plateau",             CFG_LIVE,    DEF_GROW_ON_PLATEAU),
+    CFG_B(pbt_architecture,        "PBT Netz-Architektur (ohne Checkpoints)", CFG_RESTART, DEF_PBT_ARCHITECTURE),
+    CFG_D(arch_mutation_prob,      "Form-Mutation je Kopie",          CFG_LIVE,    0.0, 1.0, DEF_ARCH_MUTATION_PROB),
+    CFG_I(anchor_eval_every,       "Anker-Test alle N Epochen (0=aus)", CFG_LIVE,  0.0, CFG_NO_MAX, DEF_ANCHOR_EVAL_EVERY),
+    CFG_I(anchor_eval_steps,       "Steps pro Anker-Test",            CFG_LIVE,    10.0, CFG_NO_MAX, DEF_ANCHOR_EVAL_STEPS),
+    CFG_I(plateau_window,          "Plateau-Fenster (Anker-Tests)",   CFG_LIVE,    2.0, 64.0, DEF_PLATEAU_WINDOW),
+    CFG_D(plateau_min_gain,        "Plateau: min. Fortschritt",       CFG_LIVE,    0.0, 1.0, DEF_PLATEAU_MIN_GAIN),
     // RL; (PBT-Start) = Startwert, jede Sippe mutiert ihre eigene Kopie
     CFG_I(rl_n_step,               "N-Step Horizont (PBT-Start)",     CFG_EPOCH,   1.0, PBT_N_STEP_MAX, DEF_RL_N_STEP),
     CFG_I(bptt_steps,              "BPTT-Fenster (PBT-Start)",        CFG_EPOCH,   1.0, PBT_BPTT_MAX, DEF_BPTT_STEPS),

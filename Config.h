@@ -73,7 +73,14 @@
 #define DEF_NN_HIDDEN               8      // Start klein, Net2Net laesst das Netz wachsen
 #define DEF_NN_LAYERS               2
 #define DEF_NN_MEMORY               8      // GRU-Einheiten (Start)
-#define DEF_GROW_EVERY_EPOCHS       100    // 0 = kein Wachstum
+#define DEF_GROW_EVERY_EPOCHS       0      // fester Takt; 0 = aus (Standard: Wachstum bei Plateau)
+#define DEF_GROW_ON_PLATEAU         1
+#define DEF_PBT_ARCHITECTURE        0      // 1 = jede Sippe hat ihre eigene Netzform (keine Checkpoints)
+#define DEF_ARCH_MUTATION_PROB      0.05   // Formmutation je Kopie auch ohne Plateau
+#define DEF_ANCHOR_EVAL_EVERY       8      // Anker-Test alle N Epochen; 0 = aus
+#define DEF_ANCHOR_EVAL_STEPS       2000
+#define DEF_PLATEAU_WINDOW          6      // Anker-Tests je Gruppe, ueber die der Trend gemessen wird
+#define DEF_PLATEAU_MIN_GAIN        0.02
 #define DEF_GROW_HIDDEN_STEP        4
 #define DEF_GROW_MEMORY_STEP        4
 #define DEF_GROW_MAX_HIDDEN         64
@@ -150,6 +157,13 @@ typedef struct sim_config{
     int    grow_memory_step;
     int    grow_max_hidden;
     int    grow_max_memory;
+    bool   grow_on_plateau;    // ohne PBT-Architektur: alle Netze wachsen, wenn eine Gruppe stagniert
+    bool   pbt_architecture;   // Netzform je Sippe, Evolution entscheidet ueber Wachsen/Schrumpfen
+    double arch_mutation_prob;
+    int    anchor_eval_every;
+    int    anchor_eval_steps;
+    int    plateau_window;
+    double plateau_min_gain;
     // RL. Die mit (PBT) markierten Werte sind nur Startwerte: jede Sippe hat eigene Kopien
     // (tribe_hparams), die die Evolution mutiert. Aendern im GUI setzt alle Sippen neu darauf.
     int    rl_n_step;          // (PBT)

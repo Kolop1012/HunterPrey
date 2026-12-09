@@ -171,7 +171,7 @@ static void cfg_on_train(HWND hwnd){
     int sel = (int)SendMessageW(session_combo, CB_GETCURSEL, 0, 0);
     if(sel > 0 && sel - 1 < session_count){
         const session_option* o = &sessions[sel - 1];
-        if(o->nn_layers != cfg_target->nn_layers || o->nn_input != cfg_nn_input(cfg_target)){
+        if(o->nn_input != cfg_nn_input(cfg_target)){
             MessageBoxW(hwnd, L"Die Netzgroesse des gewaehlten Checkpoints passt nicht zur Konfiguration.",
                         L"Checkpoint", MB_OK | MB_ICONWARNING);
             return;
