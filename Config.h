@@ -15,12 +15,12 @@
 #define START_MAX_SPEED_PREY 500.0   // Prey: langsamer, aber wendig (PREY_AGILITY)
 #define BORDER_LENGTH 300.0 // quadratische arena mit dieser kantenlänge
 #define START_EPOCHS 500
-#define MAX_COUNT_AGENTS 500
+#define MAX_COUNT_AGENTS 1900
 
-#define MAX_STEPS_PER_EPOCH 1000
+#define MAX_STEPS_PER_EPOCH 10000
 #define START_STEPS_PER_EPOCH 50 // Schrittlimit in Epoche 1, steigt bis zur Action-STD Cutoff Epoche linear auf MAX_STEPS_PER_EPOCH
 
-#define DT 0.01
+#define DT 0.07
 
 // Traegheit: pro Step darf sich die Geschwindigkeit hoechstens um AGILITY * eigene Maximalgeschwindigkeit aendern.
 // Der Hunter ist schneller, kann aber bei vollem Tempo nur weite Kurven fahren; das Prey kann Haken schlagen.
