@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdbool.h>
+#include <string.h>
 #include <math.h>
 #include <omp.h>
 #include <windows.h>
@@ -39,7 +40,10 @@ void app_apply_pending(HWND parent){
     bool needs_restart = false;
     for(int i = 0; i < cfg_param_count(); i++){
         const cfg_param* p = cfg_param_at(i);
-        if(p->apply == CFG_RESTART && cfg_get(&app.pending_cfg, p) != cfg_get(&app.a->cfg, p)) needs_restart = true;
+        if(p->apply != CFG_RESTART || cfg_get(&app.pending_cfg, p) == cfg_get(&app.a->cfg, p)) continue;
+        // Max. Agenten aendert nur im Everything-Mode die Netzform; sonst gilt es ab der naechsten Epoche.
+        if(strcmp(p->key, "agent_input_cap") == 0 && !app.a->cfg.everything_mode && !app.pending_cfg.everything_mode) continue;
+        needs_restart = true;
     }
     if(needs_restart){
         int answer = MessageBoxW(parent,
