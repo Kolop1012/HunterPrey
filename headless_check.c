@@ -53,11 +53,15 @@ int main(int argc, char** argv){
     }
     printf("Netz: %d -> Encoder %dx%d -> GRU %d -> %d (%d Parameter)\n",
            a->layout.input, a->layout.hidden, a->layout.layers, a->layout.memory, a->layout.output, a->layout.param_count);
+    int crossovers = 0;
     for(int e = 0; e < cfg.epochs; e++){
         if(arena_epoch_begin(a, e + 1)){
             while(arena_epoch_running(a)) arena_epoch_step(a);
         }
         arena_epoch_end(a, e + 1);
+        for(int k = 0; k < a->evolution_event_count; k++){
+            if(a->evolution_events[k].type == 'X') crossovers++;
+        }
         for(int g = 0; g < 2; g++){
             if(a->last_epoch_plateau[g]) printf("  Epoche %d: Plateau %s (Anker-Ergebnis %.3f)\n", e + 1, g == 0 ? "Hunter" : "Preys", a->last_anchor_score[g]);
         }
@@ -111,6 +115,7 @@ int main(int argc, char** argv){
     for(int i = 0; i < MAX_COUNT_AGENTS; i++){
         if(a->agent_own_brains[i].p != NULL) own++;
     }
+    printf("Crossover-Kinder (Sippen): %d | Hunter-Sippen: %d\n", crossovers, sim_hunter_sippen(&a->cfg));
     printf("Private Klon-Gehirne: %d | Geborene Preys letzte Epoche: %d\n", own, a->last_epoch_born_prey);
     for(int s = 0; s < 2 * SIPPEN_MAX; s++){
         const tribe_hparams* hp = &a->tribe_hp[s];

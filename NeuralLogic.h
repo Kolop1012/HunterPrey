@@ -76,6 +76,7 @@ void normalize2(double v[2]);
 void randomize_brain(neural_net* brain, double output_init_scale);
 void mutate_brain(neural_net* brain, double strength);
 void copy_brain(neural_net* dest, const neural_net* src);  // uebernimmt auch die Form (dest wird ggf. neu angelegt)
+bool crossover_brain(neural_net* dest, const neural_net* a, const neural_net* b, double mix);
 
 // Ein Step: Input + GRU-Zustand h_prev -> neuer Zustand h_out und Ausgaenge (tanh).
 void nn_step(const neural_net* brain, const double* input, const double* h_prev, double* h_out, double* output);

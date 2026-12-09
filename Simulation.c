@@ -25,7 +25,77 @@ static void reset_agent_positions(arena* a){
         a->agents[i].vel[0] = 0.0;
         a->agents[i].vel[1] = 0.0;
         a->agents[i].score = 0.0;
+        a->agents[i].energy = 1.0;
     }
+}
+
+// ===== Regeln: Gelaende =====
+
+// Neues Gelaende fuer die Epoche: weiche Huegel (Hoehenkarte) und Hoehlen, beide zufaellig.
+static void generate_terrain(arena* a){
+    double L = a->cfg.border_length;
+    a->hill_count = a->cfg.rule_height_map ? a->cfg.hill_count : 0;
+    for(int k = 0; k < a->hill_count; k++){
+        a->hill_pos[k][0] = rand_range(0.0, L);
+        a->hill_pos[k][1] = rand_range(0.0, L);
+        a->hill_sigma[k] = rand_range(0.07, 0.18) * L;
+        a->hill_amp[k] = rand_range(0.5, 1.0);
+    }
+    a->cave_count = a->cfg.rule_cave ? a->cfg.cave_count : 0;
+    for(int k = 0; k < a->cave_count; k++){
+        double r = a->cfg.cave_radius * L * rand_range(0.7, 1.3);
+        a->cave_radius[k] = r;
+        a->cave_pos[k][0] = rand_range(r, L - r);
+        a->cave_pos[k][1] = rand_range(r, L - r);
+    }
+    a->terrain_version++;
+}
+
+double sim_height(const arena* a, double x, double y, double* gx, double* gy){
+    double h = 0.0, dx_sum = 0.0, dy_sum = 0.0;
+    for(int k = 0; k < a->hill_count; k++){
+        double dx = x - a->hill_pos[k][0];
+        double dy = y - a->hill_pos[k][1];
+        double s2 = a->hill_sigma[k] * a->hill_sigma[k];
+        double v = a->hill_amp[k] * exp(-(dx * dx + dy * dy) / (2.0 * s2));
+        h += v;
+        dx_sum -= v * dx / s2;
+        dy_sum -= v * dy / s2;
+    }
+    if(h > 1.0){
+        // Ueber 1 abgeschnitten (Plateau): dort ist das Gelaende flach.
+        h = 1.0;
+        dx_sum = dy_sum = 0.0;
+    }
+    if(gx != NULL) *gx = dx_sum;
+    if(gy != NULL) *gy = dy_sum;
+    return h;
+}
+
+double sim_terrain_speed(const arena* a, double x, double y){
+    if(!a->cfg.rule_height_map) return 1.0;
+    return 1.0 - a->cfg.hill_slowdown * sim_height(a, x, y, NULL, NULL);
+}
+
+int sim_cave_of(const arena* a, double x, double y){
+    for(int k = 0; k < a->cave_count; k++){
+        double dx = x - a->cave_pos[k][0];
+        double dy = y - a->cave_pos[k][1];
+        if(dx * dx + dy * dy <= a->cave_radius[k] * a->cave_radius[k]) return k;
+    }
+    return -1;
+}
+
+// j ist fuer i durch eine Hoehle verdeckt: j steckt in einer Hoehle, i nicht in derselben.
+static bool cave_hidden(const arena* a, const agent state[], int i, int j){
+    if(a->cave_count == 0) return false;
+    int cj = sim_cave_of(a, state[j].pos[0], state[j].pos[1]);
+    if(cj < 0) return false;
+    return sim_cave_of(a, state[i].pos[0], state[i].pos[1]) != cj;
+}
+
+bool sim_can_see(const arena* a, const agent state[], int i, int j, double d){
+    return d <= sim_sight_radius(a, i) && !cave_hidden(a, state, i, j);
 }
 
 static double distance_agents_in_state(const agent state[], int a_idx, int b_idx){
@@ -78,26 +148,26 @@ int sim_visible_neighbours(const arena* a, const agent state[], int index, int i
         for(int i = a->cfg.hunter_count; i < a->count_agents; i++){
             if(state[i].tot) continue;
             double d = distance_agents_in_state(state, index, i);
-            if(d <= sight) insert_nearest(idx, dist, 0, 2, i, d);
+            if(d <= sight && !cave_hidden(a, state, index, i)) insert_nearest(idx, dist, 0, 2, i, d);
         }
         // Slots 3-4: 2 naechste Hunter-Kollegen
         for(int h = 0; h < a->cfg.hunter_count; h++){
             if(h == index) continue;
             double d = distance_agents_in_state(state, index, h);
-            if(d <= sight) insert_nearest(idx, dist, 3, 4, h, d);
+            if(d <= sight && !cave_hidden(a, state, index, h)) insert_nearest(idx, dist, 3, 4, h, d);
         }
     } else {
         // Slots 0-1: 2 naechste Hunter
         for(int h = 0; h < a->cfg.hunter_count; h++){
             double d = distance_agents_in_state(state, index, h);
-            if(d <= sight) insert_nearest(idx, dist, 0, 1, h, d);
+            if(d <= sight && !cave_hidden(a, state, index, h)) insert_nearest(idx, dist, 0, 1, h, d);
         }
         // Slots 2-4: 3 naechste Teammates (nur im Team-Modus)
         if(a->cfg.preys_are_team){
             for(int i = a->cfg.hunter_count; i < a->count_agents; i++){
                 if(i == index || state[i].tot) continue;
                 double d = distance_agents_in_state(state, index, i);
-                if(d <= sight) insert_nearest(idx, dist, 2, 4, i, d);
+                if(d <= sight && !cave_hidden(a, state, index, i)) insert_nearest(idx, dist, 2, 4, i, d);
             }
         }
     }
@@ -108,10 +178,8 @@ int sim_visible_neighbours(const arena* a, const agent state[], int index, int i
     return count;
 }
 
-void fill_input_for_agent_from_state(const arena* a, const agent state[], int index, double input[]){
-    for(int i = 0; i < a->layout.input; i++){
-        input[i] = 0.0;
-    }
+// Beobachtung eines Agenten (cfg_agent_obs Werte ab input[0]; input muss genullt sein).
+static void fill_obs(const arena* a, const agent state[], int index, double input[]){
 
     double sight = sim_sight_radius(a, index);
     int input_index = 0;
@@ -123,7 +191,7 @@ void fill_input_for_agent_from_state(const arena* a, const agent state[], int in
         // normiert, tote/eigene/noch nicht geborene Slots bleiben 0.
         double range = a->cfg.border_length * 1.4142135623730951;
         for(int o = 0; o < a->count_agents && o < a->cfg.agent_input_cap; o++){
-            if(o == index || (sim_is_prey(a, o) && state[o].tot)) continue;
+            if(o == index || (sim_is_prey(a, o) && state[o].tot) || cave_hidden(a, state, index, o)) continue;
             double dx = state[o].pos[0] - state[index].pos[0];
             double dy = state[o].pos[1] - state[index].pos[1];
             double d = sqrt(dx * dx + dy * dy);
@@ -168,6 +236,55 @@ void fill_input_for_agent_from_state(const arena* a, const agent state[], int in
     input[input_index++] = state[index].vel[0] / sim_max_speed(a, index);
     input[input_index++] = state[index].vel[1] / sim_max_speed(a, index);
     // Ein Gedaechtnis steht nicht mehr im Input: es steckt im GRU-Zustand des Netzes (a->agent_h).
+
+    // Regel-Inputs
+    if(a->cfg.rule_energy){
+        input[input_index++] = sim_is_hunter(a, index) ? state[index].energy : 0.0;
+    }
+    if(a->cfg.rule_height_map){
+        double gx, gy;
+        double h = sim_height(a, state[index].pos[0], state[index].pos[1], &gx, &gy);
+        double slope_scale = 0.1 * a->cfg.border_length;   // typische Huegelbreite -> Steigung etwa 0..1
+        input[input_index++] = h;
+        input[input_index++] = clamp(gx * slope_scale, -1.0, 1.0);
+        input[input_index++] = clamp(gy * slope_scale, -1.0, 1.0);
+    }
+    if(a->cfg.rule_cave){
+        int inside = sim_cave_of(a, state[index].pos[0], state[index].pos[1]);
+        input[input_index++] = inside >= 0 ? 1.0 : 0.0;
+        // Naehe-Vektor zum Mittelpunkt der naechsten Hoehle (wie bei Nachbarn: 0 ausserhalb der Sichtweite)
+        double best = 1e30, bx = 0.0, by = 0.0;
+        for(int k = 0; k < a->cave_count; k++){
+            double dx = a->cave_pos[k][0] - state[index].pos[0];
+            double dy = a->cave_pos[k][1] - state[index].pos[1];
+            double d = sqrt(dx * dx + dy * dy);
+            if(d < best){ best = d; bx = dx; by = dy; }
+        }
+        double closeness = best <= sight && best > 1e-9 ? (1.0 - best / sight) / best : 0.0;
+        input[input_index++] = bx * closeness;
+        input[input_index++] = by * closeness;
+    }
+}
+
+void fill_input_for_agent_from_state(const arena* a, const agent state[], int index, double input[]){
+    for(int i = 0; i < a->layout.input; i++){
+        input[i] = 0.0;
+    }
+    fill_obs(a, state, index, input);
+    // Hive-Mind: das gemeinsame Hunter-Netz bekommt zusaetzlich die Beobachtungen aller anderen Hunter
+    // (in Index-Reihenfolge) samt ihrer Position relativ zum handelnden Hunter.
+    if(a->cfg.rule_hive_mind && sim_is_hunter(a, index)){
+        int obs = cfg_agent_obs(&a->cfg);
+        int offset = obs;
+        for(int h = 0; h < a->cfg.hunter_count; h++){
+            if(h == index) continue;
+            if(offset + obs + HIVE_INPUT_EXTRA > a->layout.input) break;
+            fill_obs(a, state, h, input + offset);
+            input[offset + obs]     = (state[h].pos[0] - state[index].pos[0]) / a->cfg.border_length;
+            input[offset + obs + 1] = (state[h].pos[1] - state[index].pos[1]) / a->cfg.border_length;
+            offset += obs + HIVE_INPUT_EXTRA;
+        }
+    }
 }
 
 
@@ -175,7 +292,7 @@ static void assign_tribes(arena* a){
     int prey_tribes = sim_sippen_count(&a->cfg, a->count_agents_base - a->cfg.hunter_count);
     for(int i = 0; i < a->count_agents_base; i++){
         a->agent_tribe[i] = sim_is_hunter(a, i)
-            ? i % sim_sippen_count(&a->cfg, a->cfg.hunter_count)
+            ? i % sim_hunter_sippen(&a->cfg)
             : SIPPEN_MAX + (i - a->cfg.hunter_count) % prey_tribes;
     }
 }
@@ -197,6 +314,7 @@ void reset_simulation(arena* a){
     a->born_prey = 0;
     memset(a->lineage_offspring, 0, sizeof(a->lineage_offspring));
     for(int i = 0; i < MAX_COUNT_AGENTS; i++) a->agent_lineage[i] = i;
+    generate_terrain(a);
     reset_agent_positions(a);
     a->initial_prey_count = a->count_agents - a->cfg.hunter_count;
     a->alive_prey = a->initial_prey_count;
@@ -241,6 +359,11 @@ void simulation_step(arena* a){
         // Die tatsaechliche Geschwindigkeit naehert sich ihr pro Step um hoechstens AGILITY * Maximalgeschwindigkeit
         // an (Traegheit).
         double max_speed = sim_max_speed(a, i);
+        // Hoehenkarte: auf Huegeln ist man langsamer. Energie: Hunter koennen bis energy_dash_factor x
+        // Maximalgeschwindigkeit sprinten, solange sie Energie haben.
+        double terrain = sim_terrain_speed(a, a->agents[i].pos[0], a->agents[i].pos[1]);
+        bool can_dash = a->cfg.rule_energy && sim_is_hunter(a, i);
+        double top_speed = max_speed * terrain * (can_dash ? a->cfg.energy_dash_factor : 1.0);
         double wish_x = a->step_action[i][0];
         double wish_y = a->step_action[i][1];
         double wish_length = sqrt(wish_x * wish_x + wish_y * wish_y);
@@ -248,8 +371,8 @@ void simulation_step(arena* a){
             wish_x /= wish_length;
             wish_y /= wish_length;
         }
-        double dvx = wish_x * max_speed - a->agents[i].vel[0];
-        double dvy = wish_y * max_speed - a->agents[i].vel[1];
+        double dvx = wish_x * top_speed - a->agents[i].vel[0];
+        double dvy = wish_y * top_speed - a->agents[i].vel[1];
         double dv = sqrt(dvx * dvx + dvy * dvy);
         double max_dv = sim_agility(a, i) * max_speed;
         if(dv > max_dv){
@@ -258,6 +381,23 @@ void simulation_step(arena* a){
         }
         a->agents[i].vel[0] += dvx;
         a->agents[i].vel[1] += dvy;
+        if(can_dash){
+            // Alles ueber der normalen Geschwindigkeit ist Sprint und kostet Energie (anteilig), sonst erholt sie sich.
+            double base = max_speed * terrain;
+            double v = sqrt(a->agents[i].vel[0] * a->agents[i].vel[0] + a->agents[i].vel[1] * a->agents[i].vel[1]);
+            if(v > base + 1e-12){
+                double dash_range = base * (a->cfg.energy_dash_factor - 1.0);
+                double excess = dash_range > 1e-12 ? clamp((v - base) / dash_range, 0.0, 1.0) : 0.0;
+                a->agents[i].energy -= a->cfg.energy_drain * excess;
+                if(a->agents[i].energy <= 0.0){
+                    a->agents[i].energy = 0.0;
+                    a->agents[i].vel[0] *= base / v;
+                    a->agents[i].vel[1] *= base / v;
+                }
+            } else {
+                a->agents[i].energy = fmin(1.0, a->agents[i].energy + a->cfg.energy_regen);
+            }
+        }
 
         // An der Wand geht die Geschwindigkeit senkrecht zur Wand verloren.
         // Die verhinderte Strecke kostet WALL_PENALTY: wer mit Kraft in die Wand drueckt, steht, und ohne diese
@@ -286,8 +426,8 @@ void simulation_step(arena* a){
         for(int p = a->cfg.hunter_count; p < a->count_agents; p++){
             if(a->agents[p].tot) continue;
             double d = distance_agents(a, h, p);
-            bool in_sight = d <= sim_sight_radius(a, h);
-            if(d < a->nearest_opponent[h]) a->nearest_opponent[h] = d;
+            bool in_sight = sim_can_see(a, a->agents, h, p, d);
+            if(in_sight && d < a->nearest_opponent[h]) a->nearest_opponent[h] = d;
             if(in_sight && !a->prey_in_hunter_sight_prev[pair_index(h, p)]){
                 a->hunter_prey_entry_count[pair_index(h, p)]++;
             }
@@ -301,7 +441,7 @@ void simulation_step(arena* a){
         double best_distance = a->cfg.eat_tolerance;
         for(int h = 0; h < a->cfg.hunter_count; h++){
             double end_distance = distance_agents(a, h, i);
-            if(end_distance < a->nearest_opponent[i]) a->nearest_opponent[i] = end_distance;
+            if(end_distance < a->nearest_opponent[i] && sim_can_see(a, a->agents, i, h, end_distance)) a->nearest_opponent[i] = end_distance;
             double d = closest_approach_in_step(a, h, i);
             if(d <= best_distance){
                 a->eaten[i] = true;
@@ -342,11 +482,26 @@ void simulation_step(arena* a){
         for(int p = a->cfg.hunter_count; p < count_before; p++){
             if(a->agents[p].tot) continue;
             bool seen = false;
-            for(int h = 0; h < a->cfg.hunter_count && !seen; h++) seen = distance_agents(a, h, p) <= sim_sight_radius(a, h);
+            for(int h = 0; h < a->cfg.hunter_count && !seen; h++) seen = sim_can_see(a, a->agents, h, p, distance_agents(a, h, p));
             a->unseen_steps[p] = seen ? 0 : a->unseen_steps[p] + 1;
         }
         for(int p = a->cfg.hunter_count; p < count_before && a->count_agents < sim_agent_limit(a); p++){
             if(a->agents[p].tot || a->unseen_steps[p] < a->cfg.prey_split_steps) continue;
+            // Sexuelle Fortpflanzung: es braucht einen Partner, das naechste lebende Prey in Sichtweite.
+            // Ohne Partner wartet das Prey (es teilt sich, sobald einer da ist).
+            int partner = -1;
+            if(a->cfg.rule_sexual_reproduction){
+                double best = 1e30;
+                for(int q = a->cfg.hunter_count; q < a->count_agents; q++){
+                    if(q == p || a->agents[q].tot) continue;
+                    double d = distance_agents(a, p, q);
+                    if(d < best && sim_can_see(a, a->agents, p, q, d)){
+                        best = d;
+                        partner = q;
+                    }
+                }
+                if(partner < 0) continue;
+            }
             int child = a->count_agents++;
             double angle = rand01() * 6.283185307179586;
             a->agents[child] = a->agents[p];
@@ -357,7 +512,8 @@ void simulation_step(arena* a){
             // sonst auf das gemeinsame Sippen-Netz — ein mutate_brain darauf wuerde alle Tribemates
             // mitten in der Epoche veraendern. Gradienten des Klons fliessen weiter in die Sippe.
             neural_net* own = &a->agent_own_brains[child];
-            copy_brain(own, a->agents[p].brain);
+            if(partner >= 0) crossover_brain(own, a->agents[p].brain, a->agents[partner].brain, a->cfg.crossover_mix);
+            else copy_brain(own, a->agents[p].brain);
             if(own->p != NULL){
                 mutate_brain(own, a->tribe_hp[a->agent_tribe[p]].mutation_strength);
                 a->agents[child].brain = own;

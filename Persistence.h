@@ -26,7 +26,7 @@ typedef struct session_option{
 
 // Alle Sessions mit kompatibler Netzform (Encoder-Schichten und Input-Groesse), neueste zuerst.
 // Encoder- und GRU-Breite duerfen abweichen (Net2Net-Wachstum); beim Laden uebernimmt die Arena sie.
-int persistence_list_sessions(int nn_layers, int nn_input, session_option* out, int max_count);
+int persistence_list_sessions(int nn_layers, int nn_input, int rules, session_option* out, int max_count);
 
 // checkpoint_path == NULL: frisches Training. Legt den Session-Ordner an und oeffnet die Logs.
 void persistence_begin_session(arena* a, unsigned seed, const char* checkpoint_path);

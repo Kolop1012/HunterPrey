@@ -92,6 +92,15 @@ static void hp_perturb(tribe_hparams* hp, double perturb){
     }
 }
 
+// Sexuelle Fortpflanzung: jeder Hyperparameter des Kindes stammt zufaellig von einem der beiden Eltern.
+static void hp_crossover(tribe_hparams* child, const tribe_hparams* a, const tribe_hparams* b){
+    *child = *a;
+    for(int k = 0; k < HP_COUNT; k++){
+        const hp_desc* d = &hp_table[k];
+        if(rand01() < 0.5) hp_set(child, d, hp_get(b, d));
+    }
+}
+
 // Wurde ein (PBT-Start)-Wert im GUI geaendert, uebernehmen ihn alle Sippen; sonst bleibt die Evolution unberuehrt.
 static void hp_apply_center_edits(arena* a){
     for(int k = 0; k < HP_COUNT; k++){
@@ -104,7 +113,7 @@ static void hp_apply_center_edits(arena* a){
 }
 
 static void update_hp_metrics(arena* a){
-    int hunter_tribes = sim_sippen_count(&a->cfg, a->cfg.hunter_count);
+    int hunter_tribes = sim_hunter_sippen(&a->cfg);
     int prey_tribes = sim_sippen_count(&a->cfg, a->count_agents_base - a->cfg.hunter_count);
     double std_sum = 0.0, lr_sum = 0.0, n_sum = 0.0, h_sum = 0.0, l_sum = 0.0, m_sum = 0.0;
     int count = 0;
@@ -419,7 +428,7 @@ static bool evolve_group(arena* a, char group, int agent_first, int count, int s
     (*generation_epochs)++;
     if(*generation_epochs < a->cfg.stichproben_groesse) return false;
 
-    int sippen = sim_sippen_count(&a->cfg, count);
+    int sippen = group == 'H' ? sim_hunter_sippen(&a->cfg) : sim_sippen_count(&a->cfg, count);
     double sippen_fitness[SIPPEN_MAX] = {0.0};
     int members[SIPPEN_MAX] = {0};
     for(int i = agent_first; i < agent_first + count; i++){
@@ -474,12 +483,24 @@ static bool evolve_group(arena* a, char group, int agent_first, int count, int s
         int target = slot_base + order[sippen - 1 - k];
         int source = slot_base + order[r];
         bool mutate = (k % 2) == 1;
-        copy_brain(&a->brains[target], &a->brains[source]);
+        // Sexuelle Fortpflanzung: ein zweiter Elter aus den besseren Sippen, Kind = Mischung beider Netze
+        // (bei gleicher Netzform) und der Hyperparameter.
+        bool crossed = false;
+        int parents = sippen - replace_count;
+        if(a->cfg.rule_sexual_reproduction && parents >= 2){
+            int r2 = rand() % (parents - 1);
+            if(r2 >= r) r2++;
+            int source2 = slot_base + order[r2];
+            crossed = crossover_brain(&a->brains[target], &a->brains[source], &a->brains[source2], a->cfg.crossover_mix);
+            hp_crossover(&a->tribe_hp[target], &a->tribe_hp[source], &a->tribe_hp[source2]);
+        } else {
+            copy_brain(&a->brains[target], &a->brains[source]);
+            a->tribe_hp[target] = a->tribe_hp[source];
+        }
         adam_copy(&a->actor_adam[target], &a->actor_adam[source]);
-        a->tribe_hp[target] = a->tribe_hp[source];
         hp_perturb(&a->tribe_hp[target], a->cfg.pbt_perturb);
         if(mutate) mutate_brain(&a->brains[target], a->tribe_hp[target].mutation_strength);
-        add_evolution_event(a, group, mutate ? 'M' : 'C', target, source, fit[sippen - 1 - k] / samples, fit[r] / samples);
+        add_evolution_event(a, group, crossed ? 'X' : (mutate ? 'M' : 'C'), target, source, fit[sippen - 1 - k] / samples, fit[r] / samples);
         if(a->cfg.pbt_architecture && (arch_round || rand01() < a->cfg.arch_mutation_prob) && mutate_architecture(a, target)){
             add_evolution_event(a, group, 'A', target, source, fit[sippen - 1 - k] / samples, fit[r] / samples);
         }

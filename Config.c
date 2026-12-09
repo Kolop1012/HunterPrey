@@ -89,12 +89,20 @@ static const cfg_param cfg_params[] = {
     CFG_D(action_z_clip,           "Action-Z-Clip (PBT-Start)",       CFG_EPOCH,   0.5, 10.0, DEF_ACTION_Z_CLIP),
     CFG_D(pbt_perturb,             "PBT Mutationsfaktor",             CFG_LIVE,    1.0, 10.0, DEF_PBT_PERTURB),
     CFG_D(pbt_init_spread,         "PBT Start-Streuung",              CFG_RESTART, 1.0, 100.0, DEF_PBT_INIT_SPREAD),
-    // Regeln (zukuenftige Arena-Varianten)
-    CFG_B(rule_cave,               "Regel: Hoehle",                   CFG_EPOCH,   0.0),
+    // Regeln (frei kombinierbar; die mit eigenen Inputs aendern die Netzform)
+    CFG_B(rule_cave,               "Regel: Hoehle",                   CFG_RESTART, 0.0),
+    CFG_I(cave_count,              "Hoehle: Anzahl",                  CFG_EPOCH,   1.0, MAX_CAVES, DEF_CAVE_COUNT),
+    CFG_D(cave_radius,             "Hoehle: Radius (Anteil Arena)",   CFG_EPOCH,   0.01, 0.3, DEF_CAVE_RADIUS),
     CFG_B(rule_sexual_reproduction,"Regel: Sexuelle Fortpflanzung",   CFG_EPOCH,   0.0),
-    CFG_B(rule_energy,             "Regel: Energie",                  CFG_EPOCH,   0.0),
-    CFG_B(rule_hive_mind,          "Regel: Ein Netz fuer alle Hunter",CFG_EPOCH,   0.0),
-    CFG_B(rule_height_map,         "Regel: Hoehenkarte",              CFG_EPOCH,   0.0),
+    CFG_D(crossover_mix,           "Fortpflanzung: Misch-Streuung",   CFG_LIVE,    0.0, 0.5, DEF_CROSSOVER_MIX),
+    CFG_B(rule_energy,             "Regel: Energie",                  CFG_RESTART, 0.0),
+    CFG_D(energy_dash_factor,      "Energie: Sprint-Faktor",          CFG_LIVE,    1.0, 5.0, DEF_ENERGY_DASH_FACTOR),
+    CFG_D(energy_drain,            "Energie: Verbrauch je Step",      CFG_LIVE,    0.0, 1.0, DEF_ENERGY_DRAIN),
+    CFG_D(energy_regen,            "Energie: Erholung je Step",       CFG_LIVE,    0.0, 1.0, DEF_ENERGY_REGEN),
+    CFG_B(rule_hive_mind,          "Regel: Ein Netz fuer alle Hunter",CFG_RESTART, 0.0),
+    CFG_B(rule_height_map,         "Regel: Hoehenkarte",              CFG_RESTART, 0.0),
+    CFG_I(hill_count,              "Hoehenkarte: Huegel",             CFG_EPOCH,   1.0, MAX_HILLS, DEF_HILL_COUNT),
+    CFG_D(hill_slowdown,           "Hoehenkarte: Bremsung auf Gipfel",CFG_LIVE,    0.0, 0.95, DEF_HILL_SLOWDOWN),
     // Sonstiges
     CFG_I(save_every_epochs,       "Checkpoint alle N Epochen",       CFG_LIVE,    1.0, CFG_NO_MAX, DEF_SAVE_EVERY_EPOCHS),
 };
@@ -166,6 +174,8 @@ void cfg_validate(sim_config* cfg){
     }
     // Max. Agenten deckelt die ganze Population (Start + Prey-Teilung), in jedem Modus.
     if(cfg->count_agents > cfg->agent_input_cap) cfg->count_agents = cfg->agent_input_cap;
+    // Hive-Mind braucht im Everything-Mode nichts: dort sieht jedes Netz ohnehin alle Agenten.
+    if(cfg->everything_mode) cfg->rule_hive_mind = false;
     // Everything-Mode: die Hidden-Weite wird mindestens auf die Input-Groesse angehoben, damit
     // alle Agenten-Slots das Netz durchlaufen koennen. Im Normalmodus bleibt NN_MAX_HIDDEN die Grenze.
     if(cfg->everything_mode){

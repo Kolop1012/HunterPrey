@@ -60,9 +60,9 @@ static COLORREF agent_color(const arena* a, int i){
     bool mutual_sight = false;
     for(int h = 0; h < a->cfg.hunter_count; h++){
         double d = distance_agents(a, h, i);
-        if(d > sim_sight_radius(a, h)) continue;
+        if(!sim_can_see(a, a->agents, h, i, d)) continue;
         seen_by_hunter = true;
-        if(d <= sim_sight_radius(a, i)){
+        if(sim_can_see(a, a->agents, i, h, d)){
             mutual_sight = true;
             break;
         }
@@ -72,6 +72,53 @@ static COLORREF agent_color(const arena* a, int i){
 
 static int world_to_screen(const arena* a, double value){
     return WINDOW_PADDING + (int)((value / a->cfg.border_length) * (double)ARENA_SIZE);
+}
+
+// Gelaende (Hoehenkarte in Grautoenen, Hoehlen dunkelbraun) als Bild, neu nur bei neuem Gelaende.
+static HBITMAP terrain_bitmap = NULL;
+static int terrain_drawn_version = -1;
+static const arena* terrain_drawn_arena = NULL;
+
+static void draw_terrain(HDC hdc, const arena* a){
+    if(a->hill_count == 0 && a->cave_count == 0) return;
+    if(terrain_bitmap == NULL || terrain_drawn_version != a->terrain_version || terrain_drawn_arena != a){
+        if(terrain_bitmap != NULL) DeleteObject(terrain_bitmap);
+        terrain_bitmap = NULL;
+        BITMAPINFO bi;
+        memset(&bi, 0, sizeof(bi));
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = ARENA_SIZE;
+        bi.bmiHeader.biHeight = -ARENA_SIZE;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        void* bits = NULL;
+        terrain_bitmap = CreateDIBSection(hdc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+        if(terrain_bitmap == NULL || bits == NULL) return;
+        uint32_t* px = (uint32_t*)bits;
+        double scale = a->cfg.border_length / (double)ARENA_SIZE;
+        for(int y = 0; y < ARENA_SIZE; y++){
+            for(int x = 0; x < ARENA_SIZE; x++){
+                double wx = ((double)x + 0.5) * scale;
+                double wy = ((double)y + 0.5) * scale;
+                int r, g, b;
+                if(sim_cave_of(a, wx, wy) >= 0){
+                    r = 95; g = 75; b = 55;
+                } else {
+                    int grey = 225 - (int)(125.0 * sim_height(a, wx, wy, NULL, NULL));
+                    r = g = b = grey;
+                }
+                px[y * ARENA_SIZE + x] = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+            }
+        }
+        terrain_drawn_version = a->terrain_version;
+        terrain_drawn_arena = a;
+    }
+    HDC mem = CreateCompatibleDC(hdc);
+    HGDIOBJ old = SelectObject(mem, terrain_bitmap);
+    BitBlt(hdc, WINDOW_PADDING, WINDOW_PADDING, ARENA_SIZE, ARENA_SIZE, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old);
+    DeleteDC(mem);
 }
 
 static void draw_speed_slider(HDC hdc){
@@ -246,6 +293,7 @@ static void draw_arena(arena* a, int epoch, int step){
     HBRUSH background = CreateSolidBrush(RGB(220, 220, 220));
     FillRect(hdc, &rect, background);
     DeleteObject(background);
+    draw_terrain(hdc, a);
 
     HPEN border_pen = CreatePen(PS_SOLID, 3, RGB(0, 0, 0));
     HGDIOBJ old_pen = SelectObject(hdc, border_pen);
@@ -275,6 +323,18 @@ static void draw_arena(arena* a, int epoch, int step){
         SelectObject(hdc, old_pen);
         DeleteObject(brush);
         DeleteObject(pen);
+
+        // Energie-Balken ueber dem Hunter (Regel Energie)
+        if(a->cfg.rule_energy && sim_is_hunter(a, i)){
+            RECT bar_bg = {x - r, y - r - 7, x + r, y - r - 3};
+            RECT bar = {x - r, y - r - 7, x - r + (int)(2.0 * r * a->agents[i].energy + 0.5), y - r - 3};
+            HBRUSH bg = CreateSolidBrush(RGB(60, 60, 60));
+            HBRUSH fg = CreateSolidBrush(a->agents[i].energy > 0.25 ? RGB(40, 200, 70) : RGB(230, 120, 30));
+            FillRect(hdc, &bar_bg, bg);
+            FillRect(hdc, &bar, fg);
+            DeleteObject(bg);
+            DeleteObject(fg);
+        }
 
         if(i == app.selected_agent){
             HPEN highlight = CreatePen(PS_SOLID, 3, RGB(0, 220, 60));

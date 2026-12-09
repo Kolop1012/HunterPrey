@@ -159,6 +159,19 @@ void copy_brain(neural_net* dest, const neural_net* src){
     memcpy(dest->p, src->p, sizeof(double) * (size_t)src->L.param_count);
 }
 
+// Sexuelle Fortpflanzung: Kind = Mischung zweier Eltern, Gewicht fuer Gewicht alpha * a + (1 - alpha) * b mit
+// alpha in 0.5 +- mix. Haben die Eltern verschiedene Netzformen, gibt es keine sinnvolle Zuordnung der
+// Gewichte: dann wird das Kind eine Kopie von a. Gibt zurueck, ob gemischt wurde.
+bool crossover_brain(neural_net* dest, const neural_net* a, const neural_net* b, double mix){
+    copy_brain(dest, a);
+    if(dest->p == NULL || b->p == NULL) return false;
+    if(a->L.param_count != b->L.param_count || a->L.input != b->L.input || a->L.hidden != b->L.hidden
+       || a->L.layers != b->L.layers || a->L.memory != b->L.memory) return false;
+    double alpha = 0.5 + rand_range(-mix, mix);
+    for(int i = 0; i < dest->L.param_count; i++) dest->p[i] = alpha * a->p[i] + (1.0 - alpha) * b->p[i];
+    return true;
+}
+
 // ===== Adam / Gradienten =====
 
 static void zero_gradient(adam_state* state){
