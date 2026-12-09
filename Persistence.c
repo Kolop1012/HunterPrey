@@ -12,7 +12,7 @@
 #include "Persistence.h"
 
 #define CHECKPOINT_MAGIC "HPNETCK1"
-#define CHECKPOINT_VERSION 4   // 4: residualer Encoder -> GRU -> Output, ohne Critic, mit PBT-Hyperparametern
+#define CHECKPOINT_VERSION 5   // 5: residualer Encoder -> GRU -> Aktion + Critic-Wert, PBT-Hyperparameter inkl. GAE-Lambda
 #define PATH_LENGTH 512
 
 typedef struct checkpoint_header{
@@ -239,7 +239,7 @@ int persistence_list_sessions(int nn_layers, int nn_input, int rules, session_op
         if(!find_last_checkpoint(names[i], path, sizeof(path), &header)) continue;
         // Netzform (Breite, Tiefe, GRU) muss nicht passen: sie waechst, die Arena uebernimmt sie beim Laden.
         (void)nn_layers;
-        if(header.nn_input != nn_input || header.nn_output != NN_OUTPUT || header.rules != rules) continue;
+        if(header.nn_input != nn_input || header.nn_output != NN_NET_OUTPUT || header.rules != rules) continue;
         session_option* o = &out[listed++];
         snprintf(o->session, sizeof(o->session), "%s", names[i]);
         snprintf(o->path, sizeof(o->path), "%s", path);
@@ -290,7 +290,7 @@ static void assign_loaded_group(const nn_layout* layout, neural_net* dest, int s
 static bool load_checkpoint(arena* a, const char* path){
     checkpoint_header header;
     if(!read_header(path, &header) || header.nn_input != a->layout.input || header.rules != cfg_rule_mask(&a->cfg)
-       || header.nn_output != NN_OUTPUT || header.hparams_size != (int32_t)sizeof(tribe_hparams)) return false;
+       || header.nn_output != NN_NET_OUTPUT || header.hparams_size != (int32_t)sizeof(tribe_hparams)) return false;
     // Das Netz kann gewachsen sein: die Arena uebernimmt die Form des Checkpoints.
     if(header.nn_hidden != a->layout.hidden || header.nn_layers != a->layout.layers || header.nn_memory != a->layout.memory){
         arena_set_net_shape(a, header.nn_hidden, header.nn_layers, header.nn_memory, false);

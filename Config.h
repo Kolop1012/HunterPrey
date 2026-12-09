@@ -7,13 +7,15 @@
 // ===== Compile-Zeit Grenzen (Array-Groessen, Fenster) =====
 #define MAX_COUNT_AGENTS 1900
 #define NN_INPUT       26
-#define NN_OUTPUT       2   // Wunschgeschwindigkeit x/y (das Gedaechtnis steckt jetzt im GRU)
+#define NN_OUTPUT       2   // Aktion: Wunschgeschwindigkeit x/y (das Gedaechtnis steckt im GRU)
+#define NN_VALUE        2   // Index des Critic-Ausgangs (Wert-Schaetzung, linear)
+#define NN_NET_OUTPUT   3   // Ausgaenge des Netzes: Aktion + Wert
 #define NN_INPUT_TAIL   6   // Anhang des Inputs: 4 Wand-Abstaende + 2 eigene Geschw.
 #define NN_MAX_INPUT   (4 * MAX_COUNT_AGENTS + NN_INPUT_TAIL)  // groesster Input (Everything-Mode, cap = MAX)
 #define NN_MAX_HIDDEN  64
 #define NN_MAX_LAYERS   5
 #define NN_MAX_MEMORY  64   // groesste GRU-Breite
-#define PBT_N_STEP_MAX 32   // Obergrenze der (mutierten) N-Step-Laenge
+#define PBT_N_STEP_MAX 128  // Obergrenze der (mutierten) GAE-Fensterlaenge
 #define PBT_BPTT_MAX   32   // Obergrenze der (mutierten) BPTT-Fensterlaenge
 #define SIPPEN_MAX      8
 #define HOF_SIZE       32
@@ -85,9 +87,13 @@
 #define DEF_GROW_MEMORY_STEP        4
 #define DEF_GROW_MAX_HIDDEN         64
 #define DEF_GROW_MAX_MEMORY         32
+#define DEF_GROW_MAX_LAYERS         NN_MAX_LAYERS
 #define DEF_PBT_PERTURB             1.25   // PBT-Explore: Faktor x1.25 oder /1.25
 #define DEF_PBT_INIT_SPREAD         2.0    // Startwerte je Sippe log-gleichverteilt in [Wert/2, Wert*2]
-#define DEF_RL_N_STEP               8      // ohne Critic der ganze Lern-Horizont (kein Bootstrap)
+#define DEF_RL_N_STEP               8      // N-Step-Fenster (mit Critic: GAE-Fenster, danach schaetzt der Critic den Rest)
+#define DEF_GAE_LAMBDA              0.95   // GAE: 1 = nur echte Rewards, 0 = voll dem Critic vertrauen
+#define DEF_CRITIC_COEF             0.5    // Gewicht des Critic-Losses im gemeinsamen Netz
+#define DEF_HUNTER_SIPPEN_MIN       1
 #define DEF_BPTT_STEPS              8
 #define DEF_RL_GAMMA                0.99
 #define DEF_ACTOR_LR                0.001
@@ -146,6 +152,7 @@ typedef struct sim_config{
     int    prey_split_steps;
     double prey_offspring_bonus;
     int    sippen_min_agents;
+    int    hunter_sippen_min;
     int    stichproben_groesse;
     double merz_faktor;
     double mutation_strength;  // (PBT)
@@ -168,6 +175,7 @@ typedef struct sim_config{
     int    grow_memory_step;
     int    grow_max_hidden;
     int    grow_max_memory;
+    int    grow_max_layers;
     bool   grow_on_plateau;    // ohne PBT-Architektur: alle Netze wachsen, wenn eine Gruppe stagniert
     bool   pbt_architecture;   // Netzform je Sippe, Evolution entscheidet ueber Wachsen/Schrumpfen
     double arch_mutation_prob;
@@ -178,6 +186,10 @@ typedef struct sim_config{
     // RL. Die mit (PBT) markierten Werte sind nur Startwerte: jede Sippe hat eigene Kopien
     // (tribe_hparams), die die Evolution mutiert. Aendern im GUI setzt alle Sippen neu darauf.
     int    rl_n_step;          // (PBT)
+    double gae_lambda;         // (PBT)
+    double critic_coef;
+    bool   use_critic;
+    bool   sticky_slots;
     int    bptt_steps;         // (PBT)
     double rl_gamma;           // (PBT)
     double actor_lr;           // (PBT)

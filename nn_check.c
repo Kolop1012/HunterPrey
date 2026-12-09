@@ -12,15 +12,19 @@
 
 #define T_STEPS 6
 
-// Loss = sum_t sum_o c[t][o] * out[t][o]; d Loss / d out = c.
-static double sequence_loss(const neural_net* net, const double* inputs, const double* h0, const double* c){
-    double h[NN_MAX_MEMORY], h_next[NN_MAX_MEMORY], out[NN_OUTPUT];
+// Loss = sum_t (sum_Aktion c[t][o] * out[t][o] + coef/2 * (V_t - Ziel_t)^2).
+#define VALUE_COEF 0.7
+static double sequence_loss(const neural_net* net, const double* inputs, const double* h0, const double* c, const double* target){
+    double h[NN_MAX_MEMORY], h_next[NN_MAX_MEMORY], out[NN_NET_OUTPUT];
     memcpy(h, h0, sizeof(double) * (size_t)net->L.memory);
     double loss = 0.0;
     for(int t = 0; t < T_STEPS; t++){
         nn_step(net, inputs + t * net->L.input, h, h_next, out);
         memcpy(h, h_next, sizeof(double) * (size_t)net->L.memory);
-        for(int o = 0; o < net->L.output; o++) loss += c[t * net->L.output + o] * out[o];
+        for(int o = 0; o < net->L.output; o++){
+            if(o == NN_VALUE) loss += 0.5 * VALUE_COEF * (out[o] - target[t]) * (out[o] - target[t]);
+            else loss += c[t * net->L.output + o] * out[o];
+        }
     }
     return loss;
 }
@@ -32,24 +36,26 @@ static int gradient_check(int layers){
     randomize_brain(&net, 1.0);
     // Residuale Schichten starten klein; fuer den Test kraeftiger, damit jeder Pfad zaehlt.
     for(int i = L.off_w_h; i < L.off_b_h; i++) net.p[i] *= 10.0;
-    double inputs[T_STEPS * 7], h0[4], c[T_STEPS * NN_OUTPUT];
+    double inputs[T_STEPS * 7], h0[4], c[T_STEPS * NN_NET_OUTPUT], target[T_STEPS];
+    for(int i = L.off_w_out; i < L.param_count; i++) net.p[i] = rand_range(-0.5, 0.5);   // Critic nicht bei 0
+    for(int t = 0; t < T_STEPS; t++) target[t] = rand_range(-2.0, 2.0);
     for(int i = 0; i < T_STEPS * 7; i++) inputs[i] = rand_range(-1.0, 1.0);
     for(int i = 0; i < 4; i++) h0[i] = rand_range(-0.5, 0.5);
-    for(int i = 0; i < T_STEPS * NN_OUTPUT; i++) c[i] = rand_range(-1.0, 1.0);
+    for(int i = 0; i < T_STEPS * NN_NET_OUTPUT; i++) c[i] = rand_range(-1.0, 1.0);
     for(int i = L.off_b_h; i < L.off_gru_w; i++) net.p[i] = rand_range(-0.5, 0.5);
 
     grad_buffer grad = {0};
     grad_alloc(&grad, L.param_count);
-    nn_bptt(&net, &grad, T_STEPS, inputs, h0, c, 1e9);
+    nn_bptt(&net, &grad, T_STEPS, inputs, h0, c, target, VALUE_COEF, 1e9);
 
     double worst = 0.0;
     for(int i = 0; i < L.param_count; i++){
         double keep = net.p[i];
         double eps = 1e-5;
         net.p[i] = keep + eps;
-        double up = sequence_loss(&net, inputs, h0, c);
+        double up = sequence_loss(&net, inputs, h0, c, target);
         net.p[i] = keep - eps;
-        double down = sequence_loss(&net, inputs, h0, c);
+        double down = sequence_loss(&net, inputs, h0, c, target);
         net.p[i] = keep;
         double numeric = (up - down) / (2.0 * eps);
         double err = fabs(numeric - grad.g[i]) / fmax(1e-6, fabs(numeric) + fabs(grad.g[i]));
@@ -65,7 +71,7 @@ static int gradient_check(int layers){
 static void run_sequence(const neural_net* net, const double* inputs, double* outputs){
     double h[NN_MAX_MEMORY] = {0}, h_next[NN_MAX_MEMORY];
     for(int t = 0; t < T_STEPS; t++){
-        nn_step(net, inputs + t * net->L.input, h, h_next, outputs + t * NN_OUTPUT);
+        nn_step(net, inputs + t * net->L.input, h, h_next, outputs + t * NN_NET_OUTPUT);
         memcpy(h, h_next, sizeof(h_next));
     }
 }
@@ -83,13 +89,13 @@ static int reshape_check(int h_from, int l_from, int m_from, int h_to, int l_to,
         adam.m[i] = rand_range(-1.0, 1.0);
         adam.v[i] = rand01();
     }
-    double inputs[T_STEPS * 9], before[T_STEPS * NN_OUTPUT], after[T_STEPS * NN_OUTPUT];
+    double inputs[T_STEPS * 9], before[T_STEPS * NN_NET_OUTPUT], after[T_STEPS * NN_NET_OUTPUT];
     for(int i = 0; i < T_STEPS * 9; i++) inputs[i] = rand_range(-1.0, 1.0);
     run_sequence(&net, inputs, before);
     nn_reshape(&net, &adam, h_to, l_to, m_to);
     run_sequence(&net, inputs, after);
     double worst = 0.0;
-    for(int i = 0; i < T_STEPS * NN_OUTPUT; i++) worst = fmax(worst, fabs(before[i] - after[i]));
+    for(int i = 0; i < T_STEPS * NN_NET_OUTPUT; i++) worst = fmax(worst, fabs(before[i] - after[i]));
     bool sizes_ok = net.L.param_count == adam.size && net.L.hidden == h_to && net.L.layers == l_to && net.L.memory == m_to;
     bool ok = sizes_ok && (!exact || worst < 1e-12);
     printf("%s %dx%d GRU %d -> %dx%d GRU %d: max. Abweichung %.2e %s\n", exact ? "Wachsen   " : "Schrumpfen",

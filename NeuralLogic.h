@@ -85,7 +85,10 @@ void nn_step(const neural_net* brain, const double* input, const double* h_prev,
 // rechnet die Steps mit den aktuellen Gewichten neu und addiert die Gradienten zu grad.
 // inputs: T Zeilen der Laenge input. d_output: T Zeilen der Laenge output, Ableitung des Loss nach den
 // (tanh-)Ausgaengen; jeder Eintrag wird vorher auf +-grad_clip begrenzt. grad->count waechst um T.
-void nn_bptt(const neural_net* brain, grad_buffer* grad, int T, const double* inputs, const double* h0, const double* d_output, double grad_clip);
+// d_output: [T * L.output] Gradienten der Aktions-Ausgaenge (der Eintrag NN_VALUE wird ignoriert);
+// value_target: [T] Ziele des Critic-Ausgangs (NULL = kein Critic-Training), value_coef dessen Gewicht.
+void nn_bptt(const neural_net* brain, grad_buffer* grad, int T, const double* inputs, const double* h0, const double* d_output,
+             const double* value_target, double value_coef, double grad_clip);
 
 // Formaenderung (Net2Net). Wachsen ist exakt funktionserhaltend:
 //   breiter: neue Einheiten kopieren zufaellige alte, deren ausgehende Gewichte werden zufaellig (Summe 1)

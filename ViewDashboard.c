@@ -27,6 +27,7 @@ enum {
     METRIC_ANCHOR_PREYS,
     METRIC_PBT_LR,
     METRIC_PBT_N_STEP,
+    METRIC_CRITIC_EV,
     METRIC_UPDATES,
     METRIC_STEPS,
     METRIC_STEP_LIMIT,
@@ -68,7 +69,7 @@ static const chart_def charts[] = {
     {L"RL-Updates / Actor-Loss", 2, {{L"Updates (links)", METRIC_UPDATES, DASH_UPDATES}, {L"Actor-Loss (rechts)", METRIC_ACTOR_LOSS, DASH_ACTOR}}, true, true},
     {L"Fortschritt gegen Anker (0..1)", 2, {{L"Hunter", METRIC_ANCHOR_HUNTERS, DASH_HUNTER}, {L"Preys", METRIC_ANCHOR_PREYS, DASH_PREY}}, false, true},
     {L"PBT-Mittel der Sippen", 2, {{L"N-Step (links)", METRIC_PBT_N_STEP, DASH_PBT}, {L"Lernrate x1000 (rechts)", METRIC_PBT_LR, DASH_RECORD}}, true, true},
-    {L"Action-STD (Sippen-Mittel)", 1, {{L"Action-STD", METRIC_ACTION_STD, DASH_STD}}, false, true},
+    {L"Critic-Qualitaet / Exploration", 2, {{L"Critic Expl. Var. (links)", METRIC_CRITIC_EV, DASH_PBT}, {L"Action-STD (rechts)", METRIC_ACTION_STD, DASH_STD}}, true, true},
 };
 #define CHART_COUNT ((int)(sizeof(charts) / sizeof(charts[0])))
 
@@ -598,6 +599,7 @@ void dashboard_record_epoch(arena* a, int epoch, double seconds, bool rendered){
     metric_history[METRIC_ANCHOR_PREYS][i] = a->last_anchor_score[1];
     metric_history[METRIC_PBT_LR][i] = 1000.0 * a->mean_actor_lr;
     metric_history[METRIC_PBT_N_STEP][i] = a->mean_n_step;
+    metric_history[METRIC_CRITIC_EV][i] = a->mean_critic_ev;
     metric_history[METRIC_UPDATES][i] = (double)a->last_epoch_rl_updates;
     metric_history[METRIC_STEPS][i] = (double)a->last_epoch_steps;
     metric_history[METRIC_STEP_LIMIT][i] = (double)a->current_step_limit;

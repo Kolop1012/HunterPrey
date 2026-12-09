@@ -36,6 +36,7 @@ static const hp_desc hp_table[] = {
     HP_D(advantage_ema,     HP_LOG,           1e-5,  0.1),
     HP_D(action_z_clip,     HP_LOG,           0.5,   10.0),
     HP_D(mutation_strength, HP_LOG,           1e-5,  0.1),
+    HP_D(gae_lambda,        HP_LOG_ONE_MINUS, 0.0,   0.999),
     HP_I(adam_batch,        8,                512),
     HP_I(rl_n_step,         1,                PBT_N_STEP_MAX),
     HP_I(bptt_steps,        1,                PBT_BPTT_MAX),
@@ -115,7 +116,7 @@ static void hp_apply_center_edits(arena* a){
 static void update_hp_metrics(arena* a){
     int hunter_tribes = sim_hunter_sippen(&a->cfg);
     int prey_tribes = sim_sippen_count(&a->cfg, a->count_agents_base - a->cfg.hunter_count);
-    double std_sum = 0.0, lr_sum = 0.0, n_sum = 0.0, h_sum = 0.0, l_sum = 0.0, m_sum = 0.0;
+    double std_sum = 0.0, lr_sum = 0.0, n_sum = 0.0, h_sum = 0.0, l_sum = 0.0, m_sum = 0.0, lambda_sum = 0.0, ev_sum = 0.0;
     int count = 0;
     for(int s = 0; s < 2 * SIPPEN_MAX; s++){
         bool used = s < SIPPEN_MAX ? s < hunter_tribes : s - SIPPEN_MAX < prey_tribes;
@@ -123,6 +124,8 @@ static void update_hp_metrics(arena* a){
         std_sum += a->tribe_hp[s].action_std;
         lr_sum += a->tribe_hp[s].actor_lr;
         n_sum += a->tribe_hp[s].rl_n_step;
+        lambda_sum += a->tribe_hp[s].gae_lambda;
+        ev_sum += a->critic_ev[s];
         h_sum += a->brains[s].L.hidden;
         l_sum += a->brains[s].L.layers;
         m_sum += a->brains[s].L.memory;
@@ -131,6 +134,8 @@ static void update_hp_metrics(arena* a){
     a->current_action_std = std_sum / count;
     a->mean_actor_lr = lr_sum / count;
     a->mean_n_step = n_sum / count;
+    a->mean_gae_lambda = lambda_sum / count;
+    a->mean_critic_ev = ev_sum / count;
     a->mean_hidden = h_sum / count;
     a->mean_layers = l_sum / count;
     a->mean_memory = m_sum / count;
@@ -145,19 +150,20 @@ void arena_free_history(arena* a){
     free(a->hist_h);
     free(a->hist_mean);
     free(a->hist_action);
+    free(a->hist_value);
     free(a->hist_reward);
     free(a->hist_terminal);
-    a->hist_input = a->hist_h = a->hist_mean = a->hist_action = a->hist_reward = NULL;
+    a->hist_input = a->hist_h = a->hist_mean = a->hist_action = a->hist_value = a->hist_reward = NULL;
     a->hist_terminal = NULL;
     a->hist_capacity = 0;
 }
 
-// Ring je Agent: Platz fuer ein volles BPTT-Fenster plus die N-1 Steps, deren Returns noch nicht komplett sind.
+// Ring je Agent: Platz fuer ein volles BPTT-Fenster plus die N Steps, deren GAE (N Rewards + Wert danach) noch fehlt.
 static bool alloc_history(arena* a){
     arena_free_history(a);
     int capacity = 0;
     for(int s = 0; s < 2 * SIPPEN_MAX; s++){
-        int need = a->tribe_hp[s].rl_n_step + a->tribe_hp[s].bptt_steps + 1;
+        int need = a->tribe_hp[s].rl_n_step + a->tribe_hp[s].bptt_steps + 2;
         if(need > capacity) capacity = need;
     }
     size_t rows = (size_t)a->max_live_agents * (size_t)capacity;
@@ -166,10 +172,11 @@ static bool alloc_history(arena* a){
     a->hist_h = malloc(sizeof(double) * rows * SIM_H_STRIDE);
     a->hist_mean = malloc(sizeof(double) * rows * NN_OUTPUT);
     a->hist_action = malloc(sizeof(double) * rows * NN_OUTPUT);
+    a->hist_value = malloc(sizeof(double) * rows);
     a->hist_reward = malloc(sizeof(double) * rows);
     a->hist_terminal = malloc(rows);
     if(a->hist_input == NULL || a->hist_h == NULL || a->hist_mean == NULL || a->hist_action == NULL
-       || a->hist_reward == NULL || a->hist_terminal == NULL){
+       || a->hist_value == NULL || a->hist_reward == NULL || a->hist_terminal == NULL){
         arena_free_history(a);
         return false;
     }
@@ -194,7 +201,10 @@ static double* chunk_scratch(size_t count){
 }
 
 // Trainiert die count aeltesten gespeicherten Steps des Agenten in einem BPTT-Durchlauf.
-// Lernsignal je Step: N-Step-Return G (ohne Bootstrap, es gibt keinen Critic) minus Baseline, normiert.
+// Actor-Critic: Advantage per GAE ueber hoechstens rl_n_step Steps, delta_k = r_k + gamma V(k+1) - V(k), gewichtet
+// mit (gamma lambda)^k; der Critic bootstrappt so alles jenseits des Fensters. Wie stark dem Critic vertraut wird,
+// regelt lambda (PBT: Sippen mit schwachem Critic fahren mit lambda nahe 1 besser). Ziel des Critics = Advantage + V.
+// Am Epochenende ohne Nachfolger wird V(k+1) durch V(k) ersetzt (abgeschnitten, nicht terminal).
 // Das Netz wird ab dem gespeicherten GRU-Zustand vor dem ersten Step neu durchgerechnet.
 static void train_chunk(arena* a, int i, int count){
     int slot = sim_brain_slot(a, i);
@@ -206,32 +216,61 @@ static void train_chunk(arena* a, int i, int count){
     }
     int I = a->layout.input;
     int t0 = a->hist_first[i];
-    double* inputs = chunk_scratch((size_t)count * (size_t)(I + NN_OUTPUT));
+    double* inputs = chunk_scratch((size_t)count * (size_t)(I + NN_NET_OUTPUT + 1));
     double* d_output = inputs + (size_t)count * (size_t)I;
+    double* targets = d_output + (size_t)count * NN_NET_OUTPUT;
     agent_advantage_scale* scale = &a->advantage_scale[i];
+    agent_train_stats* stats = &a->train_stats[i];
+    double gamma = hp->rl_gamma;
+    double gl = hp->rl_gamma * hp->gae_lambda;
 
     for(int k = 0; k < count; k++){
         int t = t0 + k;
-        double ret = 0.0, discount = 1.0;
+        size_t row = hist_row(a, i, t);
+        double v_t = a->hist_value[row];
+        double gae = 0.0, weight = 1.0;
         for(int j = 0; j < hp->rl_n_step && t + j < a->hist_next[i]; j++){
-            size_t row = hist_row(a, i, t + j);
-            ret += discount * a->hist_reward[row];
-            if(a->hist_terminal[row]) break;
-            discount *= hp->rl_gamma;
+            size_t rj = hist_row(a, i, t + j);
+            bool terminal = a->hist_terminal[rj];
+            double v_next = terminal ? 0.0 : (t + j + 1 < a->hist_next[i] ? a->hist_value[hist_row(a, i, t + j + 1)] : a->hist_value[rj]);
+            gae += weight * (a->hist_reward[rj] + gamma * v_next - a->hist_value[rj]);
+            weight *= gl;
+            if(terminal) break;
         }
-        // Anfangs ein normales Mittel, danach gleitend: sonst haengt der Massstab tausende Steps am Startwert.
+        double advantage = gae;
+        if(!a->cfg.use_critic){
+            // Ohne Critic (Vergleich): N-Step-Return ohne Bootstrap minus gleitendes Mittel je Agent.
+            double ret = 0.0, discount = 1.0;
+            for(int j = 0; j < hp->rl_n_step && t + j < a->hist_next[i]; j++){
+                size_t rj = hist_row(a, i, t + j);
+                ret += discount * a->hist_reward[rj];
+                if(a->hist_terminal[rj]) break;
+                discount *= gamma;
+            }
+            double rate_b = 1.0 / (double)(scale->count + 1);
+            if(rate_b < hp->advantage_ema) rate_b = hp->advantage_ema;
+            advantage = ret - scale->baseline;
+            scale->baseline += rate_b * advantage;
+        }
+        double target = advantage + v_t;
+        targets[k] = target;
+        stats->value_err2 += (target - v_t) * (target - v_t);
+        stats->target_sum += target;
+        stats->target_sq += target * target;
+        stats->value_sum += v_t;
+        stats->adv_abs += fabs(advantage);
+
+        // Massstab: anfangs ein normales Mittel der Quadrate, danach gleitend.
         double rate = 1.0 / (double)(++scale->count);
         if(rate < hp->advantage_ema) rate = hp->advantage_ema;
-        double advantage = ret - scale->baseline;
-        scale->baseline += rate * advantage;
         scale->mean_square += rate * (advantage * advantage - scale->mean_square);
         double adv = clamp(advantage / sqrt(scale->mean_square + 1e-8), -a->cfg.advantage_clip, a->cfg.advantage_clip);
 
-        size_t row = hist_row(a, i, t);
         memcpy(inputs + (size_t)k * (size_t)I, a->hist_input + row * (size_t)I, sizeof(double) * (size_t)I);
         const double* mean = a->hist_mean + row * NN_OUTPUT;
         const double* action = a->hist_action + row * NN_OUTPUT;
-        double* d = d_output + (size_t)k * NN_OUTPUT;
+        double* d = d_output + (size_t)k * NN_NET_OUTPUT;
+        d[NN_VALUE] = 0.0;
         // Policy-Gradient eines Gauss-Aktors, mit std^2 skaliert: -A * z, z = normierte Exploration.
         double std = a->agent_action_std[i];
         for(int o = 0; o < NN_OUTPUT; o++){
@@ -249,7 +288,7 @@ static void train_chunk(arena* a, int i, int count){
         a->train_stats[i].updates++;
     }
     const double* h0 = a->hist_h + hist_row(a, i, t0) * SIM_H_STRIDE;
-    nn_bptt(brain, &a->actor_grad[i], count, inputs, h0, d_output, hp->grad_clip);
+    nn_bptt(brain, &a->actor_grad[i], count, inputs, h0, d_output, a->cfg.use_critic ? targets : NULL, a->cfg.critic_coef, hp->grad_clip);
     a->hist_first[i] += count;
 }
 
@@ -263,12 +302,16 @@ static void train_remaining(arena* a, int i){
 
 // Traegt die Gradienten aller Agenten in die Netze ihrer Sippen ein und macht dort einen Adam-Schritt, sobald
 // die Batch-Groesse der Sippe erreicht ist (flush_all: immer, damit am Epochenende nichts liegen bleibt).
-// Laeuft ausserhalb der OpenMP-Schleifen: nur hier aendern sich die Gewichte.
+// Nur hier aendern sich die Gewichte. Parallel je Sippe: jede Sippe sammelt die Gradienten ihrer Agenten
+// (jeder Agent gehoert zu genau einer Sippe, es gibt also keine gemeinsamen Schreibzugriffe).
 static void apply_gradients(arena* a, bool flush_all){
-    for(int i = 0; i < a->count_agents; i++){
-        if(a->actor_grad[i].g != NULL) adam_collect(&a->actor_adam[sim_brain_slot(a, i)], &a->actor_grad[i]);
-    }
+    #pragma omp parallel for schedule(dynamic, 1) if(a->count_agents >= OMP_MIN_AGENTS)
     for(int s = 0; s < 2 * SIPPEN_MAX; s++){
+        for(int i = 0; i < a->count_agents; i++){
+            if(a->actor_grad[i].g != NULL && a->actor_grad[i].count > 0 && sim_brain_slot(a, i) == s){
+                adam_collect(&a->actor_adam[s], &a->actor_grad[i]);
+            }
+        }
         const tribe_hparams* hp = &a->tribe_hp[s];
         if(flush_all || a->actor_adam[s].batch_count >= hp->adam_batch){
             adam_flush(&a->brains[s], &a->actor_adam[s], hp->actor_lr, hp->adam_beta1, hp->adam_beta2, a->cfg.adam_eps);
@@ -367,6 +410,7 @@ static void record_training_step(arena* a){
         memcpy(a->hist_h + row * SIM_H_STRIDE, a->step_h_prev + (size_t)i * SIM_H_STRIDE, sizeof(double) * SIM_H_STRIDE);
         memcpy(a->hist_mean + row * NN_OUTPUT, a->step_mean[i], sizeof(double) * NN_OUTPUT);
         memcpy(a->hist_action + row * NN_OUTPUT, a->step_action[i], sizeof(double) * NN_OUTPUT);
+        a->hist_value[row] = a->step_mean[i][NN_VALUE];
         a->hist_reward[row] = a->step_reward[i] + a->step_shaping[i];
         a->hist_terminal[row] = terminal;
         a->hist_next[i]++;
@@ -374,9 +418,9 @@ static void record_training_step(arena* a){
         if(terminal){
             train_remaining(a, i);
         } else {
-            // Step t ist trainierbar, sobald seine N Rewards da sind; trainiert wird in vollen BPTT-Fenstern.
+            // Step t ist trainierbar, sobald seine N Rewards und der Wert danach da sind; in vollen BPTT-Fenstern.
             const tribe_hparams* hp = &a->tribe_hp[sim_brain_slot(a, i)];
-            while(a->hist_next[i] - hp->rl_n_step - a->hist_first[i] + 1 >= hp->bptt_steps) train_chunk(a, i, hp->bptt_steps);
+            while(a->hist_next[i] - hp->rl_n_step - a->hist_first[i] >= hp->bptt_steps) train_chunk(a, i, hp->bptt_steps);
         }
     }
     apply_gradients(a, false);
@@ -498,6 +542,7 @@ static bool evolve_group(arena* a, char group, int agent_first, int count, int s
             a->tribe_hp[target] = a->tribe_hp[source];
         }
         adam_copy(&a->actor_adam[target], &a->actor_adam[source]);
+        a->critic_ev[target] = a->critic_ev[source];
         hp_perturb(&a->tribe_hp[target], a->cfg.pbt_perturb);
         if(mutate) mutate_brain(&a->brains[target], a->tribe_hp[target].mutation_strength);
         add_evolution_event(a, group, crossed ? 'X' : (mutate ? 'M' : 'C'), target, source, fit[sippen - 1 - k] / samples, fit[r] / samples);
@@ -543,12 +588,8 @@ void arena_set_net_shape(arena* a, int hidden, int layers, int memory, bool net2
         a->hunter_hof.count = 0;
         a->prey_hof.count = 0;
     }
-    // Private Klon-Gehirne werden bei der naechsten Teilung neu aus dem Eltern-Netz kopiert,
-    // Gradienten-Puffer bei Bedarf neu angelegt.
-    for(int i = 0; i < MAX_COUNT_AGENTS; i++){
-        nn_free(&a->agent_own_brains[i]);
-        grad_free(&a->actor_grad[i]);
-    }
+    // Gradienten-Puffer werden bei Bedarf neu angelegt.
+    for(int i = 0; i < MAX_COUNT_AGENTS; i++) grad_free(&a->actor_grad[i]);
     arena_free_history(a);
     a->layout = to;
     update_hp_metrics(a);
@@ -568,7 +609,7 @@ static bool mutate_architecture(arena* a, int slot){
     for(int pass = 0; pass < 2 && count == 0; pass++, shrink = !shrink){
         if(!shrink){
             if(width_ok && H < a->cfg.grow_max_hidden){ options[count][0] = H + hstep < a->cfg.grow_max_hidden ? H + hstep : a->cfg.grow_max_hidden; options[count][1] = LY; options[count][2] = M; count++; }
-            if(LY < NN_MAX_LAYERS){ options[count][0] = H; options[count][1] = LY + 1; options[count][2] = M; count++; }
+            if(LY < a->cfg.grow_max_layers){ options[count][0] = H; options[count][1] = LY + 1; options[count][2] = M; count++; }
             if(M < a->cfg.grow_max_memory){ options[count][0] = H; options[count][1] = LY; options[count][2] = M + mstep < a->cfg.grow_max_memory ? M + mstep : a->cfg.grow_max_memory; count++; }
         } else {
             if(width_ok && H > 2){ options[count][0] = H - hstep > 2 ? H - hstep : 2; options[count][1] = LY; options[count][2] = M; count++; }
@@ -594,7 +635,7 @@ static bool grow_all(arena* a){
         } else if(kind == 1 && M < a->cfg.grow_max_memory){
             m = M + a->cfg.grow_memory_step;
             if(m > a->cfg.grow_max_memory) m = a->cfg.grow_max_memory;
-        } else if(kind == 2 && LY < NN_MAX_LAYERS){
+        } else if(kind == 2 && LY < a->cfg.grow_max_layers){
             l = LY + 1;
         }
         if(h != H || l != LY || m != M){
@@ -659,6 +700,28 @@ static void record_anchor_result(arena* a, int group, double value){
     else if(a->cfg.grow_on_plateau && grow_all(a)) a->last_epoch_grew = true;
 }
 
+// Explained Variance des Critics je Sippe (Anzeige): 1 - Var(Ziel - V) / Var(Ziel). 1 = perfekt, 0 = nicht
+// besser als ein konstanter Wert, negativ = schlechter.
+static void update_critic_stats(arena* a){
+    double err2[2 * SIPPEN_MAX] = {0.0}, sum[2 * SIPPEN_MAX] = {0.0}, sq[2 * SIPPEN_MAX] = {0.0};
+    long long n[2 * SIPPEN_MAX] = {0};
+    for(int i = 0; i < a->count_agents; i++){
+        if(a->agent_frozen[i] || a->train_stats[i].updates == 0) continue;
+        int s = sim_brain_slot(a, i);
+        err2[s] += a->train_stats[i].value_err2;
+        sum[s] += a->train_stats[i].target_sum;
+        sq[s] += a->train_stats[i].target_sq;
+        n[s] += a->train_stats[i].updates;
+    }
+    for(int s = 0; s < 2 * SIPPEN_MAX; s++){
+        if(n[s] < 100) continue;
+        double mean = sum[s] / (double)n[s];
+        double var = sq[s] / (double)n[s] - mean * mean;
+        if(var < 1e-12) continue;
+        a->critic_ev[s] = 1.0 - (err2[s] / (double)n[s]) / var;
+    }
+}
+
 static void end_training_epoch(arena* a, int epoch){
     #pragma omp parallel for schedule(dynamic, OMP_CHUNK) if(a->count_agents >= OMP_MIN_AGENTS)
     for(int i = 0; i < a->count_agents; i++){
@@ -672,6 +735,7 @@ static void end_training_epoch(arena* a, int epoch){
         a->agents[i].brain = &a->brains[sim_brain_slot(a, i)];
     }
     if(a->last_epoch_rl_updates > 0) a->last_epoch_actor_loss /= (double)a->last_epoch_rl_updates;
+    update_critic_stats(a);
 
     int prey_count = a->count_agents_base - a->cfg.hunter_count;
     bool hunters_learned = a->last_epoch_steps > 0 && a->last_epoch_kind != EPOCH_HOF_HUNTERS && a->last_epoch_kind != EPOCH_ANCHOR_HUNTERS;
@@ -717,6 +781,7 @@ void arena_init_training(arena* a){
     for(int s = 0; s < 2 * SIPPEN_MAX; s++){
         adam_alloc(&a->actor_adam[s], a->brains[s].L.param_count);
         hp_init_tribe(&a->tribe_hp[s], &a->cfg);
+        a->critic_ev[s] = 0.0;
     }
     a->hp_center = a->cfg;
     for(int i = 0; i < MAX_COUNT_AGENTS; i++) a->agent_action_std[i] = a->tribe_hp[sim_brain_slot(a, i)].action_std;

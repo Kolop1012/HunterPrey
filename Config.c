@@ -41,7 +41,8 @@ static const cfg_param cfg_params[] = {
     // Vermehrung / Evolution
     CFG_I(prey_split_steps,        "Prey-Teilung nach Steps (0=aus)", CFG_LIVE,    0.0, CFG_NO_MAX, DEF_PREY_SPLIT_STEPS),
     CFG_D(prey_offspring_bonus,    "Nachkommen-Bonus (Fitness)",      CFG_LIVE,    0.0, CFG_NO_MAX, DEF_PREY_OFFSPRING_BONUS),
-    CFG_I(sippen_min_agents,       "Min. Agenten pro Sippe",          CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_SIPPEN_MIN_AGENTS),
+    CFG_I(sippen_min_agents,       "Min. Preys pro Sippe",            CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_SIPPEN_MIN_AGENTS),
+    CFG_I(hunter_sippen_min,       "Min. Hunter pro Sippe",           CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_HUNTER_SIPPEN_MIN),
     CFG_I(stichproben_groesse,     "Epochen pro Generation",          CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_STICHPROBEN_GROESSE),
     CFG_D(merz_faktor,             "Merz-Faktor",                     CFG_EPOCH,   0.0, 1.0, DEF_MERZ_FAKTOR),
     CFG_D(mutation_strength,       "Mutations-Staerke (PBT-Start)",   CFG_EPOCH,   0.0, 0.1, DEF_MUTATION_STRENGTH),
@@ -64,6 +65,7 @@ static const cfg_param cfg_params[] = {
     CFG_I(grow_memory_step,        "Wachstum GRU +",                  CFG_LIVE,    0.0, NN_MAX_MEMORY, DEF_GROW_MEMORY_STEP),
     CFG_I(grow_max_hidden,         "Encoder-Breite max.",             CFG_LIVE,    1.0, NN_MAX_HIDDEN, DEF_GROW_MAX_HIDDEN),
     CFG_I(grow_max_memory,         "GRU-Breite max.",                 CFG_LIVE,    1.0, NN_MAX_MEMORY, DEF_GROW_MAX_MEMORY),
+    CFG_I(grow_max_layers,         "Encoder-Schichten max.",          CFG_LIVE,    1.0, NN_MAX_LAYERS, DEF_GROW_MAX_LAYERS),
     CFG_B(grow_on_plateau,         "Wachsen bei Plateau",             CFG_LIVE,    DEF_GROW_ON_PLATEAU),
     CFG_B(pbt_architecture,        "PBT Netz-Architektur (ohne Checkpoints)", CFG_RESTART, DEF_PBT_ARCHITECTURE),
     CFG_D(arch_mutation_prob,      "Form-Mutation je Kopie",          CFG_LIVE,    0.0, 1.0, DEF_ARCH_MUTATION_PROB),
@@ -72,7 +74,11 @@ static const cfg_param cfg_params[] = {
     CFG_I(plateau_window,          "Plateau-Fenster (Anker-Tests)",   CFG_LIVE,    2.0, 64.0, DEF_PLATEAU_WINDOW),
     CFG_D(plateau_min_gain,        "Plateau: min. Fortschritt",       CFG_LIVE,    0.0, 1.0, DEF_PLATEAU_MIN_GAIN),
     // RL; (PBT-Start) = Startwert, jede Sippe mutiert ihre eigene Kopie
-    CFG_I(rl_n_step,               "N-Step Horizont (PBT-Start)",     CFG_EPOCH,   1.0, PBT_N_STEP_MAX, DEF_RL_N_STEP),
+    CFG_I(rl_n_step,               "GAE-Fenster (PBT-Start)",         CFG_EPOCH,   1.0, PBT_N_STEP_MAX, DEF_RL_N_STEP),
+    CFG_D(gae_lambda,              "GAE-Lambda (PBT-Start)",          CFG_EPOCH,   0.0, 1.0, DEF_GAE_LAMBDA),
+    CFG_D(critic_coef,             "Critic-Gewicht",                  CFG_LIVE,    0.0, 10.0, DEF_CRITIC_COEF),
+    CFG_B(use_critic,              "Critic benutzen",                 CFG_LIVE,    0.0),
+    CFG_B(sticky_slots,            "Feste Nachbar-Slots",             CFG_LIVE,    0.0),
     CFG_I(bptt_steps,              "BPTT-Fenster (PBT-Start)",        CFG_EPOCH,   1.0, PBT_BPTT_MAX, DEF_BPTT_STEPS),
     CFG_D(rl_gamma,                "RL Gamma (PBT-Start)",            CFG_EPOCH,   0.5, 0.9999, DEF_RL_GAMMA),
     CFG_D(actor_lr,                "Lernrate (PBT-Start)",            CFG_EPOCH,   1e-6, 0.1, DEF_ACTOR_LR),
@@ -188,6 +194,7 @@ void cfg_validate(sim_config* cfg){
     if(cfg->rl_n_step > cfg->max_steps_per_epoch) cfg->rl_n_step = cfg->max_steps_per_epoch;
     if(cfg->grow_max_hidden < cfg->nn_hidden && !cfg->everything_mode) cfg->grow_max_hidden = cfg->nn_hidden;
     if(cfg->grow_max_memory < cfg->nn_memory) cfg->grow_max_memory = cfg->nn_memory;
+    if(cfg->grow_max_layers < cfg->nn_layers) cfg->grow_max_layers = cfg->nn_layers;
 }
 
 bool cfg_load_file(sim_config* cfg, const char* path){

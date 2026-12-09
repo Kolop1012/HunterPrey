@@ -1,3 +1,4 @@
+#include <omp.h>
 // Headless-Lerncheck (kein Fenster, keine Prompts):
 //   gcc -O3 -march=native -fopenmp headless_check.c Simulation.c Training.c NeuralLogic.c Config.c Persistence.c -o headless_check.exe
 // Argumente: everything (Everything-Mode, cap 100), epochs=N, grow=N (Wachstum alle N Epochen, 0 = aus),
@@ -13,6 +14,33 @@
 #include "NeuralLogic.h"
 #include "Simulation.h"
 #include "Training.h"
+
+// Benchmark gegen feste Gegner (keine Lernschritte, keine Teilung): mittlerer Anteil lebender Preys ueber
+// max_steps_per_epoch Steps, gemittelt ueber episodes Durchlaeufe mit festen Seeds.
+static double benchmark(arena* a, int scripted_group, int episodes){
+    int split = a->cfg.prey_split_steps;
+    a->cfg.prey_split_steps = 0;
+    a->scripted[scripted_group] = true;
+    double total = 0.0;
+    for(int ep = 0; ep < episodes; ep++){
+        srand(1000 + ep);
+        reset_simulation(a);
+        for(int i = 0; i < a->count_agents; i++){
+            a->agents[i].brain = &a->brains[sim_brain_slot(a, i)];
+            a->agent_action_std[i] = 0.0;   // ohne Explorationsrauschen: gemessen wird die Strategie selbst
+        }
+        double alive = 0.0;
+        for(int t = 0; t < a->cfg.max_steps_per_epoch; t++){
+            if(a->alive_prey > 0) simulation_step(a);
+            alive += (double)a->alive_prey / (double)a->initial_prey_count;
+        }
+        total += alive / (double)a->cfg.max_steps_per_epoch;
+    }
+    a->scripted[scripted_group] = false;
+    a->cfg.prey_split_steps = split;
+    a->count_agents = a->count_agents_base;
+    return total / (double)episodes;
+}
 
 int main(int argc, char** argv){
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -45,7 +73,14 @@ int main(int argc, char** argv){
         }
         if(strncmp(argv[i], "grow=", 5) == 0) cfg.grow_every_epochs = atoi(argv[i] + 5);
     }
-    srand(7);
+    unsigned seed = 7;
+    for(int i = 1; i < argc; i++){
+        if(strncmp(argv[i], "seed=", 5) == 0) seed = (unsigned)atoi(argv[i] + 5);
+    }
+    srand(seed);
+    double t_start = omp_get_wtime();
+    double last_catch = 0.0, last_born = 0.0, last_steps = 0.0, last_hunter = 0.0;
+    int last_n = 0;
     arena* a = arena_create(&cfg);
     if(a == NULL){
         printf("arena_create fehlgeschlagen\n");
@@ -59,6 +94,28 @@ int main(int argc, char** argv){
             while(arena_epoch_running(a)) arena_epoch_step(a);
         }
         arena_epoch_end(a, e + 1);
+        if(getenv("CRITIC_DIAG") != NULL){
+            // je Gruppe: Explained Variance, mittleres V, Mittel/Streuung der Ziele, mittlerer |Advantage|
+            for(int g = 0; g < 2; g++){
+                double err2 = 0, sum = 0, sq = 0, vs = 0, aa = 0; long long n = 0;
+                for(int i = 0; i < a->count_agents; i++){
+                    if(sim_is_hunter(a, i) != (g == 0)) continue;
+                    err2 += a->train_stats[i].value_err2; sum += a->train_stats[i].target_sum; sq += a->train_stats[i].target_sq;
+                    vs += a->train_stats[i].value_sum; aa += a->train_stats[i].adv_abs; n += a->train_stats[i].updates;
+                }
+                if(n == 0) continue;
+                double mean = sum / n, var = sq / n - mean * mean;
+                printf("E%3d %s kind=%d EV=%6.2f V=%7.3f Ziel=%7.3f sd=%6.3f |A|=%6.3f rmse=%6.3f\n", e + 1, g == 0 ? "H" : "P",
+                       (int)a->last_epoch_kind, 1.0 - (err2 / n) / var, vs / n, mean, sqrt(var > 0 ? var : 0), aa / n, sqrt(err2 / n));
+            }
+        }
+        if(e >= cfg.epochs - 50 && a->last_epoch_kind == EPOCH_NORMAL){
+            last_catch += a->last_epoch_catch_fraction;
+            last_born += a->last_epoch_born_prey;
+            last_steps += a->last_epoch_steps;
+            last_hunter += a->last_epoch_hunter_avg;
+            last_n++;
+        }
         for(int k = 0; k < a->evolution_event_count; k++){
             if(a->evolution_events[k].type == 'X') crossovers++;
         }
@@ -72,6 +129,18 @@ int main(int argc, char** argv){
         }
     }
 
+    if(last_n > 0){
+        printf("Letzte 50 Epochen (normale, n=%d): Fangquote %.1f%% | Geborene Preys %.1f | Steps %.0f | Hunter-Score %.3f\n",
+               last_n, 100.0 * last_catch / last_n, last_born / last_n, last_steps / last_n, last_hunter / last_n);
+    }
+    double hunter_bench = 1.0 - benchmark(a, 1, 5);
+    double prey_bench = benchmark(a, 0, 5);
+    printf("Benchmark Hunter vs. Skript-Preys (hoeher = besser): %.3f\n", hunter_bench);
+    printf("Benchmark Preys vs. Skript-Hunter (hoeher = besser): %.3f\n", prey_bench);
+    a->scripted[0] = true;
+    printf("Referenz Skript vs. Skript: Hunter %.3f | Preys %.3f\n", 1.0 - benchmark(a, 1, 5), benchmark(a, 1, 5));
+    a->scripted[0] = false;
+    printf("Laufzeit: %.0f s\n", omp_get_wtime() - t_start);
     double hunter_cos = 0.0, prey_cos = 0.0;
     int hunter_n = 0, prey_n = 0;
     for(int i = 0; i < a->count_agents; i++){
@@ -111,12 +180,9 @@ int main(int argc, char** argv){
     printf("Richtungs-Cosinus: Hunter %.3f (n=%d) | Prey %.3f (n=%d)\n",
            hunter_n > 0 ? hunter_cos / hunter_n : 0.0, hunter_n,
            prey_n > 0 ? prey_cos / prey_n : 0.0, prey_n);
-    int own = 0;
-    for(int i = 0; i < MAX_COUNT_AGENTS; i++){
-        if(a->agent_own_brains[i].p != NULL) own++;
-    }
     printf("Crossover-Kinder (Sippen): %d | Hunter-Sippen: %d\n", crossovers, sim_hunter_sippen(&a->cfg));
-    printf("Private Klon-Gehirne: %d | Geborene Preys letzte Epoche: %d\n", own, a->last_epoch_born_prey);
+    printf("Geborene Preys letzte Epoche: %d | Critic: Expl. Var. %.3f, Lambda %.3f\n",
+           a->last_epoch_born_prey, a->mean_critic_ev, a->mean_gae_lambda);
     for(int s = 0; s < 2 * SIPPEN_MAX; s++){
         const tribe_hparams* hp = &a->tribe_hp[s];
         printf("Sippe %d: Netz %dx%d GRU %d | LR %.2e  Beta1 %.3f  Gamma %.4f  STD %.3f  N-Step %d  BPTT %d  Batch %d\n",
