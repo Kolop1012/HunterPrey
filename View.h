@@ -21,7 +21,7 @@ typedef struct arena arena;
 #define DASH_PREY       RGB(84, 160, 255)
 #define DASH_RECORD     RGB(255, 209, 102)
 #define DASH_ACTOR      RGB(165, 130, 255)
-#define DASH_CRITIC     RGB(255, 107, 129)
+#define DASH_PBT        RGB(255, 107, 129)
 #define DASH_UPDATES    RGB(46, 213, 190)
 #define DASH_STEPS      RGB(120, 224, 143)
 #define DASH_STD        RGB(254, 202, 87)

@@ -37,14 +37,14 @@ static const cfg_param cfg_params[] = {
     // Zeitplan
     CFG_I(start_steps_per_epoch,   "Steps Epoche 1",                  CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_START_STEPS_PER_EPOCH),
     CFG_I(max_steps_per_epoch,     "Max Steps pro Epoche",            CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_MAX_STEPS_PER_EPOCH),
-    CFG_I(action_std_cutoff_epoch, "Action-STD Cutoff Epoche",        CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_ACTION_STD_CUTOFF_EPOCH),
+    CFG_I(step_ramp_epochs,        "Step-Limit waechst bis Epoche",   CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_STEP_RAMP_EPOCHS),
     // Vermehrung / Evolution
     CFG_I(prey_split_steps,        "Prey-Teilung nach Steps (0=aus)", CFG_LIVE,    0.0, CFG_NO_MAX, DEF_PREY_SPLIT_STEPS),
     CFG_D(prey_offspring_bonus,    "Nachkommen-Bonus (Fitness)",      CFG_LIVE,    0.0, CFG_NO_MAX, DEF_PREY_OFFSPRING_BONUS),
     CFG_I(sippen_min_agents,       "Min. Agenten pro Sippe",          CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_SIPPEN_MIN_AGENTS),
     CFG_I(stichproben_groesse,     "Epochen pro Generation",          CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_STICHPROBEN_GROESSE),
     CFG_D(merz_faktor,             "Merz-Faktor",                     CFG_EPOCH,   0.0, 1.0, DEF_MERZ_FAKTOR),
-    CFG_D(mutation_strength,       "Mutations-Staerke",               CFG_EPOCH,   0.0, CFG_NO_MAX, DEF_MUTATION_STRENGTH),
+    CFG_D(mutation_strength,       "Mutations-Staerke (PBT-Start)",   CFG_EPOCH,   0.0, 0.1, DEF_MUTATION_STRENGTH),
     CFG_D(hof_epoch_probability,   "HOF-Epochen Anteil",              CFG_EPOCH,   0.0, 1.0, DEF_HOF_EPOCH_PROBABILITY),
     // Rewards
     CFG_D(step_reward,             "Step-Reward",                     CFG_LIVE,    0.0, CFG_NO_MAX, DEF_STEP_REWARD),
@@ -55,26 +55,33 @@ static const cfg_param cfg_params[] = {
     CFG_I(assist_cap,              "Assist-Deckel",                   CFG_LIVE,    0.0, CFG_NO_MAX, DEF_ASSIST_CAP),
     CFG_D(wall_penalty,            "Wand-Strafe",                     CFG_LIVE,    0.0, CFG_NO_MAX, DEF_WALL_PENALTY),
     CFG_D(shaping_reward,          "Shaping-Reward (0=aus)",          CFG_LIVE,    0.0, CFG_NO_MAX, DEF_SHAPING_REWARD),
-    // Netz / RL
-    CFG_I(nn_hidden,               "Neuronen pro Hidden Layer",       CFG_RESTART, 1.0, NN_MAX_INPUT, DEF_NN_HIDDEN),
-    CFG_I(nn_layers,               "Anzahl Hidden Layer",             CFG_RESTART, 1.0, NN_MAX_LAYERS, DEF_NN_LAYERS),
-    CFG_I(rl_n_step,               "N-Step Backpropagation",          CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_RL_N_STEP),
-    CFG_D(rl_gamma,                "RL Gamma",                        CFG_LIVE,    0.0, 1.0, DEF_RL_GAMMA),
-    CFG_D(actor_lr,                "Actor Lernrate",                  CFG_LIVE,    0.0, CFG_NO_MAX, DEF_ACTOR_LR),
-    CFG_D(critic_lr,               "Critic Lernrate",                 CFG_LIVE,    0.0, CFG_NO_MAX, DEF_CRITIC_LR),
-    CFG_I(adam_batch,              "Adam Batch-Groesse",              CFG_LIVE,    1.0, CFG_NO_MAX, DEF_ADAM_BATCH),
-    CFG_D(adam_beta1,              "Adam Beta1",                      CFG_LIVE,    0.0, 1.0, DEF_ADAM_BETA1),
-    CFG_D(adam_beta2,              "Adam Beta2",                      CFG_LIVE,    0.0, 1.0, DEF_ADAM_BETA2),
+    // Netz: Encoder -> GRU -> Output, Wachstum per Net2Net
+    CFG_I(nn_hidden,               "Encoder-Breite (Start)",          CFG_RESTART, 1.0, NN_MAX_INPUT, DEF_NN_HIDDEN),
+    CFG_I(nn_layers,               "Encoder-Schichten",               CFG_RESTART, 1.0, NN_MAX_LAYERS, DEF_NN_LAYERS),
+    CFG_I(nn_memory,               "GRU-Breite (Start)",              CFG_RESTART, 1.0, NN_MAX_MEMORY, DEF_NN_MEMORY),
+    CFG_I(grow_every_epochs,       "Wachstum alle N Epochen (0=aus)", CFG_LIVE,    0.0, CFG_NO_MAX, DEF_GROW_EVERY_EPOCHS),
+    CFG_I(grow_hidden_step,        "Wachstum Encoder +",              CFG_LIVE,    0.0, NN_MAX_HIDDEN, DEF_GROW_HIDDEN_STEP),
+    CFG_I(grow_memory_step,        "Wachstum GRU +",                  CFG_LIVE,    0.0, NN_MAX_MEMORY, DEF_GROW_MEMORY_STEP),
+    CFG_I(grow_max_hidden,         "Encoder-Breite max.",             CFG_LIVE,    1.0, NN_MAX_HIDDEN, DEF_GROW_MAX_HIDDEN),
+    CFG_I(grow_max_memory,         "GRU-Breite max.",                 CFG_LIVE,    1.0, NN_MAX_MEMORY, DEF_GROW_MAX_MEMORY),
+    // RL; (PBT-Start) = Startwert, jede Sippe mutiert ihre eigene Kopie
+    CFG_I(rl_n_step,               "N-Step Horizont (PBT-Start)",     CFG_EPOCH,   1.0, PBT_N_STEP_MAX, DEF_RL_N_STEP),
+    CFG_I(bptt_steps,              "BPTT-Fenster (PBT-Start)",        CFG_EPOCH,   1.0, PBT_BPTT_MAX, DEF_BPTT_STEPS),
+    CFG_D(rl_gamma,                "RL Gamma (PBT-Start)",            CFG_EPOCH,   0.5, 0.9999, DEF_RL_GAMMA),
+    CFG_D(actor_lr,                "Lernrate (PBT-Start)",            CFG_EPOCH,   1e-6, 0.1, DEF_ACTOR_LR),
+    CFG_I(adam_batch,              "Adam Batch (PBT-Start)",          CFG_EPOCH,   8.0, 512.0, DEF_ADAM_BATCH),
+    CFG_D(adam_beta1,              "Adam Beta1 (PBT-Start)",          CFG_EPOCH,   0.0, 0.999, DEF_ADAM_BETA1),
+    CFG_D(adam_beta2,              "Adam Beta2 (PBT-Start)",          CFG_EPOCH,   0.9, 0.99999, DEF_ADAM_BETA2),
     CFG_D(adam_eps,                "Adam Epsilon",                    CFG_LIVE,    0.0, CFG_NO_MAX, DEF_ADAM_EPS),
-    CFG_D(action_std,              "Action-STD Start",                CFG_EPOCH,   0.0, CFG_NO_MAX, DEF_ACTION_STD),
-    CFG_D(action_std_min,          "Action-STD ab Cutoff",            CFG_EPOCH,   0.0, CFG_NO_MAX, DEF_ACTION_STD_MIN),
-    CFG_D(value_clip,              "Value-Clip (Critic-Massstab)",    CFG_LIVE,    0.01, CFG_NO_MAX, DEF_VALUE_CLIP),
-    CFG_D(grad_clip,               "Gradienten-Clip",                 CFG_LIVE,    0.01, CFG_NO_MAX, DEF_GRAD_CLIP),
+    CFG_D(action_std,              "Action-STD (PBT-Start)",          CFG_EPOCH,   0.01, 1.0, DEF_ACTION_STD),
+    CFG_D(advantage_clip,          "Advantage-Clip",                  CFG_LIVE,    0.01, CFG_NO_MAX, DEF_ADVANTAGE_CLIP),
+    CFG_D(grad_clip,               "Gradienten-Clip (PBT-Start)",     CFG_EPOCH,   0.1, 100.0, DEF_GRAD_CLIP),
     CFG_D(output_init_scale,       "Output-Init-Skalierung",          CFG_LIVE,    0.0, CFG_NO_MAX, DEF_OUTPUT_INIT_SCALE),
     CFG_D(direction_reg,           "Richtungs-Regularisierer",        CFG_LIVE,    0.0, CFG_NO_MAX, DEF_DIRECTION_REG),
-    CFG_D(memory_reg,              "Memory-Regularisierer",           CFG_LIVE,    0.0, CFG_NO_MAX, DEF_MEMORY_REG),
-    CFG_D(advantage_ema,           "Advantage EMA",                   CFG_LIVE,    1e-6, CFG_NO_MAX, DEF_ADVANTAGE_EMA),
-    CFG_D(action_z_clip,           "Action-Z-Clip",                   CFG_LIVE,    0.01, CFG_NO_MAX, DEF_ACTION_Z_CLIP),
+    CFG_D(advantage_ema,           "Advantage EMA (PBT-Start)",       CFG_EPOCH,   1e-5, 0.1, DEF_ADVANTAGE_EMA),
+    CFG_D(action_z_clip,           "Action-Z-Clip (PBT-Start)",       CFG_EPOCH,   0.5, 10.0, DEF_ACTION_Z_CLIP),
+    CFG_D(pbt_perturb,             "PBT Mutationsfaktor",             CFG_LIVE,    1.0, 10.0, DEF_PBT_PERTURB),
+    CFG_D(pbt_init_spread,         "PBT Start-Streuung",              CFG_RESTART, 1.0, 100.0, DEF_PBT_INIT_SPREAD),
     // Regeln (zukuenftige Arena-Varianten)
     CFG_B(rule_cave,               "Regel: Hoehle",                   CFG_EPOCH,   0.0),
     CFG_B(rule_sexual_reproduction,"Regel: Sexuelle Fortpflanzung",   CFG_EPOCH,   0.0),
@@ -161,6 +168,8 @@ void cfg_validate(sim_config* cfg){
     }
     if(cfg->hunter_count >= cfg->count_agents) cfg->hunter_count = cfg->count_agents - 1;
     if(cfg->rl_n_step > cfg->max_steps_per_epoch) cfg->rl_n_step = cfg->max_steps_per_epoch;
+    if(cfg->grow_max_hidden < cfg->nn_hidden && !cfg->everything_mode) cfg->grow_max_hidden = cfg->nn_hidden;
+    if(cfg->grow_max_memory < cfg->nn_memory) cfg->grow_max_memory = cfg->nn_memory;
 }
 
 bool cfg_load_file(sim_config* cfg, const char* path){
@@ -171,6 +180,8 @@ bool cfg_load_file(sim_config* cfg, const char* path){
         char* eq = strchr(line, '=');
         if(line[0] == '#' || eq == NULL) continue;
         *eq = '\0';
+        // Alte Schluessel aus Presets/Configs vor dem GRU/PBT-Umbau weiter verstehen.
+        if(strcmp(line, "action_std_cutoff_epoch") == 0) strcpy(line, "step_ramp_epochs");
         const cfg_param* p = cfg_param_find(line);
         if(p == NULL) continue;
         double v;

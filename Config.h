@@ -6,13 +6,16 @@
 
 // ===== Compile-Zeit Grenzen (Array-Groessen, Fenster) =====
 #define MAX_COUNT_AGENTS 1900
-#define NN_INPUT       30
-#define NN_OUTPUT       6
-#define NN_INPUT_TAIL  10   // Anhang des Inputs: 4 Wand-Abstaende + 2 eigene Geschw. + 4 Memory
+#define NN_INPUT       26
+#define NN_OUTPUT       2   // Wunschgeschwindigkeit x/y (das Gedaechtnis steckt jetzt im GRU)
+#define NN_INPUT_TAIL   6   // Anhang des Inputs: 4 Wand-Abstaende + 2 eigene Geschw.
 #define NN_MAX_INPUT   (4 * MAX_COUNT_AGENTS + NN_INPUT_TAIL)  // groesster Input (Everything-Mode, cap = MAX)
 #define NN_MAX_HIDDEN  64
 #define NN_MAX_LAYERS   5
-#define SIPPEN_MAX      4
+#define NN_MAX_MEMORY  64   // groesste GRU-Breite
+#define PBT_N_STEP_MAX 32   // Obergrenze der (mutierten) N-Step-Laenge
+#define PBT_BPTT_MAX   32   // Obergrenze der (mutierten) BPTT-Fensterlaenge
+#define SIPPEN_MAX      8
 #define HOF_SIZE       32
 #define MAX_EPOCH_HISTORY 10000
 
@@ -51,7 +54,7 @@
 #define DEF_HUNTER_SIGHT_FACTOR     1.2
 #define DEF_START_STEPS_PER_EPOCH   50
 #define DEF_MAX_STEPS_PER_EPOCH     10000
-#define DEF_ACTION_STD_CUTOFF_EPOCH 500
+#define DEF_STEP_RAMP_EPOCHS        500
 #define DEF_PREY_SPLIT_STEPS        150    // 0 = aus
 #define DEF_PREY_OFFSPRING_BONUS    0.25
 #define DEF_SIPPEN_MIN_AGENTS       8
@@ -67,23 +70,29 @@
 #define DEF_ASSIST_CAP              4
 #define DEF_WALL_PENALTY            0.01
 #define DEF_SHAPING_REWARD          0.5
-#define DEF_NN_HIDDEN               28
-#define DEF_NN_LAYERS               3
-#define DEF_RL_N_STEP               3
+#define DEF_NN_HIDDEN               8      // Start klein, Net2Net laesst das Netz wachsen
+#define DEF_NN_LAYERS               2
+#define DEF_NN_MEMORY               8      // GRU-Einheiten (Start)
+#define DEF_GROW_EVERY_EPOCHS       100    // 0 = kein Wachstum
+#define DEF_GROW_HIDDEN_STEP        4
+#define DEF_GROW_MEMORY_STEP        4
+#define DEF_GROW_MAX_HIDDEN         64
+#define DEF_GROW_MAX_MEMORY         32
+#define DEF_PBT_PERTURB             1.25   // PBT-Explore: Faktor x1.25 oder /1.25
+#define DEF_PBT_INIT_SPREAD         2.0    // Startwerte je Sippe log-gleichverteilt in [Wert/2, Wert*2]
+#define DEF_RL_N_STEP               8      // ohne Critic der ganze Lern-Horizont (kein Bootstrap)
+#define DEF_BPTT_STEPS              8
 #define DEF_RL_GAMMA                0.99
 #define DEF_ACTOR_LR                0.001
-#define DEF_CRITIC_LR               0.001
 #define DEF_ADAM_BATCH              64
 #define DEF_ADAM_BETA1              0.9
 #define DEF_ADAM_BETA2              0.999
 #define DEF_ADAM_EPS                1e-8
 #define DEF_ACTION_STD              0.20
-#define DEF_ACTION_STD_MIN          0.20
-#define DEF_VALUE_CLIP              5.0
+#define DEF_ADVANTAGE_CLIP          5.0
 #define DEF_GRAD_CLIP               5.0
 #define DEF_OUTPUT_INIT_SCALE       0.1
 #define DEF_DIRECTION_REG           0.5
-#define DEF_MEMORY_REG              0.02
 #define DEF_ADVANTAGE_EMA           0.001
 #define DEF_ACTION_Z_CLIP           3.0
 #define DEF_SAVE_EVERY_EPOCHS       20
@@ -114,14 +123,14 @@ typedef struct sim_config{
     // Zeitplan
     int    start_steps_per_epoch;
     int    max_steps_per_epoch;
-    int    action_std_cutoff_epoch;
+    int    step_ramp_epochs;   // Step-Limit waechst linear bis zu dieser Epoche
     // Vermehrung / Evolution
     int    prey_split_steps;
     double prey_offspring_bonus;
     int    sippen_min_agents;
     int    stichproben_groesse;
     double merz_faktor;
-    double mutation_strength;
+    double mutation_strength;  // (PBT)
     double hof_epoch_probability;
     // Rewards
     double step_reward;
@@ -132,26 +141,34 @@ typedef struct sim_config{
     int    assist_cap;
     double wall_penalty;
     double shaping_reward;
-    // Netz / RL
-    int    nn_hidden;
-    int    nn_layers;
-    int    rl_n_step;
-    double rl_gamma;
-    double actor_lr;
-    double critic_lr;
-    int    adam_batch;
-    double adam_beta1;
-    double adam_beta2;
+    // Netz (Encoder -> GRU -> Output) und Wachstum (Net2Net)
+    int    nn_hidden;          // Start-Breite des Encoders
+    int    nn_layers;          // Encoder-Schichten
+    int    nn_memory;          // Start-Breite des GRU
+    int    grow_every_epochs;
+    int    grow_hidden_step;
+    int    grow_memory_step;
+    int    grow_max_hidden;
+    int    grow_max_memory;
+    // RL. Die mit (PBT) markierten Werte sind nur Startwerte: jede Sippe hat eigene Kopien
+    // (tribe_hparams), die die Evolution mutiert. Aendern im GUI setzt alle Sippen neu darauf.
+    int    rl_n_step;          // (PBT)
+    int    bptt_steps;         // (PBT)
+    double rl_gamma;           // (PBT)
+    double actor_lr;           // (PBT)
+    int    adam_batch;         // (PBT)
+    double adam_beta1;         // (PBT)
+    double adam_beta2;         // (PBT)
     double adam_eps;
-    double action_std;
-    double action_std_min;
-    double value_clip;
-    double grad_clip;
+    double action_std;         // (PBT)
+    double advantage_clip;
+    double grad_clip;          // (PBT)
     double output_init_scale;
     double direction_reg;
-    double memory_reg;
-    double advantage_ema;
-    double action_z_clip;
+    double advantage_ema;      // (PBT)
+    double action_z_clip;      // (PBT)
+    double pbt_perturb;
+    double pbt_init_spread;
     // Regel-Flags (fuer spaetere Arenen mit eigenen Regeln; derzeit ohne Wirkung)
     bool   rule_cave;
     bool   rule_sexual_reproduction;

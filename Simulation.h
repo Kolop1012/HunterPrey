@@ -16,7 +16,6 @@ typedef struct agent{
     neural_net* brain; //neurales netz bzw gehirn des agenten
 
     double score; //Summe aller Rewards der Epoche
-    double memory_state[4];
 }agent;
 
 // Eine Arena ist ein kompletter, unabhaengiger Simulations- und Trainingszustand
@@ -43,23 +42,23 @@ typedef struct arena{
 
     // Sippen-Netze, kompakt: Hunter-Sippen in [0, s_h), Prey-Sippen in [SIPPEN_MAX, SIPPEN_MAX+s_p).
     neural_net brains[2 * SIPPEN_MAX];
-    neural_net critics[2 * SIPPEN_MAX];
+    tribe_hparams tribe_hp[2 * SIPPEN_MAX];   // PBT: Hyperparameter je Sippe
+    sim_config hp_center;                     // Startwerte, auf die tribe_hp zuletzt gesetzt wurden
     hall_of_fame hunter_hof;
     hall_of_fame prey_hof;
     bool agent_frozen[MAX_COUNT_AGENTS];
+    double agent_action_std[MAX_COUNT_AGENTS];   // Exploration in dieser Epoche (Sippe oder HOF-Champion)
     double agent_fitness[MAX_COUNT_AGENTS];
 
     // Step-Puffer (vor/waehrend/nach einem simulation_step)
     bool step_active[MAX_COUNT_AGENTS];
     double* step_input;      // [max_live_agents * layout.input] Zeile i: +i*layout.input
+    double* step_h_prev;     // [max_live_agents * layout.memory] GRU-Zustand vor dem Step
+    double* agent_h;         // [max_live_agents * layout.memory] GRU-Zustand (Gedaechtnis) je Agent
     double step_mean[MAX_COUNT_AGENTS][NN_OUTPUT];
     double step_action[MAX_COUNT_AGENTS][NN_OUTPUT];
     double step_reward[MAX_COUNT_AGENTS];
     double step_shaping[MAX_COUNT_AGENTS];
-    double* step_next_input; // [max_live_agents * layout.input]
-    bool step_next_input_valid[MAX_COUNT_AGENTS];
-    double step_next_mean[MAX_COUNT_AGENTS][NN_OUTPUT];
-    bool step_next_mean_valid[MAX_COUNT_AGENTS];
 
     // Simulations-Interna
     agent previous_agents[MAX_COUNT_AGENTS];
@@ -75,15 +74,18 @@ typedef struct arena{
 
     // Trainings-Zustand
     adam_state actor_adam[2 * SIPPEN_MAX];
-    adam_state critic_adam[2 * SIPPEN_MAX];
     grad_buffer actor_grad[MAX_COUNT_AGENTS];
-    grad_buffer critic_grad[MAX_COUNT_AGENTS];
-    rl_transition* n_step_buffer;
-    double* n_step_data;     // input/next_input-Slab hinter n_step_buffer
-    double* n_step_rewards;
-    unsigned char* n_step_flags;
-    int n_step_head[MAX_COUNT_AGENTS];
-    int n_step_count[MAX_COUNT_AGENTS];
+    // Verlauf je Agent fuer N-Step-Returns und BPTT: Ring mit hist_capacity Steps, Step t liegt in Slot
+    // t % hist_capacity. [hist_first, hist_next) = gespeicherte, noch nicht trainierte Steps.
+    int hist_capacity;
+    double* hist_input;      // [max_live_agents * cap * layout.input]
+    double* hist_h;          // [max_live_agents * cap * layout.memory] GRU-Zustand vor dem Step
+    double* hist_mean;       // [max_live_agents * cap * NN_OUTPUT]
+    double* hist_action;     // [max_live_agents * cap * NN_OUTPUT]
+    double* hist_reward;     // [max_live_agents * cap]
+    unsigned char* hist_terminal; // [max_live_agents * cap]
+    int hist_first[MAX_COUNT_AGENTS];
+    int hist_next[MAX_COUNT_AGENTS];
     agent_train_stats train_stats[MAX_COUNT_AGENTS];
     agent_advantage_scale advantage_scale[MAX_COUNT_AGENTS];
     double fitness_sum[MAX_COUNT_AGENTS];
@@ -97,7 +99,7 @@ typedef struct arena{
     int current_step_limit;
     int last_epoch_rl_updates;
     double last_epoch_actor_loss;
-    double last_epoch_critic_loss;
+    bool last_epoch_grew;
     double last_epoch_catch_fraction;
     double last_epoch_hunter_avg;
     double last_epoch_prey_avg;
@@ -109,7 +111,9 @@ typedef struct arena{
     int prey_generation;
     evolution_event evolution_events[2 * MAX_COUNT_AGENTS];
     int evolution_event_count;
-    double current_action_std;
+    double current_action_std;   // Mittel der Sippen-Exploration (Anzeige)
+    double mean_actor_lr;        // Mittel der Sippen-Lernraten (Anzeige)
+    double mean_n_step;          // Mittel der Sippen-N-Steps (Anzeige)
 } arena;
 
 // Anzahl Sippen einer Gruppe mit count Agenten.
@@ -131,7 +135,7 @@ static inline double sim_max_speed(const arena* a, int index){
     return sim_is_hunter(a, index) ? a->cfg.max_speed_hunter : a->cfg.max_speed_prey;
 }
 
-// Index des Netzes (brains[], critics[]), das Agent index benutzt und trainiert.
+// Index des Netzes (brains[], tribe_hp[]), das Agent index benutzt und trainiert.
 static inline int sim_brain_slot(const arena* a, int index){
     return a->agent_tribe[index];
 }
@@ -154,6 +158,7 @@ static inline int sim_agent_limit(const arena* a){
 arena* arena_create(const sim_config* cfg);
 void arena_destroy(arena* a);
 void arena_reset_all(arena* a);   // Netze + Training neu (nach CFG_RESTART-Parametern)
+bool arena_alloc_memory_state(arena* a);   // GRU-Zustaende je Agent passend zu layout.memory
 void reset_simulation(arena* a);
 void simulation_step(arena* a);
 

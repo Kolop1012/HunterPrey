@@ -70,13 +70,14 @@ static void cfg_fill_presets(const char* select_name){
 }
 
 static void cfg_fill_sessions(const sim_config* c){
-    session_count = persistence_list_sessions(c->nn_hidden, c->nn_layers, cfg_nn_input(c), sessions, MAX_SESSION_OPTIONS);
+    session_count = persistence_list_sessions(c->nn_layers, cfg_nn_input(c), sessions, MAX_SESSION_OPTIONS);
     SendMessageW(session_combo, CB_RESETCONTENT, 0, 0);
     SendMessageW(session_combo, CB_ADDSTRING, 0, (LPARAM)L"Neues Training (Zufallsnetze)");
     for(int i = 0; i < session_count; i++){
         wchar_t item[400];
-        swprintf(item, 400, L"%hs  |  Epoche %d  |  %d Agenten, %d Jaeger  |  Rekord %.3f",
-                 sessions[i].session, sessions[i].epoch, sessions[i].count_agents, sessions[i].hunter_count, sessions[i].record);
+        swprintf(item, 400, L"%hs  |  Epoche %d  |  %d Agenten, %d Jaeger  |  Netz %dx%d, GRU %d  |  Rekord %.3f",
+                 sessions[i].session, sessions[i].epoch, sessions[i].count_agents, sessions[i].hunter_count,
+                 sessions[i].nn_hidden, sessions[i].nn_layers, sessions[i].nn_memory, sessions[i].record);
         SendMessageW(session_combo, CB_ADDSTRING, 0, (LPARAM)item);
     }
     SendMessageW(session_combo, CB_SETCURSEL, 0, 0);
@@ -170,8 +171,7 @@ static void cfg_on_train(HWND hwnd){
     int sel = (int)SendMessageW(session_combo, CB_GETCURSEL, 0, 0);
     if(sel > 0 && sel - 1 < session_count){
         const session_option* o = &sessions[sel - 1];
-        if(o->nn_hidden != cfg_target->nn_hidden || o->nn_layers != cfg_target->nn_layers
-           || o->nn_input != cfg_nn_input(cfg_target)){
+        if(o->nn_layers != cfg_target->nn_layers || o->nn_input != cfg_nn_input(cfg_target)){
             MessageBoxW(hwnd, L"Die Netzgroesse des gewaehlten Checkpoints passt nicht zur Konfiguration.",
                         L"Checkpoint", MB_OK | MB_ICONWARNING);
             return;

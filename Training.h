@@ -5,17 +5,10 @@
 #include "Config.h"
 #include "NeuralLogic.h"
 
-// input/next_input zeigen in a->n_step_data (Slab je Ring-Slot, Groesse = layout.input).
-typedef struct rl_transition{
-    double* input;
-    double* next_input;
-    double mean[NN_OUTPUT];
-    double action[NN_OUTPUT];
-} rl_transition;
-
 typedef struct hall_of_fame{
     neural_net brains[HOF_SIZE];
     double fitness[HOF_SIZE];
+    double action_std[HOF_SIZE];   // Exploration der Sippe, aus der der Champion stammt
     int epoch[HOF_SIZE];
     int count;
 } hall_of_fame;
@@ -31,32 +24,58 @@ typedef struct evolution_event{
     double source_fitness;
 } evolution_event;
 
-// Gleitendes Mittel von Advantage^2 je Agent. Der Actor lernt mit dem normierten Advantage,
-// seine Schrittweite haengt damit nicht von der Groesse der Rewards ab.
+// Hyperparameter einer Sippe (Population Based Training). Startwerte kommen aus sim_config (gestreut um
+// pbt_init_spread), danach kopiert die Evolution sie mit den Gewichten und mutiert sie (pbt_perturb).
+// Rewards werden bewusst nicht mutiert: der Score muss fuer alle Sippen dasselbe Ziel messen.
+typedef struct tribe_hparams{
+    double actor_lr;
+    double adam_beta1;
+    double adam_beta2;
+    double rl_gamma;
+    double action_std;
+    double grad_clip;
+    double advantage_ema;
+    double action_z_clip;
+    double mutation_strength;
+    int adam_batch;
+    int rl_n_step;
+    int bptt_steps;
+} tribe_hparams;
+
+// Ohne Critic ist die Baseline ein gleitendes Mittel der Returns je Agent; der Actor lernt mit
+// (Return - Baseline) / RMS, seine Schrittweite haengt so nicht von der Groesse der Rewards ab.
 typedef struct agent_advantage_scale{
+    double baseline;
     double mean_square;
     long long count;
-    char padding[48];
+    char padding[40];
 } agent_advantage_scale;
 
 typedef struct agent_train_stats{
     double actor_loss;
-    double critic_loss;
     long long updates;
-    char padding[40];
+    char padding[48];
 } agent_train_stats;
 
 struct arena;
 
-// Eine Arena wird komplett neu initialisiert (Netze, Optimierer, HOF, Metriken).
+// Eine Arena wird komplett neu initialisiert (Netze, Optimierer, Sippen-Hyperparameter, HOF, Metriken).
 // Laeuft bei arena_create und wenn CFG_RESTART-Parameter angewendet werden.
 void arena_init_training(struct arena* a);
 
+// Bringt alle Netze der Arena (Sippen, Adam-Zustaende, Hall of Fame) auf Encoder-Breite hidden und
+// GRU-Breite memory. net2net = true: funktionserhaltendes Wachstum (nur groesser); false: neue Zufallsnetze
+// (z. B. bevor ein Checkpoint mit anderer Breite geladen wird). Nur zwischen Epochen aufrufen.
+void arena_set_net_size(struct arena* a, int hidden, int memory, bool net2net);
+
+// Gibt die Verlaufs-Puffer (N-Step/BPTT) frei; sie werden zu jedem Epochenbeginn neu angelegt.
+void arena_free_history(struct arena* a);
+
 // Epochen-Lebenszyklus (der Controller faehrt den Step-Loop):
-// begin: Positionen, Zeitplaene, Epochenart (HOF), n-step-Puffer.
+// begin: Positionen, Zeitplaene, Epochenart (HOF), Verlaufs-Puffer fuer N-Step/BPTT.
 // step: ein simulation_step + record_training_step; a->epoch_step zaehlt mit.
 // running: noch Preys leben und Step-Limit nicht erreicht.
-// end: Rest-Puffer trainieren, Fitness, Evolution, Metriken.
+// end: Rest-Puffer trainieren, Fitness, Evolution (PBT), ggf. Wachstum, Metriken.
 bool arena_epoch_begin(struct arena* a, int epoch);
 int  arena_epoch_step(struct arena* a);
 bool arena_epoch_running(const struct arena* a);
