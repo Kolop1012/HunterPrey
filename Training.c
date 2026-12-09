@@ -106,7 +106,7 @@ static void hp_apply_center_edits(arena* a){
 static void update_hp_metrics(arena* a){
     int hunter_tribes = sim_sippen_count(&a->cfg, a->cfg.hunter_count);
     int prey_tribes = sim_sippen_count(&a->cfg, a->count_agents_base - a->cfg.hunter_count);
-    double std_sum = 0.0, lr_sum = 0.0, n_sum = 0.0;
+    double std_sum = 0.0, lr_sum = 0.0, n_sum = 0.0, h_sum = 0.0, l_sum = 0.0, m_sum = 0.0;
     int count = 0;
     for(int s = 0; s < 2 * SIPPEN_MAX; s++){
         bool used = s < SIPPEN_MAX ? s < hunter_tribes : s - SIPPEN_MAX < prey_tribes;
@@ -114,12 +114,20 @@ static void update_hp_metrics(arena* a){
         std_sum += a->tribe_hp[s].action_std;
         lr_sum += a->tribe_hp[s].actor_lr;
         n_sum += a->tribe_hp[s].rl_n_step;
+        h_sum += a->brains[s].L.hidden;
+        l_sum += a->brains[s].L.layers;
+        m_sum += a->brains[s].L.memory;
         count++;
     }
     a->current_action_std = std_sum / count;
     a->mean_actor_lr = lr_sum / count;
     a->mean_n_step = n_sum / count;
+    a->mean_hidden = h_sum / count;
+    a->mean_layers = l_sum / count;
+    a->mean_memory = m_sum / count;
 }
+
+static bool mutate_architecture(arena* a, int slot);
 
 // ===== Verlauf und Training =====
 
@@ -146,7 +154,7 @@ static bool alloc_history(arena* a){
     size_t rows = (size_t)a->max_live_agents * (size_t)capacity;
     a->hist_capacity = capacity;
     a->hist_input = malloc(sizeof(double) * rows * (size_t)a->layout.input);
-    a->hist_h = malloc(sizeof(double) * rows * (size_t)a->layout.memory);
+    a->hist_h = malloc(sizeof(double) * rows * SIM_H_STRIDE);
     a->hist_mean = malloc(sizeof(double) * rows * NN_OUTPUT);
     a->hist_action = malloc(sizeof(double) * rows * NN_OUTPUT);
     a->hist_reward = malloc(sizeof(double) * rows);
@@ -182,7 +190,11 @@ static double* chunk_scratch(size_t count){
 static void train_chunk(arena* a, int i, int count){
     int slot = sim_brain_slot(a, i);
     const tribe_hparams* hp = &a->tribe_hp[slot];
-    if(a->actor_grad[i].g == NULL) grad_alloc(&a->layout, &a->actor_grad[i]);
+    const neural_net* brain = &a->brains[slot];
+    if(a->actor_grad[i].g == NULL || a->actor_grad[i].size != brain->L.param_count){
+        grad_free(&a->actor_grad[i]);
+        grad_alloc(&a->actor_grad[i], brain->L.param_count);
+    }
     int I = a->layout.input;
     int t0 = a->hist_first[i];
     double* inputs = chunk_scratch((size_t)count * (size_t)(I + NN_OUTPUT));
@@ -227,8 +239,8 @@ static void train_chunk(arena* a, int i, int count){
         a->train_stats[i].actor_loss += fabs(adv);
         a->train_stats[i].updates++;
     }
-    const double* h0 = a->hist_h + hist_row(a, i, t0) * (size_t)a->layout.memory;
-    nn_bptt(&a->layout, &a->brains[slot], &a->actor_grad[i], count, inputs, h0, d_output, hp->grad_clip);
+    const double* h0 = a->hist_h + hist_row(a, i, t0) * SIM_H_STRIDE;
+    nn_bptt(brain, &a->actor_grad[i], count, inputs, h0, d_output, hp->grad_clip);
     a->hist_first[i] += count;
 }
 
@@ -245,20 +257,42 @@ static void train_remaining(arena* a, int i){
 // Laeuft ausserhalb der OpenMP-Schleifen: nur hier aendern sich die Gewichte.
 static void apply_gradients(arena* a, bool flush_all){
     for(int i = 0; i < a->count_agents; i++){
-        if(a->actor_grad[i].g != NULL) adam_collect(&a->layout, &a->actor_adam[sim_brain_slot(a, i)], &a->actor_grad[i]);
+        if(a->actor_grad[i].g != NULL) adam_collect(&a->actor_adam[sim_brain_slot(a, i)], &a->actor_grad[i]);
     }
     for(int s = 0; s < 2 * SIPPEN_MAX; s++){
         const tribe_hparams* hp = &a->tribe_hp[s];
         if(flush_all || a->actor_adam[s].batch_count >= hp->adam_batch){
-            adam_flush(&a->layout, &a->brains[s], &a->actor_adam[s], hp->actor_lr, hp->adam_beta1, hp->adam_beta2, a->cfg.adam_eps);
+            adam_flush(&a->brains[s], &a->actor_adam[s], hp->actor_lr, hp->adam_beta1, hp->adam_beta2, a->cfg.adam_eps);
         }
     }
 }
 
 // In einer HOF-Epoche spielt eine Gruppe komplett mit eingefrorenen Champions aus ihrer Hall of Fame.
 // Die andere Gruppe lernt so auch gegen alte Strategien und verlernt sie nicht wieder.
-static void select_epoch_opponents(arena* a){
+// Ein Anker-Test ist faellig: abwechselnd werden Hunter (gegen Anker-Preys) und Preys (gegen Anker-Hunter) gemessen.
+static bool select_anchor_epoch(arena* a, int epoch){
+    if(a->cfg.anchor_eval_every <= 0 || epoch % a->cfg.anchor_eval_every != 0) return false;
+    for(int attempt = 0; attempt < 2; attempt++){
+        int measured = (epoch / a->cfg.anchor_eval_every + attempt) % 2;   // 0 = Hunter, 1 = Preys
+        if(!a->anchor_valid[1 - measured]) continue;
+        a->last_epoch_kind = measured == 0 ? EPOCH_ANCHOR_PREYS : EPOCH_ANCHOR_HUNTERS;
+        return true;
+    }
+    return false;
+}
+
+static void select_epoch_opponents(arena* a, int epoch){
     a->last_epoch_kind = EPOCH_NORMAL;
+    if(select_anchor_epoch(a, epoch)){
+        int frozen_group = a->last_epoch_kind == EPOCH_ANCHOR_HUNTERS ? 0 : 1;
+        for(int i = 0; i < a->count_agents; i++){
+            bool frozen = (frozen_group == 0) == sim_is_hunter(a, i);
+            a->agent_frozen[i] = frozen;
+            a->agents[i].brain = frozen ? &a->anchor[frozen_group] : &a->brains[sim_brain_slot(a, i)];
+            a->agent_action_std[i] = frozen ? a->anchor_std[frozen_group] : a->tribe_hp[sim_brain_slot(a, i)].action_std;
+        }
+        return;
+    }
     if(rand01() < a->cfg.hof_epoch_probability){
         bool hunters_possible = a->hunter_hof.count > 0;
         bool preys_possible = a->prey_hof.count > 0;
@@ -286,7 +320,11 @@ static bool begin_training_epoch(arena* a, int epoch){
     hp_apply_center_edits(a);
     update_hp_metrics(a);
     int start_steps = a->cfg.start_steps_per_epoch < a->cfg.max_steps_per_epoch ? a->cfg.start_steps_per_epoch : a->cfg.max_steps_per_epoch;
-    if(a->cfg.step_ramp_epochs > 1 && epoch <= a->cfg.step_ramp_epochs){
+    select_epoch_opponents(a, epoch);
+    bool anchor_epoch = a->last_epoch_kind == EPOCH_ANCHOR_HUNTERS || a->last_epoch_kind == EPOCH_ANCHOR_PREYS;
+    if(anchor_epoch){
+        a->current_step_limit = a->cfg.anchor_eval_steps;   // feste Laenge, damit die Tests vergleichbar sind
+    } else if(a->cfg.step_ramp_epochs > 1 && epoch <= a->cfg.step_ramp_epochs){
         a->current_step_limit = start_steps + (int)((double)(a->cfg.max_steps_per_epoch - start_steps) * (double)(epoch - 1) / (double)(a->cfg.step_ramp_epochs - 1));
     } else {
         a->current_step_limit = a->cfg.max_steps_per_epoch;
@@ -297,25 +335,27 @@ static bool begin_training_epoch(arena* a, int epoch){
     a->last_epoch_culled = false;
     a->last_epoch_prey_culled = false;
     a->last_epoch_grew = false;
+    a->last_epoch_plateau[0] = a->last_epoch_plateau[1] = false;
+    a->last_anchor_score[0] = a->last_anchor_score[1] = NAN;
+    a->alive_integral = 0.0;
     a->evolution_event_count = 0;
 
     if(!alloc_history(a)) return false;
     memset(a->hist_first, 0, sizeof(a->hist_first));
     memset(a->hist_next, 0, sizeof(a->hist_next));
     memset(a->train_stats, 0, sizeof(a->train_stats));
-    select_epoch_opponents(a);
     return true;
 }
 
 static void record_training_step(arena* a){
-    int I = a->layout.input, M = a->layout.memory;
+    int I = a->layout.input;
     #pragma omp parallel for schedule(dynamic, OMP_CHUNK) if(a->count_agents >= OMP_MIN_AGENTS)
     for(int i = 0; i < a->count_agents; i++){
         if(!a->step_active[i] || a->agent_frozen[i]) continue;
         bool terminal = (sim_is_prey(a, i) && a->agents[i].tot) || a->alive_prey <= 0;
         size_t row = hist_row(a, i, a->hist_next[i]);
         memcpy(a->hist_input + row * (size_t)I, a->step_input + (size_t)i * (size_t)I, sizeof(double) * (size_t)I);
-        memcpy(a->hist_h + row * (size_t)M, a->step_h_prev + (size_t)i * (size_t)M, sizeof(double) * (size_t)M);
+        memcpy(a->hist_h + row * SIM_H_STRIDE, a->step_h_prev + (size_t)i * SIM_H_STRIDE, sizeof(double) * SIM_H_STRIDE);
         memcpy(a->hist_mean + row * NN_OUTPUT, a->step_mean[i], sizeof(double) * NN_OUTPUT);
         memcpy(a->hist_action + row * NN_OUTPUT, a->step_action[i], sizeof(double) * NN_OUTPUT);
         a->hist_reward[row] = a->step_reward[i] + a->step_shaping[i];
@@ -356,7 +396,12 @@ static double score_group(arena* a, int first, int count, bool learned, bool wit
 }
 
 static void add_evolution_event(arena* a, char group, char type, int target, int source, double target_fitness, double source_fitness){
+    if(a->evolution_event_count >= 2 * MAX_COUNT_AGENTS) return;
     evolution_event* event = &a->evolution_events[a->evolution_event_count++];
+    const neural_net* net = type == 'H' ? &(group == 'H' ? &a->hunter_hof : &a->prey_hof)->brains[target] : &a->brains[target];
+    event->hidden = net->L.hidden;
+    event->layers = net->L.layers;
+    event->memory = net->L.memory;
     event->group = group;
     event->type = type;
     event->target = target;
@@ -402,12 +447,24 @@ static bool evolve_group(arena* a, char group, int agent_first, int count, int s
     }
     double samples = (double)*generation_epochs;
 
+    int group_index = group == 'H' ? 0 : 1;
     int slot = hof->count < HOF_SIZE ? hof->count++ : rand() % HOF_SIZE;
-    copy_brain(&a->layout, &hof->brains[slot], &a->brains[slot_base + order[0]]);
+    copy_brain(&hof->brains[slot], &a->brains[slot_base + order[0]]);
     hof->fitness[slot] = fit[0] / samples;
     hof->action_std[slot] = a->tribe_hp[slot_base + order[0]].action_std;
     hof->epoch[slot] = epoch;
+    a->hof_last[group_index] = slot;
     add_evolution_event(a, group, 'H', slot, slot_base + order[0], 0.0, hof->fitness[slot]);
+    // Der erste Champion einer Gruppe wird ihr Anker: ab jetzt wird die andere Gruppe an ihm gemessen.
+    if(!a->anchor_valid[group_index]){
+        copy_brain(&a->anchor[group_index], &a->brains[slot_base + order[0]]);
+        a->anchor_std[group_index] = a->tribe_hp[slot_base + order[0]].action_std;
+        a->anchor_valid[group_index] = true;
+    }
+    // PBT der Netzform: nach einem Plateau bekommen alle Kopien dieser Generation eine Formmutation,
+    // sonst jede Kopie mit arch_mutation_prob. Bei nur einer Sippe mutiert sie selbst (keine Auswahl moeglich).
+    bool arch_round = a->cfg.pbt_architecture && a->arch_pending[group_index];
+    if(arch_round) a->arch_pending[group_index] = false;
 
     int replace_count = (int)((double)sippen * a->cfg.merz_faktor);
     if(replace_count < 1 && sippen >= 2 && a->cfg.merz_faktor > 0.0) replace_count = 1;
@@ -417,12 +474,18 @@ static bool evolve_group(arena* a, char group, int agent_first, int count, int s
         int target = slot_base + order[sippen - 1 - k];
         int source = slot_base + order[r];
         bool mutate = (k % 2) == 1;
-        copy_brain(&a->layout, &a->brains[target], &a->brains[source]);
-        adam_copy(&a->layout, &a->actor_adam[target], &a->actor_adam[source]);
+        copy_brain(&a->brains[target], &a->brains[source]);
+        adam_copy(&a->actor_adam[target], &a->actor_adam[source]);
         a->tribe_hp[target] = a->tribe_hp[source];
         hp_perturb(&a->tribe_hp[target], a->cfg.pbt_perturb);
-        if(mutate) mutate_brain(&a->layout, &a->brains[target], a->tribe_hp[target].mutation_strength);
+        if(mutate) mutate_brain(&a->brains[target], a->tribe_hp[target].mutation_strength);
         add_evolution_event(a, group, mutate ? 'M' : 'C', target, source, fit[sippen - 1 - k] / samples, fit[r] / samples);
+        if(a->cfg.pbt_architecture && (arch_round || rand01() < a->cfg.arch_mutation_prob) && mutate_architecture(a, target)){
+            add_evolution_event(a, group, 'A', target, source, fit[sippen - 1 - k] / samples, fit[r] / samples);
+        }
+    }
+    if(arch_round && sippen == 1 && mutate_architecture(a, slot_base)){
+        add_evolution_event(a, group, 'A', slot_base, slot_base, fit[0] / samples, fit[0] / samples);
     }
 
     for(int i = agent_first; i < agent_first + count; i++) a->fitness_sum[i] = 0.0;
@@ -431,27 +494,29 @@ static bool evolve_group(arena* a, char group, int agent_first, int count, int s
     return replace_count > 0;
 }
 
-void arena_set_net_size(arena* a, int hidden, int memory, bool net2net){
-    nn_layout to = a->layout;
-    to.hidden = hidden;
-    to.memory = memory;
-    nn_update_layout(&to);
-    if(hidden < a->layout.hidden || memory < a->layout.memory) net2net = false;   // Net2Net kann nur wachsen
+// Alle Netze der Arena auf eine gemeinsame Form (ohne PBT-Architektur, und beim Laden eines Checkpoints).
+void arena_set_net_shape(arena* a, int hidden, int layers, int memory, bool net2net){
+    nn_layout to = nn_make_layout(a->layout.input, hidden, layers, memory);
     for(int s = 0; s < 2 * SIPPEN_MAX; s++){
         if(net2net){
-            nn_grow(&a->layout, &to, &a->brains[s], &a->actor_adam[s]);
+            nn_reshape(&a->brains[s], &a->actor_adam[s], hidden, layers, memory);
         } else {
-            nn_alloc(&to, &a->brains[s]);
-            randomize_brain(&to, &a->brains[s], a->cfg.output_init_scale);
+            nn_alloc(&a->brains[s], &to);
+            randomize_brain(&a->brains[s], a->cfg.output_init_scale);
             adam_free(&a->actor_adam[s]);
-            adam_alloc(&to, &a->actor_adam[s]);
+            adam_alloc(&a->actor_adam[s], to.param_count);
         }
     }
     for(int s = 0; s < HOF_SIZE; s++){
-        if(net2net && s < a->hunter_hof.count) nn_grow(&a->layout, &to, &a->hunter_hof.brains[s], NULL);
-        else nn_alloc(&to, &a->hunter_hof.brains[s]);
-        if(net2net && s < a->prey_hof.count) nn_grow(&a->layout, &to, &a->prey_hof.brains[s], NULL);
-        else nn_alloc(&to, &a->prey_hof.brains[s]);
+        if(net2net && s < a->hunter_hof.count) nn_reshape(&a->hunter_hof.brains[s], NULL, hidden, layers, memory);
+        else nn_alloc(&a->hunter_hof.brains[s], &to);
+        if(net2net && s < a->prey_hof.count) nn_reshape(&a->prey_hof.brains[s], NULL, hidden, layers, memory);
+        else nn_alloc(&a->prey_hof.brains[s], &to);
+    }
+    for(int g = 0; g < 2; g++){
+        if(net2net && a->anchor_valid[g]) nn_reshape(&a->anchor[g], NULL, hidden, layers, memory);
+        else nn_alloc(&a->anchor[g], &to);
+        if(!net2net) a->anchor_valid[g] = false;
     }
     if(!net2net){
         a->hunter_hof.count = 0;
@@ -465,24 +530,112 @@ void arena_set_net_size(arena* a, int hidden, int memory, bool net2net){
     }
     arena_free_history(a);
     a->layout = to;
-    arena_alloc_memory_state(a);
+    update_hp_metrics(a);
 }
 
-// Net2Net-Wachstum alle grow_every_epochs Epochen, bis grow_max_hidden / grow_max_memory erreicht sind.
-static bool grow_if_due(arena* a, int epoch){
-    if(a->cfg.grow_every_epochs <= 0 || epoch % a->cfg.grow_every_epochs != 0) return false;
-    int hidden = a->layout.hidden, memory = a->layout.memory;
-    if(hidden < a->cfg.grow_max_hidden){
-        hidden += a->cfg.grow_hidden_step;
-        if(hidden > a->cfg.grow_max_hidden) hidden = a->cfg.grow_max_hidden;
+// Formmutation einer Sippe (PBT-Architektur): meist wachsen (breiter, tiefer oder groesseres GRU), in einem
+// Viertel der Faelle schrumpfen. Optionen an ihren Grenzen fallen weg. true, wenn sich etwas geaendert hat.
+static bool mutate_architecture(arena* a, int slot){
+    const nn_layout* L = &a->brains[slot].L;
+    int H = L->hidden, LY = L->layers, M = L->memory;
+    int hstep = a->cfg.grow_hidden_step > 0 ? a->cfg.grow_hidden_step : 1;
+    int mstep = a->cfg.grow_memory_step > 0 ? a->cfg.grow_memory_step : 1;
+    bool width_ok = !a->cfg.everything_mode;   // im Everything-Mode ist der Encoder so breit wie der Input
+    int options[6][3];
+    int count = 0;
+    bool shrink = rand01() < 0.25;
+    for(int pass = 0; pass < 2 && count == 0; pass++, shrink = !shrink){
+        if(!shrink){
+            if(width_ok && H < a->cfg.grow_max_hidden){ options[count][0] = H + hstep < a->cfg.grow_max_hidden ? H + hstep : a->cfg.grow_max_hidden; options[count][1] = LY; options[count][2] = M; count++; }
+            if(LY < NN_MAX_LAYERS){ options[count][0] = H; options[count][1] = LY + 1; options[count][2] = M; count++; }
+            if(M < a->cfg.grow_max_memory){ options[count][0] = H; options[count][1] = LY; options[count][2] = M + mstep < a->cfg.grow_max_memory ? M + mstep : a->cfg.grow_max_memory; count++; }
+        } else {
+            if(width_ok && H > 2){ options[count][0] = H - hstep > 2 ? H - hstep : 2; options[count][1] = LY; options[count][2] = M; count++; }
+            if(LY > 1){ options[count][0] = H; options[count][1] = LY - 1; options[count][2] = M; count++; }
+            if(M > 1){ options[count][0] = H; options[count][1] = LY; options[count][2] = M - mstep > 1 ? M - mstep : 1; count++; }
+        }
     }
-    if(memory < a->cfg.grow_max_memory){
-        memory += a->cfg.grow_memory_step;
-        if(memory > a->cfg.grow_max_memory) memory = a->cfg.grow_max_memory;
-    }
-    if(hidden == a->layout.hidden && memory == a->layout.memory) return false;
-    arena_set_net_size(a, hidden, memory, true);
+    if(count == 0) return false;
+    int pick = rand() % count;
+    nn_reshape(&a->brains[slot], &a->actor_adam[slot], options[pick][0], options[pick][1], options[pick][2]);
     return true;
+}
+
+// Ohne PBT-Architektur: alle Netze wachsen gemeinsam (Checkpoints bleiben moeglich), reihum breiter, GRU, tiefer.
+static bool grow_all(arena* a){
+    int H = a->layout.hidden, LY = a->layout.layers, M = a->layout.memory;
+    for(int attempt = 0; attempt < 3; attempt++){
+        int kind = a->global_grow_kind++ % 3;
+        int h = H, l = LY, m = M;
+        if(kind == 0 && !a->cfg.everything_mode && H < a->cfg.grow_max_hidden){
+            h = H + a->cfg.grow_hidden_step;
+            if(h > a->cfg.grow_max_hidden) h = a->cfg.grow_max_hidden;
+        } else if(kind == 1 && M < a->cfg.grow_max_memory){
+            m = M + a->cfg.grow_memory_step;
+            if(m > a->cfg.grow_max_memory) m = a->cfg.grow_max_memory;
+        } else if(kind == 2 && LY < NN_MAX_LAYERS){
+            l = LY + 1;
+        }
+        if(h != H || l != LY || m != M){
+            arena_set_net_shape(a, h, l, m, true);
+            return true;
+        }
+    }
+    return false;
+}
+
+// Fester Takt (grow_every_epochs), nur ohne PBT-Architektur.
+static bool grow_if_due(arena* a, int epoch){
+    if(a->cfg.pbt_architecture || a->cfg.grow_every_epochs <= 0 || epoch % a->cfg.grow_every_epochs != 0) return false;
+    return grow_all(a);
+}
+
+// Bester aktueller Stand einer Gruppe = juengster HOF-Champion.
+static void refresh_anchor(arena* a, int group){
+    hall_of_fame* hof = group == 0 ? &a->hunter_hof : &a->prey_hof;
+    if(hof->count == 0) return;
+    copy_brain(&a->anchor[group], &hof->brains[a->hof_last[group]]);
+    a->anchor_std[group] = hof->action_std[a->hof_last[group]];
+}
+
+// Ergebnis eines Anker-Tests (0..1, hoeher = besser) fuer Gruppe group eintragen und auf ein Plateau pruefen:
+// Mittel der neueren Haelfte des Fensters gegen die aeltere. Fortschritt nur, wenn der Zuwachs groesser ist als
+// plateau_min_gain UND als sein Standardfehler (sonst koennte es Zufall sein). Plateau -> Formmutationen bzw.
+// gemeinsames Wachstum, danach beginnt das Fenster neu. Ist der Anker zu schwach geworden (Ergebnis ueber
+// ANCHOR_SATURATION), wird er durch den aktuellen Champion der Gegner ersetzt und das Fenster neu begonnen.
+static void record_anchor_result(arena* a, int group, double value){
+    a->last_anchor_score[group] = value;
+    double* history = a->plateau_history[group];
+    if(a->plateau_count[group] == PLATEAU_HISTORY_MAX){
+        memmove(history, history + 1, sizeof(double) * (PLATEAU_HISTORY_MAX - 1));
+        a->plateau_count[group]--;
+    }
+    history[a->plateau_count[group]++] = value;
+    if(value > ANCHOR_SATURATION){
+        refresh_anchor(a, 1 - group);
+        a->plateau_count[group] = 0;
+        return;
+    }
+    int window = a->cfg.plateau_window;
+    int count = a->plateau_count[group];
+    if(count < window) return;
+    int half = window / 2;
+    const double* older = history + count - window;
+    const double* newer = history + count - (window - half);
+    int n_old = half, n_new = window - half;
+    double mean_old = 0.0, mean_new = 0.0, var_old = 0.0, var_new = 0.0;
+    for(int k = 0; k < n_old; k++) mean_old += older[k] / n_old;
+    for(int k = 0; k < n_new; k++) mean_new += newer[k] / n_new;
+    for(int k = 0; k < n_old; k++) var_old += (older[k] - mean_old) * (older[k] - mean_old) / (n_old > 1 ? n_old - 1 : 1);
+    for(int k = 0; k < n_new; k++) var_new += (newer[k] - mean_new) * (newer[k] - mean_new) / (n_new > 1 ? n_new - 1 : 1);
+    double gain = mean_new - mean_old;
+    double standard_error = sqrt(var_old / n_old + var_new / n_new);
+    double needed = a->cfg.plateau_min_gain > standard_error ? a->cfg.plateau_min_gain : standard_error;
+    if(gain > needed) return;
+    a->last_epoch_plateau[group] = true;
+    a->plateau_count[group] = 0;
+    if(a->cfg.pbt_architecture) a->arch_pending[group] = true;
+    else if(a->cfg.grow_on_plateau && grow_all(a)) a->last_epoch_grew = true;
 }
 
 static void end_training_epoch(arena* a, int epoch){
@@ -500,8 +653,8 @@ static void end_training_epoch(arena* a, int epoch){
     if(a->last_epoch_rl_updates > 0) a->last_epoch_actor_loss /= (double)a->last_epoch_rl_updates;
 
     int prey_count = a->count_agents_base - a->cfg.hunter_count;
-    bool hunters_learned = a->last_epoch_steps > 0 && a->last_epoch_kind != EPOCH_HOF_HUNTERS;
-    bool preys_learned = a->last_epoch_steps > 0 && a->last_epoch_kind != EPOCH_HOF_PREYS;
+    bool hunters_learned = a->last_epoch_steps > 0 && a->last_epoch_kind != EPOCH_HOF_HUNTERS && a->last_epoch_kind != EPOCH_ANCHOR_HUNTERS;
+    bool preys_learned = a->last_epoch_steps > 0 && a->last_epoch_kind != EPOCH_HOF_PREYS && a->last_epoch_kind != EPOCH_ANCHOR_PREYS;
     a->last_epoch_catch_fraction = (double)a->caught_prey / (double)(a->initial_prey_count + a->born_prey);
     a->last_epoch_hunter_avg = score_group(a, 0, a->cfg.hunter_count, hunters_learned, false);
     a->last_epoch_prey_avg = score_group(a, a->cfg.hunter_count, prey_count, preys_learned, true);
@@ -519,7 +672,15 @@ static void end_training_epoch(arena* a, int epoch){
     }
     a->last_epoch_born_prey = a->born_prey;
     a->count_agents = a->count_agents_base;
-    a->last_epoch_grew = grow_if_due(a, epoch);
+
+    // Anker-Test auswerten: mittlerer Anteil lebender Preys ueber die festen anchor_eval_steps
+    // (nach dem letzten Fang zaehlen die restlichen Steps mit 0). Hunter wollen ihn klein, Preys gross.
+    if(a->last_epoch_steps > 0 && (a->last_epoch_kind == EPOCH_ANCHOR_PREYS || a->last_epoch_kind == EPOCH_ANCHOR_HUNTERS)){
+        double alive = a->alive_integral / (double)a->current_step_limit;
+        if(a->last_epoch_kind == EPOCH_ANCHOR_PREYS) record_anchor_result(a, 0, 1.0 - alive);
+        else record_anchor_result(a, 1, alive);
+    }
+    if(grow_if_due(a, epoch)) a->last_epoch_grew = true;
     update_hp_metrics(a);
 }
 
@@ -533,13 +694,22 @@ void arena_init_training(arena* a){
         a->agent_frozen[i] = false;
     }
     for(int s = 0; s < 2 * SIPPEN_MAX; s++){
-        adam_alloc(&a->layout, &a->actor_adam[s]);
+        adam_alloc(&a->actor_adam[s], a->brains[s].L.param_count);
         hp_init_tribe(&a->tribe_hp[s], &a->cfg);
     }
     a->hp_center = a->cfg;
     for(int i = 0; i < MAX_COUNT_AGENTS; i++) a->agent_action_std[i] = a->tribe_hp[sim_brain_slot(a, i)].action_std;
     a->hunter_hof.count = 0;
     a->prey_hof.count = 0;
+    for(int g = 0; g < 2; g++){
+        a->anchor_valid[g] = false;
+        a->hof_last[g] = 0;
+        a->plateau_count[g] = 0;
+        a->arch_pending[g] = false;
+        a->last_epoch_plateau[g] = false;
+        a->last_anchor_score[g] = NAN;
+    }
+    a->global_grow_kind = 0;
     update_hp_metrics(a);
 }
 
@@ -552,6 +722,8 @@ bool arena_epoch_begin(arena* a, int epoch){
 int arena_epoch_step(arena* a){
     simulation_step(a);
     record_training_step(a);
+    int total = a->initial_prey_count + a->born_prey;
+    a->alive_integral += total > 0 ? (double)a->alive_prey / (double)total : 0.0;
     return a->epoch_step++;
 }
 

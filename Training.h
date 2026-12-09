@@ -13,7 +13,11 @@ typedef struct hall_of_fame{
     int count;
 } hall_of_fame;
 
-typedef enum { EPOCH_NORMAL, EPOCH_HOF_HUNTERS, EPOCH_HOF_PREYS } epoch_kind;
+// ANCHOR_HUNTERS: eingefrorene Anker-Hunter gegen die aktuellen Preys (misst die Preys), ANCHOR_PREYS umgekehrt.
+typedef enum { EPOCH_NORMAL, EPOCH_HOF_HUNTERS, EPOCH_HOF_PREYS, EPOCH_ANCHOR_HUNTERS, EPOCH_ANCHOR_PREYS } epoch_kind;
+
+#define PLATEAU_HISTORY_MAX 64
+#define ANCHOR_SATURATION 0.9   // ab hier ist der Anker zu schwach und wird durch den aktuellen Besten ersetzt
 
 typedef struct evolution_event{
     char group;
@@ -22,6 +26,7 @@ typedef struct evolution_event{
     int source;
     double target_fitness;
     double source_fitness;
+    int hidden, layers, memory;   // Netzform des Ziels nach dem Ereignis
 } evolution_event;
 
 // Hyperparameter einer Sippe (Population Based Training). Startwerte kommen aus sim_config (gestreut um
@@ -63,10 +68,10 @@ struct arena;
 // Laeuft bei arena_create und wenn CFG_RESTART-Parameter angewendet werden.
 void arena_init_training(struct arena* a);
 
-// Bringt alle Netze der Arena (Sippen, Adam-Zustaende, Hall of Fame) auf Encoder-Breite hidden und
-// GRU-Breite memory. net2net = true: funktionserhaltendes Wachstum (nur groesser); false: neue Zufallsnetze
-// (z. B. bevor ein Checkpoint mit anderer Breite geladen wird). Nur zwischen Epochen aufrufen.
-void arena_set_net_size(struct arena* a, int hidden, int memory, bool net2net);
+// Bringt alle Netze der Arena (Sippen, Adam-Zustaende, Hall of Fame, Anker) auf eine gemeinsame Form.
+// net2net = true: Formaenderung per nn_reshape (Wachsen exakt); false: neue Zufallsnetze, HOF und Anker leer
+// (z. B. bevor ein Checkpoint mit anderer Form geladen wird). Nur zwischen Epochen aufrufen.
+void arena_set_net_shape(struct arena* a, int hidden, int layers, int memory, bool net2net);
 
 // Gibt die Verlaufs-Puffer (N-Step/BPTT) frei; sie werden zu jedem Epochenbeginn neu angelegt.
 void arena_free_history(struct arena* a);

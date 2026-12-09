@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdbool.h>
+#include <math.h>
 #include <omp.h>
 #include <windows.h>
 #include "Config.h"
@@ -124,8 +125,14 @@ void app_run(void){
         printf("Epoche %d | Fangquote: %.1f%% | Rekord: %.4f | Hunter-AVG: %.4f | Prey-AVG: %.4f | ActorLoss: %.6f | Updates: %d | Geboren: %d | LR %.2g, N-Step %.1f%s%s\n",
                e + 1, 100.0 * a->last_epoch_catch_fraction, a->record_hunter_score, a->last_epoch_hunter_avg, a->last_epoch_prey_avg, a->last_epoch_actor_loss, a->last_epoch_rl_updates, a->last_epoch_born_prey,
                a->mean_actor_lr, a->mean_n_step,
-               a->last_epoch_kind == EPOCH_HOF_HUNTERS ? " [HOF-Hunter]" : (a->last_epoch_kind == EPOCH_HOF_PREYS ? " [HOF-Preys]" : ""), culled_str);
-        if(a->last_epoch_grew) printf("  Net2Net: Netz gewachsen auf Encoder %dx%d, GRU %d (%d Parameter)\n", a->layout.hidden, a->layout.layers, a->layout.memory, a->layout.param_count);
+               a->last_epoch_kind == EPOCH_HOF_HUNTERS ? " [HOF-Hunter]" : (a->last_epoch_kind == EPOCH_HOF_PREYS ? " [HOF-Preys]"
+               : (a->last_epoch_kind == EPOCH_ANCHOR_PREYS ? " [Anker-Test Hunter]" : (a->last_epoch_kind == EPOCH_ANCHOR_HUNTERS ? " [Anker-Test Preys]" : ""))), culled_str);
+        for(int g = 0; g < 2; g++){
+            if(!isnan(a->last_anchor_score[g])) printf("  Anker-Test %s: %.3f\n", g == 0 ? "Hunter" : "Preys", a->last_anchor_score[g]);
+            if(a->last_epoch_plateau[g]) printf("  Plateau bei den %s erkannt%s\n", g == 0 ? "Huntern" : "Preys",
+                                                a->cfg.pbt_architecture ? ": naechste Generation bekommt Formmutationen" : "");
+        }
+        if(a->last_epoch_grew) printf("  Net2Net: alle Netze gewachsen auf Encoder %dx%d, GRU %d (%d Parameter)\n", a->layout.hidden, a->layout.layers, a->layout.memory, a->layout.param_count);
         persistence_log_epoch(a, e + 1, epoch_seconds, render);
         dashboard_record_epoch(a, e + 1, epoch_seconds, render);
         app.last_epoch_done = e + 1;

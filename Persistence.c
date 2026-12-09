@@ -12,7 +12,7 @@
 #include "Persistence.h"
 
 #define CHECKPOINT_MAGIC "HPNETCK1"
-#define CHECKPOINT_VERSION 3   // 3: Encoder -> GRU -> Output, ohne Critic, mit PBT-Hyperparametern
+#define CHECKPOINT_VERSION 4   // 4: residualer Encoder -> GRU -> Output, ohne Critic, mit PBT-Hyperparametern
 #define PATH_LENGTH 512
 
 typedef struct checkpoint_header{
@@ -70,6 +70,8 @@ static bool read_params(const nn_layout* layout, FILE* f, double* params, checkp
 
 bool persistence_save_checkpoint(arena* a, int epoch){
     if(session_dir[0] == '\0') return false;
+    // Mit PBT der Netz-Architektur hat jede Sippe ihre eigene Form; das Checkpoint-Format kennt nur eine.
+    if(a->cfg.pbt_architecture) return false;
     char path[PATH_LENGTH];
     snprintf(path, sizeof(path), "%s/checkpoint_epoch_%06d_%dx%d.bin", session_dir, epoch, a->layout.hidden, a->layout.layers);
     FILE* f = fopen(path, "wb");
@@ -121,15 +123,17 @@ bool persistence_save_checkpoint(arena* a, int epoch){
 
 void persistence_log_epoch(arena* a, int epoch, double seconds, bool rendered){
     if(session_dir[0] == '\0') return;
-    static const char* kind_names[] = {"normal", "hof_hunters", "hof_preys"};
+    static const char* kind_names[] = {"normal", "hof_hunters", "hof_preys", "anchor_hunters", "anchor_preys"};
     if(training_log != NULL){
-        fprintf(training_log, "%d,%d,%d,%.4f,%s,%.6g,%.10g,%.10g,%.10g,%.10g,%.10g,%d,%.6g,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.6g,%.4g,%d\n",
+        fprintf(training_log, "%d,%d,%d,%.4f,%s,%.6g,%.10g,%.10g,%.10g,%.10g,%.10g,%d,%.6g,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.6g,%.4g,%d,",
                 epoch, a->last_epoch_steps, a->current_step_limit, seconds, kind_names[a->last_epoch_kind], a->last_epoch_catch_fraction,
                 a->record_hunter_score, a->best_hunter_score, a->last_epoch_hunter_avg, a->last_epoch_prey_avg,
                 a->last_epoch_actor_loss, a->last_epoch_rl_updates, a->current_action_std, a->alive_prey,
                 (int)a->last_epoch_culled, (int)a->last_epoch_prey_culled, a->hunter_generation, a->prey_generation,
                 a->hunter_hof.count, a->prey_hof.count, (int)rendered, a->layout.hidden, a->layout.layers, a->layout.param_count,
                 a->layout.memory, a->mean_actor_lr, a->mean_n_step, (int)a->last_epoch_grew);
+        fprintf(training_log, ",%.4g,%.4g,%.4g,%.6g,%.6g,%d,%d\n", a->mean_hidden, a->mean_layers, a->mean_memory,
+                a->last_anchor_score[0], a->last_anchor_score[1], (int)a->last_epoch_plateau[0], (int)a->last_epoch_plateau[1]);
         fflush(training_log);
     }
     if(agents_log != NULL){
@@ -142,9 +146,9 @@ void persistence_log_epoch(arena* a, int epoch, double seconds, bool rendered){
     if(evolution_log != NULL && a->evolution_event_count > 0){
         for(int i = 0; i < a->evolution_event_count; i++){
             const evolution_event* event = &a->evolution_events[i];
-            fprintf(evolution_log, "%d,%s,%s,%d,%d,%.6g,%.6g\n", epoch, event->group == 'H' ? "hunter" : "prey",
-                    event->type == 'H' ? "hall_of_fame" : (event->type == 'M' ? "mutated_copy" : "copy"),
-                    event->target, event->source, event->target_fitness, event->source_fitness);
+            fprintf(evolution_log, "%d,%s,%s,%d,%d,%.6g,%.6g,%d,%d,%d\n", epoch, event->group == 'H' ? "hunter" : "prey",
+                    event->type == 'H' ? "hall_of_fame" : (event->type == 'M' ? "mutated_copy" : (event->type == 'A' ? "architecture" : "copy")),
+                    event->target, event->source, event->target_fitness, event->source_fitness, event->hidden, event->layers, event->memory);
         }
         fflush(evolution_log);
     }
@@ -232,8 +236,9 @@ int persistence_list_sessions(int nn_layers, int nn_input, session_option* out, 
         checkpoint_header header;
         char path[PATH_LENGTH];
         if(!find_last_checkpoint(names[i], path, sizeof(path), &header)) continue;
-        // Encoder- und GRU-Breite muessen nicht passen: sie wachsen, die Arena uebernimmt sie beim Laden.
-        if(header.nn_input != nn_input || header.nn_output != NN_OUTPUT || header.nn_layers != nn_layers) continue;
+        // Netzform (Breite, Tiefe, GRU) muss nicht passen: sie waechst, die Arena uebernimmt sie beim Laden.
+        (void)nn_layers;
+        if(header.nn_input != nn_input || header.nn_output != NN_OUTPUT) continue;
         session_option* o = &out[listed++];
         snprintf(o->session, sizeof(o->session), "%s", names[i]);
         snprintf(o->path, sizeof(o->path), "%s", path);
@@ -283,11 +288,11 @@ static void assign_loaded_group(const nn_layout* layout, neural_net* dest, int s
 
 static bool load_checkpoint(arena* a, const char* path){
     checkpoint_header header;
-    if(!read_header(path, &header) || header.nn_input != a->layout.input || header.nn_layers != a->layout.layers
+    if(!read_header(path, &header) || header.nn_input != a->layout.input
        || header.nn_output != NN_OUTPUT || header.hparams_size != (int32_t)sizeof(tribe_hparams)) return false;
-    // Encoder/GRU koennen gewachsen sein: die Arena uebernimmt die Breite des Checkpoints.
-    if(header.nn_hidden != a->layout.hidden || header.nn_memory != a->layout.memory){
-        arena_set_net_size(a, header.nn_hidden, header.nn_memory, false);
+    // Das Netz kann gewachsen sein: die Arena uebernimmt die Form des Checkpoints.
+    if(header.nn_hidden != a->layout.hidden || header.nn_layers != a->layout.layers || header.nn_memory != a->layout.memory){
+        arena_set_net_shape(a, header.nn_hidden, header.nn_layers, header.nn_memory, false);
     }
     if(header.param_count != a->layout.param_count) return false;
     FILE* f = fopen(path, "rb");
@@ -366,13 +371,13 @@ void persistence_begin_session(arena* a, unsigned seed, const char* checkpoint_p
 
     snprintf(path, sizeof(path), "%s/training_log.csv", session_dir);
     training_log = fopen(path, "w");
-    if(training_log != NULL) fprintf(training_log, "epoch,steps,step_limit,seconds,epoch_kind,catch_fraction,record,best_hunter_score,hunter_avg,prey_avg,actor_loss,updates,mean_action_std,alive_prey,hunters_culled,preys_culled,hunter_generation,prey_generation,hunter_hof_count,prey_hof_count,rendered,nn_hidden,nn_layers,nn_params,nn_memory,mean_actor_lr,mean_n_step,grew\n");
+    if(training_log != NULL) fprintf(training_log, "epoch,steps,step_limit,seconds,epoch_kind,catch_fraction,record,best_hunter_score,hunter_avg,prey_avg,actor_loss,updates,mean_action_std,alive_prey,hunters_culled,preys_culled,hunter_generation,prey_generation,hunter_hof_count,prey_hof_count,rendered,nn_hidden,nn_layers,nn_params,nn_memory,mean_actor_lr,mean_n_step,grew,mean_hidden,mean_layers,mean_memory,anchor_hunter_score,anchor_prey_score,plateau_hunters,plateau_preys\n");
     snprintf(path, sizeof(path), "%s/agents_log.csv", session_dir);
     agents_log = fopen(path, "w");
     if(agents_log != NULL) fprintf(agents_log, "epoch,agent,role,frozen,score,fitness,alive\n");
     snprintf(path, sizeof(path), "%s/evolution_log.csv", session_dir);
     evolution_log = fopen(path, "w");
-    if(evolution_log != NULL) fprintf(evolution_log, "epoch,group,type,target,source,target_fitness,source_fitness\n");
+    if(evolution_log != NULL) fprintf(evolution_log, "epoch,group,type,target,source,target_fitness,source_fitness,hidden,layers,memory\n");
     snprintf(path, sizeof(path), "%s/pbt_log.csv", session_dir);
     pbt_log = fopen(path, "w");
     if(pbt_log != NULL) fprintf(pbt_log, "epoch,group,tribe,actor_lr,adam_beta1,adam_beta2,rl_gamma,action_std,grad_clip,advantage_ema,action_z_clip,mutation_strength,adam_batch,rl_n_step,bptt_steps\n");

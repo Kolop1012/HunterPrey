@@ -7,6 +7,9 @@
 #include "NeuralLogic.h"
 #include "Training.h"
 
+// Zeilenlaenge der GRU-Zustaende je Agent: fest NN_MAX_MEMORY, damit Sippen verschieden grosse GRUs haben koennen.
+#define SIM_H_STRIDE NN_MAX_MEMORY
+
 typedef struct agent{
     bool tot; //true wenn gegessen. für hunter agenten immer true
     double pos[2]; //position in der arena
@@ -44,6 +47,16 @@ typedef struct arena{
     neural_net brains[2 * SIPPEN_MAX];
     tribe_hparams tribe_hp[2 * SIPPEN_MAX];   // PBT: Hyperparameter je Sippe
     sim_config hp_center;                     // Startwerte, auf die tribe_hp zuletzt gesetzt wurden
+    // Anker: eingefrorene Gegner, an denen echter Fortschritt gemessen wird (0 = Hunter, 1 = Preys).
+    neural_net anchor[2];
+    double anchor_std[2];
+    bool anchor_valid[2];
+    int hof_last[2];                          // HOF-Slot des zuletzt eingetragenen Champions
+    double plateau_history[2][PLATEAU_HISTORY_MAX];
+    int plateau_count[2];
+    bool arch_pending[2];                     // Plateau erkannt: naechste Generation bekommt Formmutationen
+    int global_grow_kind;                     // ohne PBT-Architektur: reihum breiter / GRU / tiefer
+    double alive_integral;                    // Summe des lebenden Prey-Anteils ueber die Steps der Epoche
     hall_of_fame hunter_hof;
     hall_of_fame prey_hof;
     bool agent_frozen[MAX_COUNT_AGENTS];
@@ -53,8 +66,8 @@ typedef struct arena{
     // Step-Puffer (vor/waehrend/nach einem simulation_step)
     bool step_active[MAX_COUNT_AGENTS];
     double* step_input;      // [max_live_agents * layout.input] Zeile i: +i*layout.input
-    double* step_h_prev;     // [max_live_agents * layout.memory] GRU-Zustand vor dem Step
-    double* agent_h;         // [max_live_agents * layout.memory] GRU-Zustand (Gedaechtnis) je Agent
+    double* step_h_prev;     // [max_live_agents * SIM_H_STRIDE] GRU-Zustand vor dem Step
+    double* agent_h;         // [max_live_agents * SIM_H_STRIDE] GRU-Zustand (Gedaechtnis) je Agent
     double step_mean[MAX_COUNT_AGENTS][NN_OUTPUT];
     double step_action[MAX_COUNT_AGENTS][NN_OUTPUT];
     double step_reward[MAX_COUNT_AGENTS];
@@ -79,7 +92,7 @@ typedef struct arena{
     // t % hist_capacity. [hist_first, hist_next) = gespeicherte, noch nicht trainierte Steps.
     int hist_capacity;
     double* hist_input;      // [max_live_agents * cap * layout.input]
-    double* hist_h;          // [max_live_agents * cap * layout.memory] GRU-Zustand vor dem Step
+    double* hist_h;          // [max_live_agents * cap * SIM_H_STRIDE] GRU-Zustand vor dem Step
     double* hist_mean;       // [max_live_agents * cap * NN_OUTPUT]
     double* hist_action;     // [max_live_agents * cap * NN_OUTPUT]
     double* hist_reward;     // [max_live_agents * cap]
@@ -100,6 +113,8 @@ typedef struct arena{
     int last_epoch_rl_updates;
     double last_epoch_actor_loss;
     bool last_epoch_grew;
+    bool last_epoch_plateau[2];
+    double last_anchor_score[2];   // Ergebnis des letzten Anker-Tests (NAN, wenn es keiner war)
     double last_epoch_catch_fraction;
     double last_epoch_hunter_avg;
     double last_epoch_prey_avg;
@@ -114,6 +129,7 @@ typedef struct arena{
     double current_action_std;   // Mittel der Sippen-Exploration (Anzeige)
     double mean_actor_lr;        // Mittel der Sippen-Lernraten (Anzeige)
     double mean_n_step;          // Mittel der Sippen-N-Steps (Anzeige)
+    double mean_hidden, mean_layers, mean_memory;   // Mittel der Sippen-Netzformen (Anzeige)
 } arena;
 
 // Anzahl Sippen einer Gruppe mit count Agenten.

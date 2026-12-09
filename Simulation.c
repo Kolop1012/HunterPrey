@@ -185,7 +185,7 @@ void arena_init_agents(arena* a){
     a->count_agents_base = a->cfg.count_agents;
     assign_tribes(a);
     for(int i = 0; i < MAX_COUNT_AGENTS; i++) a->agent_rng[i] = rng_seed_from_rand();
-    for(int s = 0; s < 2 * SIPPEN_MAX; s++) randomize_brain(&a->layout, &a->brains[s], a->cfg.output_init_scale);
+    for(int s = 0; s < 2 * SIPPEN_MAX; s++) randomize_brain(&a->brains[s], a->cfg.output_init_scale);
     for(int i = 0; i < a->count_agents; i++){
         a->agents[i].brain = &a->brains[sim_brain_slot(a, i)];
     }
@@ -202,7 +202,7 @@ void reset_simulation(arena* a){
     a->alive_prey = a->initial_prey_count;
     memset(a->prey_in_hunter_sight_prev, 0, sizeof(bool) * MAX_COUNT_AGENTS * MAX_COUNT_AGENTS);
     memset(a->hunter_prey_entry_count, 0, sizeof(int) * MAX_COUNT_AGENTS * MAX_COUNT_AGENTS);
-    memset(a->agent_h, 0, sizeof(double) * (size_t)a->max_live_agents * (size_t)a->layout.memory);
+    memset(a->agent_h, 0, sizeof(double) * (size_t)a->max_live_agents * SIM_H_STRIDE);
     memset(a->hist_first, 0, sizeof(a->hist_first));
     memset(a->hist_next, 0, sizeof(a->hist_next));
     a->potential_valid = false;
@@ -227,10 +227,10 @@ void simulation_step(arena* a){
         double* step_in = a->step_input + (size_t)i * (size_t)a->layout.input;
         fill_input_for_agent_from_state(a, a->previous_agents, i, step_in);
         // GRU: der Zustand vor dem Step wird fuer BPTT gemerkt, agent_h bekommt den neuen.
-        double* h = a->agent_h + (size_t)i * (size_t)a->layout.memory;
-        double* h_prev = a->step_h_prev + (size_t)i * (size_t)a->layout.memory;
-        memcpy(h_prev, h, sizeof(double) * (size_t)a->layout.memory);
-        nn_step(&a->layout, a->agents[i].brain, step_in, h_prev, h, a->step_mean[i]);
+        double* h = a->agent_h + (size_t)i * SIM_H_STRIDE;
+        double* h_prev = a->step_h_prev + (size_t)i * SIM_H_STRIDE;
+        memcpy(h_prev, h, sizeof(double) * SIM_H_STRIDE);
+        nn_step(a->agents[i].brain, step_in, h_prev, h, a->step_mean[i]);
         double noise[NN_OUTPUT];
         rng_normal_fill(&a->agent_rng[i], noise, NN_OUTPUT, a->agent_action_std[i]);
         for(int o = 0; o < NN_OUTPUT; o++) a->step_action[i][o] = clamp(a->step_mean[i][o] + noise[o], -1.0, 1.0);
@@ -357,10 +357,9 @@ void simulation_step(arena* a){
             // sonst auf das gemeinsame Sippen-Netz — ein mutate_brain darauf wuerde alle Tribemates
             // mitten in der Epoche veraendern. Gradienten des Klons fliessen weiter in die Sippe.
             neural_net* own = &a->agent_own_brains[child];
-            if(own->p == NULL) nn_alloc(&a->layout, own);
+            copy_brain(own, a->agents[p].brain);
             if(own->p != NULL){
-                copy_brain(&a->layout, own, a->agents[p].brain);
-                mutate_brain(&a->layout, own, a->cfg.mutation_strength);
+                mutate_brain(own, a->tribe_hp[a->agent_tribe[p]].mutation_strength);
                 a->agents[child].brain = own;
             }
             a->agent_tribe[child] = a->agent_tribe[p];
@@ -369,8 +368,7 @@ void simulation_step(arena* a){
             a->agent_frozen[child] = a->agent_frozen[p];
             a->agent_action_std[child] = a->agent_action_std[p];
             a->advantage_scale[child] = a->advantage_scale[p];
-            memcpy(a->agent_h + (size_t)child * (size_t)a->layout.memory, a->agent_h + (size_t)p * (size_t)a->layout.memory,
-                   sizeof(double) * (size_t)a->layout.memory);
+            memcpy(a->agent_h + (size_t)child * SIM_H_STRIDE, a->agent_h + (size_t)p * SIM_H_STRIDE, sizeof(double) * SIM_H_STRIDE);
             a->hist_first[child] = 0;
             a->hist_next[child] = 0;
             a->step_active[child] = false;
@@ -404,22 +402,26 @@ void simulation_step(arena* a){
     for(int i = 0; i < a->count_agents; i++) a->agents[i].score += a->step_reward[i];
 }
 
-// GRU-Zustaende je Agent (Groesse haengt an layout.memory, deshalb auch nach Net2Net-Wachstum neu).
+// GRU-Zustaende je Agent, feste Zeilenlaenge SIM_H_STRIDE (jede Sippe nutzt davon die ersten memory Werte).
 bool arena_alloc_memory_state(arena* a){
     free(a->agent_h);
     free(a->step_h_prev);
-    a->agent_h = calloc((size_t)a->max_live_agents * (size_t)a->layout.memory, sizeof(double));
-    a->step_h_prev = calloc((size_t)a->max_live_agents * (size_t)a->layout.memory, sizeof(double));
+    a->agent_h = calloc((size_t)a->max_live_agents * SIM_H_STRIDE, sizeof(double));
+    a->step_h_prev = calloc((size_t)a->max_live_agents * SIM_H_STRIDE, sizeof(double));
     return a->agent_h != NULL && a->step_h_prev != NULL;
 }
 
 // Legt alle Netz-Parameterbloecke und die Step-Puffer passend zu layout/max_live_agents an.
 // Vorhandene Zeiger werden dabei freigegeben (Reset-Pfad).
 static void arena_alloc_nets_and_io(arena* a){
-    for(int s = 0; s < 2 * SIPPEN_MAX; s++) nn_alloc(&a->layout, &a->brains[s]);
+    for(int s = 0; s < 2 * SIPPEN_MAX; s++) nn_alloc(&a->brains[s], &a->layout);
     for(int s = 0; s < HOF_SIZE; s++){
-        nn_alloc(&a->layout, &a->hunter_hof.brains[s]);
-        nn_alloc(&a->layout, &a->prey_hof.brains[s]);
+        nn_alloc(&a->hunter_hof.brains[s], &a->layout);
+        nn_alloc(&a->prey_hof.brains[s], &a->layout);
+    }
+    for(int g = 0; g < 2; g++){
+        nn_alloc(&a->anchor[g], &a->layout);
+        a->anchor_valid[g] = false;
     }
     free(a->step_input);
     a->step_input = malloc(sizeof(double) * (size_t)a->max_live_agents * (size_t)a->layout.input);
@@ -431,12 +433,7 @@ arena* arena_create(const sim_config* cfg){
     if(a == NULL) return NULL;
     a->cfg = *cfg;
     cfg_validate(&a->cfg);
-    a->layout.input = cfg_nn_input(&a->cfg);
-    a->layout.output = NN_OUTPUT;
-    a->layout.hidden = a->cfg.nn_hidden;
-    a->layout.layers = a->cfg.nn_layers;
-    a->layout.memory = a->cfg.nn_memory;
-    nn_update_layout(&a->layout);
+    a->layout = nn_make_layout(cfg_nn_input(&a->cfg), a->cfg.nn_hidden, a->cfg.nn_layers, a->cfg.nn_memory);
     a->max_live_agents = sim_agent_limit(a);
     a->prey_in_hunter_sight_prev = malloc(sizeof(bool) * MAX_COUNT_AGENTS * MAX_COUNT_AGENTS);
     a->hunter_prey_entry_count = malloc(sizeof(int) * MAX_COUNT_AGENTS * MAX_COUNT_AGENTS);
@@ -453,6 +450,7 @@ arena* arena_create(const sim_config* cfg){
 
 static void arena_free_nets(arena* a){
     for(int s = 0; s < 2 * SIPPEN_MAX; s++) nn_free(&a->brains[s]);
+    for(int g = 0; g < 2; g++) nn_free(&a->anchor[g]);
     for(int s = 0; s < HOF_SIZE; s++){
         nn_free(&a->hunter_hof.brains[s]);
         nn_free(&a->prey_hof.brains[s]);
@@ -489,11 +487,7 @@ void arena_reset_all(arena* a){
     a->step_input = NULL;
 
     cfg_validate(&a->cfg);
-    a->layout.input = cfg_nn_input(&a->cfg);
-    a->layout.hidden = a->cfg.nn_hidden;
-    a->layout.layers = a->cfg.nn_layers;
-    a->layout.memory = a->cfg.nn_memory;
-    nn_update_layout(&a->layout);
+    a->layout = nn_make_layout(cfg_nn_input(&a->cfg), a->cfg.nn_hidden, a->cfg.nn_layers, a->cfg.nn_memory);
     a->max_live_agents = sim_agent_limit(a);
     arena_alloc_nets_and_io(a);
 

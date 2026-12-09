@@ -9,7 +9,7 @@ Describes the current code (`Training.c`, `Simulation.c`, `NeuralLogic.c`). The 
 - **Reinforcement learning** inside every epoch: policy gradient with n-step returns and a running baseline. There is **no critic** any more (removed December 2026). Every agent collects gradients, the tribe's network makes one Adam step per `adam_batch` samples of that tribe.
 - **Population Based Training (PBT).** Every tribe has its own hyperparameters (`tribe_hparams`): learning rate, Adam betas, gamma, exploration std, n-step horizon, BPTT window, batch size, gradient clip, advantage EMA, z-clip, weight-mutation strength. Rewards are deliberately not mutated, so the score measures the same goal for every tribe.
 - **Evolution = PBT exploit/explore** every `STICHPROBEN_GROESSE` (8) scored epochs per group: the worst `MERZ_FAKTOR` (25 %, but at least one as soon as a group has 2 tribes) are replaced by copies of better tribes (weights, Adam moments, hyperparameters); the copied hyperparameters are then perturbed. A group with only one tribe has no evolution, only RL.
-- **Growth (Net2Net).** The networks start small (`nn_hidden` 8, `nn_memory` 8) and grow every `grow_every_epochs` epochs by `grow_hidden_step` / `grow_memory_step` units up to `grow_max_hidden` / `grow_max_memory`, without changing what they compute at that moment.
+- **Growth when learning stalls.** The networks start small (`nn_hidden` 8, 2 layers, `nn_memory` 8). Every `anchor_eval_every` epochs one group is tested against a frozen *anchor* opponent; when that score stops improving (plateau), the networks change shape (see "Anchors, plateau and growth"). Growing never changes what a network computes at that moment (Net2Net).
 - **Hall of fame (HOF).** At each generation end the best tribe's network is stored (`HOF_SIZE` slots, then random replacement), with that tribe's exploration std. The HOF is only an opponent pool: in `HOF_EPOCH_PROBABILITY` (25 %) of the epochs one group plays entirely with frozen HOF brains, so the other group keeps training against old strategies. HOF networks grow along with the tribes.
 
 ## One epoch
@@ -51,7 +51,7 @@ The **score** of an agent is the sum of these rewards over the epoch.
 
 ## Network
 
-`NeuralLogic.c`. Encoder: `nn_layers` tanh layers of width `nn_hidden`. GRU with `nn_memory` units on top of the last encoder layer: z = sig(Wz x + Uz h + bz), r = sig(Wr x + Ur h + br), n = tanh(Wn x + r * (Un h) + bn), h' = (1 - z) n + z h. Output: 2 tanh units from h'. Each agent keeps its own h (`arena.agent_h`); it starts at zero every epoch. `nn_check.c` tests the gradients numerically and checks that growth keeps the network's outputs unchanged.
+`NeuralLogic.c`. Every `neural_net` carries its own shape (`net->L`), so tribes can differ. Encoder: layer 0 is `x0 = tanh(W_in input + b)`, every further layer is residual, `x_l = x_(l-1) + tanh(W_l x_(l-1) + b_l)` (`nn_layers` layers of width `nn_hidden`); residual weights start small. GRU with `nn_memory` units on top of the last encoder layer: z = sig(Wz x + Uz h + bz), r = sig(Wr x + Ur h + br), n = tanh(Wn x + r * (Un h) + bn), h' = (1 - z) n + z h. Output: 2 tanh units from h'. Each agent keeps its own h (`arena.agent_h`); it starts at zero every epoch. `nn_check.c` tests the gradients numerically and checks that growing keeps the network's outputs unchanged (shrinking is only approximate; its deviation is printed).
 
 ## Training step
 
@@ -71,9 +71,24 @@ The **score** of an agent is the sum of these rewards over the epoch.
 - **Bounds:** learning rate 1e-6..0.1, beta1 0..0.999, beta2 0.9..0.99999, gamma 0.5..0.9999, std 0.01..1, grad clip 0.1..100, advantage EMA 1e-5..0.1, z-clip 0.5..10, mutation 1e-5..0.1, batch 8..512, n-step 1..`PBT_N_STEP_MAX` (32), BPTT 1..`PBT_BPTT_MAX` (32).
 - `pbt_log.csv` in the session folder lists the hyperparameters of all tribes of a group after each generation with replacements.
 
-## Net2Net growth
+## Reshaping (Net2Net)
 
-`nn_grow()` widens the encoder layers and the GRU (Net2WiderNet). Every new unit is a copy of a random existing unit (same incoming weights); the outgoing weights of the original are split between the original and its copies with random shares that sum to 1. So the grown network computes exactly the same function, but the copies receive different gradients and drift apart. Adam moments are carried along (m like the weights, v with the squared share). Depth does not grow: with tanh there is no exact identity layer. In Everything-Mode the encoder is already as wide as the input, so only the GRU grows there.
+`nn_reshape()` changes width, depth and GRU size of one network (and its Adam moments).
+
+- **Wider** (encoder or GRU, Net2WiderNet): every new unit is a copy of a random existing unit; the outgoing weights of the original are split between original and copies with random shares that sum to 1. Exact: the grown network computes the same function, but the copies get different gradients and drift apart. Because of the residual paths a new encoder unit is the same copy in all encoder layers.
+- **Deeper:** a new residual layer is appended with W = 0, b = 0, i.e. exactly the identity; it still gets gradients and starts to learn.
+- **Narrower / shallower / smaller GRU:** the units with the smallest outgoing weights, or the residual layer with the smallest weights, are dropped. This changes the network a little; evolution decides whether that was a good idea.
+- Limits: `grow_max_hidden` (<= 64), `NN_MAX_LAYERS` (5), `grow_max_memory` (<= 64), minimum width 2, 1 layer, GRU 1. In Everything-Mode the encoder is as wide as the input and only depth and GRU change.
+
+## Anchors, plateau and growth
+
+- **Anchor:** a frozen copy of a champion per group (`arena.anchor[0]` hunters, `[1]` preys). The first one is the group's first hall-of-fame champion. Unlike the co-evolving opponents it never changes, so a better score against it means the other group really got better.
+- **Anchor test:** every `anchor_eval_every` (8) epochs, alternating: current hunters against anchor preys, or current preys against anchor hunters, for exactly `anchor_eval_steps` (2000) steps. Result 0..1 from the mean fraction of living preys over those steps: hunters score 1 - fraction, preys the fraction. The live side learns and is scored as usual in that epoch. Shown in the dashboard ("Fortschritt gegen Anker") and in `training_log.csv`.
+- **Saturation:** a result above 0.9 means the anchor is too weak; it is replaced by the opponents' newest champion and that group's history starts over.
+- **Plateau test:** over the last `plateau_window` (6) results of a group, the newer half is compared with the older half. Progress only if the gain exceeds both `plateau_min_gain` (0.02) and its standard error (otherwise it could be luck). Otherwise: plateau, and the window starts over.
+- **On a plateau, without `pbt_architecture`** (`grow_on_plateau` on): all networks grow together, in turn wider, bigger GRU, deeper (step sizes `grow_hidden_step` / `grow_memory_step`). All networks keep one shape, so checkpoints work. `grow_every_epochs` > 0 additionally grows on a fixed schedule.
+- **On a plateau, with `pbt_architecture`** ("PBT Netz-Architektur"): every tribe has its own shape. At that group's next generation end every copy made gets an architecture mutation: grow (wider, deeper or bigger GRU) in 3 of 4 cases, shrink otherwise. Outside plateaus each copy mutates its shape with `arch_mutation_prob` (5 %). Selection then shows whether bigger or smaller tribes do better. A group with one tribe mutates that tribe directly. **No checkpoints are saved in this mode.**
+- `evolution_log.csv` lists architecture changes (type `architecture`) and the shape after every event.
 
 ## Fitness and evolution
 
@@ -113,4 +128,5 @@ Measured with a headless harness: mean cosine between an agent's movement and th
 - **No critic:** credit is only assigned within `rl_n_step` steps (up to 32). Anything that pays off later (e.g. searching the arena for a long time before finding prey) is only learned through the shaping reward and through evolution selecting on the full epoch score.
 - The baseline is per agent and state-independent, so advantages are noisier than with a good critic.
 - Memory is learned only within one BPTT window (`bptt_steps`); the GRU state itself is carried over the whole epoch.
-- Adam moments are not saved in checkpoints and restart at zero after loading. Checkpoints of earlier versions (version 1/2: 30 inputs, critic) are not offered for loading.
+- Adam moments are not saved in checkpoints and restart at zero after loading. Checkpoints of earlier versions (1-3: critic or non-residual encoder) are not offered for loading. With `pbt_architecture` nothing is saved.
+- The anchor test is one epoch against one frozen opponent; single results are noisy, hence the window and the standard-error rule. A false plateau only costs a few architecture variants that selection can discard.

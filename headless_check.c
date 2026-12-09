@@ -1,7 +1,8 @@
 // Headless-Lerncheck (kein Fenster, keine Prompts):
 //   gcc -O3 -march=native -fopenmp headless_check.c Simulation.c Training.c NeuralLogic.c Config.c Persistence.c -o headless_check.exe
 // Argumente: everything (Everything-Mode, cap 100), epochs=N, grow=N (Wachstum alle N Epochen, 0 = aus),
-// split=N (Prey-Teilung nach N ungesehenen Steps, 0 = aus).
+// split=N (Prey-Teilung nach N ungesehenen Steps, 0 = aus), arch (PBT der Netz-Architektur, Sippen ab 4 Agenten),
+// sowie jeder Config-Schluessel als key=value (z. B. anchor_eval_every=2).
 // Misst am Ende den mittleren Cosinus zwischen Bewegung und Richtung zum naechsten
 // Gegner (Hunter: hin, Prey: weg). Positive Werte zeigen, dass gelernt wird.
 #include <stdio.h>
@@ -28,6 +29,20 @@ int main(int argc, char** argv){
         }
         if(strncmp(argv[i], "epochs=", 7) == 0) cfg.epochs = atoi(argv[i] + 7);
         if(strncmp(argv[i], "split=", 6) == 0) cfg.prey_split_steps = atoi(argv[i] + 6);
+        // Jeder andere Registry-Schluessel als key=value, z. B. anchor_eval_every=2
+        const char* eq = strchr(argv[i], '=');
+        if(eq != NULL){
+            char key[64];
+            size_t len = (size_t)(eq - argv[i]) < sizeof(key) - 1 ? (size_t)(eq - argv[i]) : sizeof(key) - 1;
+            memcpy(key, argv[i], len);
+            key[len] = '\0';
+            const cfg_param* p = cfg_param_find(key);
+            if(p != NULL) cfg_set(&cfg, p, atof(eq + 1));
+        }
+        if(strcmp(argv[i], "arch") == 0){
+            cfg.pbt_architecture = true;
+            cfg.sippen_min_agents = 4;   // mehrere Sippen je Gruppe, sonst gibt es nichts zu vergleichen
+        }
         if(strncmp(argv[i], "grow=", 5) == 0) cfg.grow_every_epochs = atoi(argv[i] + 5);
     }
     srand(7);
@@ -43,10 +58,13 @@ int main(int argc, char** argv){
             while(arena_epoch_running(a)) arena_epoch_step(a);
         }
         arena_epoch_end(a, e + 1);
+        for(int g = 0; g < 2; g++){
+            if(a->last_epoch_plateau[g]) printf("  Epoche %d: Plateau %s (Anker-Ergebnis %.3f)\n", e + 1, g == 0 ? "Hunter" : "Preys", a->last_anchor_score[g]);
+        }
         if((e + 1) % 25 == 0){
             printf("Epoche %d | Fangquote %.1f%% | Hunter-AVG %.3f | Prey-AVG %.3f | Updates %d | Netz %dx%d GRU %d | LR %.2g | N-Step %.1f | STD %.3f\n",
                    e + 1, 100.0 * a->last_epoch_catch_fraction, a->last_epoch_hunter_avg, a->last_epoch_prey_avg, a->last_epoch_rl_updates,
-                   a->layout.hidden, a->layout.layers, a->layout.memory, a->mean_actor_lr, a->mean_n_step, a->current_action_std);
+                   (int)a->mean_hidden, (int)(a->mean_layers + 0.5), (int)a->mean_memory, a->mean_actor_lr, a->mean_n_step, a->current_action_std);
         }
     }
 
@@ -96,8 +114,9 @@ int main(int argc, char** argv){
     printf("Private Klon-Gehirne: %d | Geborene Preys letzte Epoche: %d\n", own, a->last_epoch_born_prey);
     for(int s = 0; s < 2 * SIPPEN_MAX; s++){
         const tribe_hparams* hp = &a->tribe_hp[s];
-        printf("Sippe %d: LR %.2e  Beta1 %.3f  Beta2 %.5f  Gamma %.4f  STD %.3f  N-Step %d  BPTT %d  Batch %d\n",
-               s, hp->actor_lr, hp->adam_beta1, hp->adam_beta2, hp->rl_gamma, hp->action_std, hp->rl_n_step, hp->bptt_steps, hp->adam_batch);
+        printf("Sippe %d: Netz %dx%d GRU %d | LR %.2e  Beta1 %.3f  Gamma %.4f  STD %.3f  N-Step %d  BPTT %d  Batch %d\n",
+               s, a->brains[s].L.hidden, a->brains[s].L.layers, a->brains[s].L.memory,
+               hp->actor_lr, hp->adam_beta1, hp->rl_gamma, hp->action_std, hp->rl_n_step, hp->bptt_steps, hp->adam_batch);
     }
     arena_destroy(a);
     return 0;
