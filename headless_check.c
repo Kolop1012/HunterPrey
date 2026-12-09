@@ -84,6 +84,11 @@ int main(int argc, char** argv){
     printf("Richtungs-Cosinus: Hunter %.3f (n=%d) | Prey %.3f (n=%d)\n",
            hunter_n > 0 ? hunter_cos / hunter_n : 0.0, hunter_n,
            prey_n > 0 ? prey_cos / prey_n : 0.0, prey_n);
+    int own = 0;
+    for(int i = 0; i < MAX_COUNT_AGENTS; i++){
+        if(a->agent_own_brains[i].p != NULL) own++;
+    }
+    printf("Private Klon-Gehirne: %d | Geborene Preys letzte Epoche: %d\n", own, a->last_epoch_born_prey);
     arena_destroy(a);
     return 0;
 }

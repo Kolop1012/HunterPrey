@@ -36,6 +36,7 @@ typedef struct arena{
     int epoch_step;         // laufender Step der Epoche (Controller-Loop)
 
     agent agents[MAX_COUNT_AGENTS];
+    neural_net agent_own_brains[MAX_COUNT_AGENTS];  // private (mutierte) Gehirne von Teilungs-Klonen, lazy
     int agent_tribe[MAX_COUNT_AGENTS];      // kompakter Sippen-Index (siehe unten)
     int agent_lineage[MAX_COUNT_AGENTS];    // Index des urspruenglichen Preys
     int lineage_offspring[MAX_COUNT_AGENTS];// Nachkommen je urspruenglichem Prey

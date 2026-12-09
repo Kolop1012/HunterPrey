@@ -24,7 +24,7 @@ Build (MSYS2 gcc, Windows only):
 
 - The epoch loop lives in `App.c` and calls `arena_epoch_begin()` / `arena_epoch_step()` / `arena_epoch_end()` (Training.c). Views only read the `arena`; they never change simulation state directly — input goes through `app_state`.
 - Win32: use the W variants (`DefWindowProcW` etc.); the project is not built with UNICODE. Files are plain C — no C++ lambdas, no GNU statement expressions.
-- `a->count_agents` grows during an epoch when preys split and resets to `count_agents_base` at `arena_epoch_end()`. Tribes come from `agent_tribe[]` (`sim_brain_slot()`), compact into `2*SIPPEN_MAX` slots (hunters 0..SIPPEN_MAX-1, preys SIPPEN_MAX..2*SIPPEN_MAX-1).
+- `a->count_agents` grows during an epoch when preys split and resets to `count_agents_base` at `arena_epoch_end()`. Tribes come from `agent_tribe[]` (`sim_brain_slot()`), compact into `2*SIPPEN_MAX` slots (hunters 0..SIPPEN_MAX-1, preys SIPPEN_MAX..2*SIPPEN_MAX-1). Split clones get a private mutated brain copy (`agent_own_brains[]`, lazily `nn_alloc`'d per index, freed in `arena_destroy`/`arena_reset_all`); their gradients still train the tribe net via `sim_brain_slot()`.
 - Per-agent work (simulation step, training step) runs in OpenMP loops; anything touched there must be per-agent state. Tribe nets are read-only inside those loops; gradients go to per-agent buffers, only `apply_gradients()` (serial) changes weights.
 - Dashboard: add a metric by extending the `METRIC_*` enum, filling it in `dashboard_record_epoch()`, and adding it to `charts[]` (all in `ViewDashboard.c`). The A/B toggle in its top-right corner switches to `param_adjust_view` (EDIT controls bound to `app.pending_cfg`).
 

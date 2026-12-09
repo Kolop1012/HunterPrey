@@ -365,6 +365,16 @@ void simulation_step(arena* a){
             a->agents[child].score = 0.0;
             a->agents[child].pos[0] = clamp(a->agents[p].pos[0] + 2.0 * a->cfg.body_radius * cos(angle), a->cfg.body_radius, a->cfg.border_length - a->cfg.body_radius);
             a->agents[child].pos[1] = clamp(a->agents[p].pos[1] + 2.0 * a->cfg.body_radius * sin(angle), a->cfg.body_radius, a->cfg.border_length - a->cfg.body_radius);
+            // Der Klon bekommt eine eigene, mutierte Kopie des Eltern-Gehirns: agents[].brain zeigt
+            // sonst auf das gemeinsame Sippen-Netz — ein mutate_brain darauf wuerde alle Tribemates
+            // mitten in der Epoche veraendern. Gradienten des Klons fliessen weiter in die Sippe.
+            neural_net* own = &a->agent_own_brains[child];
+            if(own->p == NULL) nn_alloc(&a->layout, own);
+            if(own->p != NULL){
+                copy_brain(&a->layout, own, a->agents[p].brain);
+                mutate_brain(&a->layout, own, a->cfg.mutation_strength);
+                a->agents[child].brain = own;
+            }
             a->agent_tribe[child] = a->agent_tribe[p];
             a->agent_lineage[child] = a->agent_lineage[p];
             a->lineage_offspring[a->agent_lineage[p]]++;
@@ -461,6 +471,7 @@ void arena_destroy(arena* a){
     for(int i = 0; i < MAX_COUNT_AGENTS; i++){
         grad_free(&a->actor_grad[i]);
         grad_free(&a->critic_grad[i]);
+        nn_free(&a->agent_own_brains[i]);
     }
     arena_free_nets(a);
     free(a->n_step_buffer);
@@ -483,6 +494,7 @@ void arena_reset_all(arena* a){
     for(int i = 0; i < MAX_COUNT_AGENTS; i++){
         grad_free(&a->actor_grad[i]);
         grad_free(&a->critic_grad[i]);
+        nn_free(&a->agent_own_brains[i]);
     }
     free(a->n_step_buffer);
     free(a->n_step_rewards);
