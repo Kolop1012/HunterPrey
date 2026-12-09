@@ -2,8 +2,10 @@
 #define SIMULATION_H
 
 #include <stdbool.h>
+#include <stdint.h>
 #include "Config.h"
 #include "NeuralLogic.h"
+#include "Training.h"
 
 typedef struct agent{
     bool tot; //true wenn gegessen. für hunter agenten immer true
@@ -17,69 +19,139 @@ typedef struct agent{
     double memory_state[4];
 }agent;
 
-extern agent agents[MAX_COUNT_AGENTS];
-extern neural_net brains[MAX_COUNT_AGENTS];
-extern bool prey_only_mode;
-extern int initial_prey_count;
-extern int alive_prey;
-extern int caught_prey;     // in dieser Epoche gefangene Preys
-extern int born_prey;       // in dieser Epoche durch Teilung entstandene Preys
-extern int COUNT_AGENTS_BASE; // Agentenzahl zu Epochenbeginn; COUNT_AGENTS waechst waehrend der Epoche durch Teilung
-extern int agent_tribe[MAX_COUNT_AGENTS];
-extern int agent_lineage[MAX_COUNT_AGENTS];     // Index des urspruenglichen Preys, von dem ein Agent abstammt
-extern int lineage_offspring[MAX_COUNT_AGENTS]; // Nachkommen (alle Generationen) je urspruenglichem Prey in dieser Epoche
+// Eine Arena ist ein kompletter, unabhaengiger Simulations- und Trainingszustand
+// (Model im MVC). Spaeter koennen mehrere Arenen mit eigenen Regeln (cfg.rule_*)
+// parallel in einem Fenster laufen. Die Struct liegt auf dem Heap (arena_create).
+typedef struct arena{
+    sim_config cfg;
+    nn_layout layout;
 
-extern bool step_active[MAX_COUNT_AGENTS];
-extern double step_input[MAX_COUNT_AGENTS][NN_INPUT];
-extern double step_mean[MAX_COUNT_AGENTS][NN_OUTPUT];
-extern double step_action[MAX_COUNT_AGENTS][NN_OUTPUT];
-extern double step_reward[MAX_COUNT_AGENTS];
-extern double step_shaping[MAX_COUNT_AGENTS];
-extern double step_next_input[MAX_COUNT_AGENTS][NN_INPUT];
-extern bool step_next_input_valid[MAX_COUNT_AGENTS];
-extern double step_next_mean[MAX_COUNT_AGENTS][NN_OUTPUT];
-extern bool step_next_mean_valid[MAX_COUNT_AGENTS];
+    int count_agents;       // waechst waehrend einer Epoche durch Prey-Teilung
+    int count_agents_base;  // Agentenzahl zu Epochenbeginn
+    int initial_prey_count;
+    int alive_prey;
+    int caught_prey;        // in dieser Epoche gefangene Preys
+    int born_prey;          // in dieser Epoche durch Teilung entstandene Preys
+    int epoch_step;         // laufender Step der Epoche (Controller-Loop)
 
-static inline bool is_hunter(int index){
-    return index >= 0 && index < HUNTER_COUNT;
-}
+    agent agents[MAX_COUNT_AGENTS];
+    int agent_tribe[MAX_COUNT_AGENTS];      // kompakter Sippen-Index (siehe unten)
+    int agent_lineage[MAX_COUNT_AGENTS];    // Index des urspruenglichen Preys
+    int lineage_offspring[MAX_COUNT_AGENTS];// Nachkommen je urspruenglichem Prey
 
-static inline bool is_prey(int index){
-    return index >= HUNTER_COUNT && index < COUNT_AGENTS;
-}
+    // Sippen-Netze, kompakt: Hunter-Sippen in [0, s_h), Prey-Sippen in [SIPPEN_MAX, SIPPEN_MAX+s_p).
+    neural_net brains[2 * SIPPEN_MAX];
+    neural_net critics[2 * SIPPEN_MAX];
+    hall_of_fame hunter_hof;
+    hall_of_fame prey_hof;
+    bool agent_frozen[MAX_COUNT_AGENTS];
+    double agent_fitness[MAX_COUNT_AGENTS];
 
-static inline double max_speed_for_agent(int index){
-    return is_hunter(index) ? MAX_SPEED_HUNTER : MAX_SPEED_PREY;
-}
+    // Step-Puffer (vor/waehrend/nach einem simulation_step)
+    bool step_active[MAX_COUNT_AGENTS];
+    double step_input[MAX_COUNT_AGENTS][NN_INPUT];
+    double step_mean[MAX_COUNT_AGENTS][NN_OUTPUT];
+    double step_action[MAX_COUNT_AGENTS][NN_OUTPUT];
+    double step_reward[MAX_COUNT_AGENTS];
+    double step_shaping[MAX_COUNT_AGENTS];
+    double step_next_input[MAX_COUNT_AGENTS][NN_INPUT];
+    bool step_next_input_valid[MAX_COUNT_AGENTS];
+    double step_next_mean[MAX_COUNT_AGENTS][NN_OUTPUT];
+    bool step_next_mean_valid[MAX_COUNT_AGENTS];
+
+    // Simulations-Interna
+    agent previous_agents[MAX_COUNT_AGENTS];
+    bool eaten[MAX_COUNT_AGENTS];
+    int eating_hunter[MAX_COUNT_AGENTS];
+    uint64_t agent_rng[MAX_COUNT_AGENTS];
+    double potential[MAX_COUNT_AGENTS];
+    int unseen_steps[MAX_COUNT_AGENTS];
+    double nearest_opponent[MAX_COUNT_AGENTS];
+    bool potential_valid;
+    bool* prey_in_hunter_sight_prev;   // [hunter * MAX + prey], Heap (MAX^2)
+    int* hunter_prey_entry_count;      // [hunter * MAX + prey], Heap (MAX^2)
+
+    // Trainings-Zustand
+    adam_state actor_adam[2 * SIPPEN_MAX];
+    adam_state critic_adam[2 * SIPPEN_MAX];
+    grad_buffer actor_grad[MAX_COUNT_AGENTS];
+    grad_buffer critic_grad[MAX_COUNT_AGENTS];
+    rl_transition* n_step_buffer;
+    double* n_step_rewards;
+    unsigned char* n_step_flags;
+    int n_step_head[MAX_COUNT_AGENTS];
+    int n_step_count[MAX_COUNT_AGENTS];
+    agent_train_stats train_stats[MAX_COUNT_AGENTS];
+    agent_advantage_scale advantage_scale[MAX_COUNT_AGENTS];
+    double fitness_sum[MAX_COUNT_AGENTS];
+    int hunter_generation_epochs;
+    int prey_generation_epochs;
+
+    // Metriken / Ergebnisse der letzten Epoche
+    epoch_kind last_epoch_kind;
+    int last_epoch_steps;
+    int last_epoch_born_prey;
+    int current_step_limit;
+    int last_epoch_rl_updates;
+    double last_epoch_actor_loss;
+    double last_epoch_critic_loss;
+    double last_epoch_catch_fraction;
+    double last_epoch_hunter_avg;
+    double last_epoch_prey_avg;
+    double best_hunter_score;
+    double record_hunter_score;
+    bool last_epoch_culled;
+    bool last_epoch_prey_culled;
+    int hunter_generation;
+    int prey_generation;
+    evolution_event evolution_events[2 * MAX_COUNT_AGENTS];
+    int evolution_event_count;
+    double current_action_std;
+} arena;
 
 // Anzahl Sippen einer Gruppe mit count Agenten.
-static inline int sippen_count(int count){
-    int sippen = count / SIPPEN_MIN_AGENTS;
+static inline int sim_sippen_count(const sim_config* cfg, int count){
+    int sippen = count / cfg->sippen_min_agents;
     if(sippen > SIPPEN_MAX) sippen = SIPPEN_MAX;
     return sippen < 1 ? 1 : sippen;
 }
 
-// Index des Netzes (brains[], critics[]), das Agent index benutzt und trainiert. Die Agenten einer Gruppe
-// verteilen sich zu Epochenbeginn reihum auf die ersten sippen_count() Netze ihrer Gruppe (assign_tribes());
-// ein durch Teilung entstandenes Prey erbt die Sippe seines Elters.
-static inline int brain_slot(int index){
-    return agent_tribe[index];
+static inline bool sim_is_hunter(const arena* a, int index){
+    return index >= 0 && index < a->cfg.hunter_count;
 }
 
-// Sichtweite: Preys sehen SIGHT_RADIUS weit, Hunter HUNTER_SIGHT_FACTOR mal so weit.
-static inline double sight_radius_for_agent(int index){
-    return is_hunter(index) ? SIGHT_RADIUS * HUNTER_SIGHT_FACTOR : SIGHT_RADIUS;
+static inline bool sim_is_prey(const arena* a, int index){
+    return index >= a->cfg.hunter_count && index < a->count_agents;
 }
 
-static inline double agility_for_agent(int index){
-    return is_hunter(index) ? HUNTER_AGILITY : PREY_AGILITY;
+static inline double sim_max_speed(const arena* a, int index){
+    return sim_is_hunter(a, index) ? a->cfg.max_speed_hunter : a->cfg.max_speed_prey;
 }
 
-double distance_agents(int a, int b);
-void fill_input_for_agent_from_state(const agent state[], int index, double input[NN_INPUT]);
+// Index des Netzes (brains[], critics[]), das Agent index benutzt und trainiert.
+static inline int sim_brain_slot(const arena* a, int index){
+    return a->agent_tribe[index];
+}
 
-void init_agents(void);
-void reset_simulation(void);
-void simulation_step(void);
+// Sichtweite: Preys sehen sight_radius weit, Hunter hunter_sight_factor mal so weit.
+static inline double sim_sight_radius(const arena* a, int index){
+    return sim_is_hunter(a, index) ? a->cfg.sight_radius * a->cfg.hunter_sight_factor : a->cfg.sight_radius;
+}
+
+static inline double sim_agility(const arena* a, int index){
+    return sim_is_hunter(a, index) ? a->cfg.hunter_agility : a->cfg.prey_agility;
+}
+
+arena* arena_create(const sim_config* cfg);
+void arena_destroy(arena* a);
+void arena_reset_all(arena* a);   // Netze + Training neu (nach CFG_RESTART-Parametern)
+void reset_simulation(arena* a);
+void simulation_step(arena* a);
+
+double distance_agents(const arena* a, int i, int j);
+void fill_input_for_agent_from_state(const arena* a, const agent state[], int index, double input[NN_INPUT]);
+// Die bis zu 5 Nachbarn, die das Netz des Agenten tatsaechlich als Input bekommt
+// (gleiche Auswahl wie fill_input); gibt die Anzahl gefuellter Slots zurueck.
+int sim_visible_neighbours(const arena* a, const agent state[], int index, int idx[5], double dist[5]);
 
 #endif

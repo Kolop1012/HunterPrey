@@ -1,0 +1,132 @@
+#include <stdio.h>
+#include <stdbool.h>
+#include <omp.h>
+#include <windows.h>
+#include "Config.h"
+#include "NeuralLogic.h"
+#include "Simulation.h"
+#include "Training.h"
+#include "Persistence.h"
+#include "View.h"
+#include "App.h"
+
+app_state app;
+
+static void toggle_render_mode(void){
+    app.force_render = !app.force_render;
+    if(app.force_render){
+        printf("  [V] Rendering aktiviert\n");
+    } else {
+        app.a->cfg.render_start_epoch = 2000000000;
+        app.pending_cfg.render_start_epoch = app.a->cfg.render_start_epoch;
+        app.skip_current_epoch = true;
+        printf("  [V] Fast Training aktiviert\n");
+    }
+}
+
+void app_pump_input(void){
+    static bool v_prev_state = false;
+    bool v_now = (GetAsyncKeyState('V') & 0x8000) != 0;
+    if(v_now && !v_prev_state && app.a != NULL) toggle_render_mode();
+    v_prev_state = v_now;
+    view_pump_events();
+}
+
+void app_apply_pending(HWND parent){
+    if(app.a == NULL) return;
+    cfg_validate(&app.pending_cfg);
+    bool needs_restart = false;
+    for(int i = 0; i < cfg_param_count(); i++){
+        const cfg_param* p = cfg_param_at(i);
+        if(p->apply == CFG_RESTART && cfg_get(&app.pending_cfg, p) != cfg_get(&app.a->cfg, p)) needs_restart = true;
+    }
+    if(needs_restart){
+        int answer = MessageBoxW(parent,
+            L"Die Netzform wurde geaendert. Alle Netze und der Trainingsstand werden zurueckgesetzt. Fortfahren?",
+            L"Neustart des Trainings", MB_YESNO | MB_ICONWARNING | MB_TOPMOST);
+        if(answer != IDYES){
+            app.pending_cfg = app.a->cfg;
+            return;
+        }
+        app.a->cfg = app.pending_cfg;
+        arena_reset_all(app.a);
+        app.pending_valid = false;
+        app.selected_agent = -1;
+        printf("  Netzform geaendert (%dx%d), Training zurueckgesetzt\n", app.a->layout.hidden, app.a->layout.layers);
+        return;
+    }
+    // LIVE-Parameter wirken sofort, der Rest beim naechsten Epochenbeginn.
+    for(int i = 0; i < cfg_param_count(); i++){
+        const cfg_param* p = cfg_param_at(i);
+        if(p->apply == CFG_LIVE) cfg_set(&app.a->cfg, p, cfg_get(&app.pending_cfg, p));
+    }
+    app.pending_valid = true;
+}
+
+void app_fix_selection(arena* a, bool always_new){
+    if(app.selected_agent < 0 || a == NULL) return;
+    bool want_hunter = app.selected_is_hunter != 0;
+    int cur = app.selected_agent;
+    bool valid = !always_new && cur < a->count_agents
+        && sim_is_hunter(a, cur) == want_hunter
+        && (want_hunter || !a->agents[cur].tot);
+    if(valid) return;
+    int matching = 0;
+    for(int i = 0; i < a->count_agents; i++)
+        if(sim_is_hunter(a, i) == want_hunter && (want_hunter || !a->agents[i].tot)) matching++;
+    if(matching == 0){
+        app.selected_agent = -1;
+        return;
+    }
+    int target = rand() % matching;
+    for(int i = 0; i < a->count_agents; i++){
+        if(sim_is_hunter(a, i) != want_hunter || (!want_hunter && a->agents[i].tot)) continue;
+        if(target-- == 0){
+            app.selected_agent = i;
+            return;
+        }
+    }
+}
+
+void app_run(void){
+    arena* a = app.a;
+    for(int e = 0; e < a->cfg.epochs; e++){
+        app_pump_input();
+        if(app.pending_valid){
+            a->cfg = app.pending_cfg;
+            cfg_validate(&a->cfg);
+            app.pending_valid = false;
+        }
+        app.skip_current_epoch = false;
+        bool render = (app.force_render || (e + 1) >= a->cfg.render_start_epoch) && app.render_running;
+        double epoch_start = omp_get_wtime();
+        if(arena_epoch_begin(a, e + 1)){
+            app_fix_selection(a, true);
+            while(arena_epoch_running(a) && (!render || !app.skip_current_epoch)){
+                app_pump_input();
+                if(app.force_render && !render) break;
+                int step = arena_epoch_step(a);
+                if(render) view_arena_frame(a, e + 1, step);
+            }
+        }
+        arena_epoch_end(a, e + 1);
+        double epoch_seconds = omp_get_wtime() - epoch_start;
+        char culled_str[64] = "";
+        if(a->last_epoch_culled || a->last_epoch_prey_culled){
+            if(a->last_epoch_culled && a->last_epoch_prey_culled){
+                snprintf(culled_str, sizeof(culled_str), " - Hunters GEMERZT! Preys GEMERZT!");
+            } else if(a->last_epoch_culled){
+                snprintf(culled_str, sizeof(culled_str), " - Hunters GEMERZT!");
+            } else {
+                snprintf(culled_str, sizeof(culled_str), " - Preys GEMERZT!");
+            }
+        }
+        printf("Epoche %d | Fangquote: %.1f%% | Rekord: %.4f | Hunter-AVG: %.4f | Prey-AVG: %.4f | ActorLoss: %.6f | CriticLoss: %.6f | Updates: %d | Geboren: %d%s%s\n",
+               e + 1, 100.0 * a->last_epoch_catch_fraction, a->record_hunter_score, a->last_epoch_hunter_avg, a->last_epoch_prey_avg, a->last_epoch_actor_loss, a->last_epoch_critic_loss, a->last_epoch_rl_updates, a->last_epoch_born_prey,
+               a->last_epoch_kind == EPOCH_HOF_HUNTERS ? " [HOF-Hunter]" : (a->last_epoch_kind == EPOCH_HOF_PREYS ? " [HOF-Preys]" : ""), culled_str);
+        persistence_log_epoch(a, e + 1, epoch_seconds, render);
+        dashboard_record_epoch(a, e + 1, epoch_seconds, render);
+        app.last_epoch_done = e + 1;
+    }
+    view_dashboard_repaint();
+}

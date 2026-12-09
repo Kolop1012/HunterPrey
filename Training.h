@@ -30,32 +30,35 @@ typedef struct evolution_event{
     double source_fitness;
 } evolution_event;
 
-extern neural_net critics[MAX_COUNT_AGENTS];
-extern hall_of_fame hunter_hof;
-extern hall_of_fame prey_hof;
-extern bool agent_frozen[MAX_COUNT_AGENTS];
-extern double agent_fitness[MAX_COUNT_AGENTS];
+// Gleitendes Mittel von Advantage^2 je Agent. Der Actor lernt mit dem normierten Advantage,
+// seine Schrittweite haengt damit nicht von der Groesse der Rewards ab.
+typedef struct agent_advantage_scale{
+    double mean_square;
+    long long count;
+    char padding[48];
+} agent_advantage_scale;
 
-extern epoch_kind last_epoch_kind;
-extern int last_epoch_steps;
-extern int last_epoch_born_prey;
-extern int current_step_limit;
-extern int last_epoch_rl_updates;
-extern double last_epoch_actor_loss;
-extern double last_epoch_critic_loss;
-extern double last_epoch_catch_fraction;
-extern double last_epoch_hunter_avg;
-extern double last_epoch_prey_avg;
-extern double best_hunter_score;
-extern double record_hunter_score;
-extern bool last_epoch_culled;
-extern bool last_epoch_prey_culled;
-extern int hunter_generation;
-extern int prey_generation;
-extern evolution_event evolution_events[2 * MAX_COUNT_AGENTS];
-extern int evolution_event_count;
+typedef struct agent_train_stats{
+    double actor_loss;
+    double critic_loss;
+    long long updates;
+    char padding[40];
+} agent_train_stats;
 
-void init_training(void);
-void epoche(int epoch, bool render);
+struct arena;
+
+// Eine Arena wird komplett neu initialisiert (Netze, Optimierer, HOF, Metriken).
+// Laeuft bei arena_create und wenn CFG_RESTART-Parameter angewendet werden.
+void arena_init_training(struct arena* a);
+
+// Epochen-Lebenszyklus (der Controller faehrt den Step-Loop):
+// begin: Positionen, Zeitplaene, Epochenart (HOF), n-step-Puffer.
+// step: ein simulation_step + record_training_step; a->epoch_step zaehlt mit.
+// running: noch Preys leben und Step-Limit nicht erreicht.
+// end: Rest-Puffer trainieren, Fitness, Evolution, Metriken.
+bool arena_epoch_begin(struct arena* a, int epoch);
+int  arena_epoch_step(struct arena* a);
+bool arena_epoch_running(const struct arena* a);
+void arena_epoch_end(struct arena* a, int epoch);
 
 #endif

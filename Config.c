@@ -1,94 +1,158 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <windows.h>
+#include <direct.h>
 #include "Config.h"
-#include "NeuralLogic.h"
 
-int COUNT_AGENTS = START_COUNT_AGENTS;
-int EPOCHS = START_EPOCHS;
-int HUNTER_COUNT = START_HUNTER_COUNT;
-int RL_N_STEP = START_RL_N_STEP;
-int ACTION_STD_CUTOFF_EPOCH = START_ACTION_STD_CUTOFF_EPOCH;
-int render_start_epoch = START_RENDER_AFTER_EPOCH;
-int PREY_SPLIT_STEPS = START_PREY_SPLIT_STEPS;
-double HUNTER_SIGHT_FACTOR = START_HUNTER_SIGHT_FACTOR;
-double MAX_SPEED_HUNTER = START_MAX_SPEED_HUNTER;
-double MAX_SPEED_PREY = START_MAX_SPEED_PREY;
-bool preys_are_team = START_PREYS_ARE_TEAM;
+// Die Registry beschreibt jeden Laufzeit-Parameter einmal. GUI-Felder, .cfg-Dateien und Presets
+// werden alle daraus abgeleitet; Reihenfolge hier = Reihenfolge im GUI-Raster.
+#define CFG_I(field, label_, apply_, min_, max_, def_) \
+    {#field, L##label_, CFG_T_INT,    apply_, offsetof(sim_config, field), def_, min_, max_}
+#define CFG_D(field, label_, apply_, min_, max_, def_) \
+    {#field, L##label_, CFG_T_DOUBLE, apply_, offsetof(sim_config, field), def_, min_, max_}
+#define CFG_B(field, label_, apply_, def_) \
+    {#field, L##label_, CFG_T_BOOL,   apply_, offsetof(sim_config, field), def_, 0.0, 1.0}
 
-typedef enum { CFG_INT, CFG_DOUBLE, CFG_BOOL } cfg_type;
-
-typedef struct cfg_entry{
-    const char* key;
-    const char* prompt;
-    cfg_type type;
-    void* value;
-    double def;
-} cfg_entry;
-
-static cfg_entry entries[] = {
-    {"count_agents",            "Anzahl Agenten",                 CFG_INT,    &COUNT_AGENTS,            START_COUNT_AGENTS},
-    {"epochs",                  "Anzahl Epochen",                 CFG_INT,    &EPOCHS,                  START_EPOCHS},
-    {"render_start_epoch",      "Rendern ab Epoche",              CFG_INT,    &render_start_epoch,      START_RENDER_AFTER_EPOCH},
-    {"hunter_count",            "Anzahl Jaeger",                  CFG_INT,    &HUNTER_COUNT,            START_HUNTER_COUNT},
-    {"hunter_sight_factor",     "Sichtfaktor Hunter (x Prey)",    CFG_DOUBLE, &HUNTER_SIGHT_FACTOR,     START_HUNTER_SIGHT_FACTOR},
-    {"prey_split_steps",        "Prey teilt sich nach Steps (0=aus)", CFG_INT, &PREY_SPLIT_STEPS,       START_PREY_SPLIT_STEPS},
-    {"max_speed_hunter",        "Max Speed Hunter",               CFG_DOUBLE, &MAX_SPEED_HUNTER,        START_MAX_SPEED_HUNTER},
-    {"max_speed_prey",          "Max Speed Prey",                 CFG_DOUBLE, &MAX_SPEED_PREY,          START_MAX_SPEED_PREY},
-    {"preys_are_team",          "Preys als Team (0=nein, 1=ja)",  CFG_BOOL,   &preys_are_team,          START_PREYS_ARE_TEAM},
-    {"nn_hidden",               "Neuronen pro Hidden Layer",      CFG_INT,    &NN_HIDDEN_RT,            NN_HIDDEN},
-    {"nn_layers",               "Anzahl Hidden Layer",            CFG_INT,    &NN_LAYERS_RT,            NN_LAYERS},
-    {"rl_n_step",               "N-Step Backpropagation",         CFG_INT,    &RL_N_STEP,               START_RL_N_STEP},
-    {"action_std_cutoff_epoch", "Action-STD Cutoff Epoche",       CFG_INT,    &ACTION_STD_CUTOFF_EPOCH, START_ACTION_STD_CUTOFF_EPOCH},
+static const cfg_param cfg_params[] = {
+    // Population
+    CFG_I(count_agents,            "Anzahl Agenten",                  CFG_EPOCH,   2.0, MAX_COUNT_AGENTS, DEF_COUNT_AGENTS),
+    CFG_I(hunter_count,            "Anzahl Jaeger",                   CFG_EPOCH,   1.0, MAX_COUNT_AGENTS - 1, DEF_HUNTER_COUNT),
+    CFG_B(preys_are_team,          "Preys als Team (0/1)",            CFG_EPOCH,   DEF_PREYS_ARE_TEAM),
+    CFG_I(epochs,                  "Anzahl Epochen",                  CFG_LIVE,    1.0, CFG_NO_MAX, DEF_EPOCHS),
+    CFG_I(render_start_epoch,      "Rendern ab Epoche",               CFG_LIVE,    1.0, CFG_NO_MAX, DEF_RENDER_START_EPOCH),
+    // Physik
+    CFG_D(sight_radius,            "Sichtweite",                      CFG_LIVE,    1.0, CFG_NO_MAX, DEF_SIGHT_RADIUS),
+    CFG_D(body_radius,             "Koerper-Radius",                  CFG_LIVE,    0.1, CFG_NO_MAX, DEF_BODY_RADIUS),
+    CFG_D(border_length,           "Arena-Kantenlaenge",              CFG_EPOCH,  10.0, CFG_NO_MAX, DEF_BORDER_LENGTH),
+    CFG_D(dt,                      "Zeitschritt DT",                  CFG_EPOCH,   1e-6, CFG_NO_MAX, DEF_DT),
+    CFG_D(eat_tolerance,           "Fang-Distanz",                    CFG_LIVE,    0.1, CFG_NO_MAX, DEF_EAT_TOLERANCE),
+    CFG_D(hunter_agility,          "Agility Hunter",                  CFG_LIVE,    0.01, 1.0, DEF_HUNTER_AGILITY),
+    CFG_D(prey_agility,            "Agility Prey",                    CFG_LIVE,    0.01, 1.0, DEF_PREY_AGILITY),
+    CFG_D(max_speed_hunter,        "Max Speed Hunter",                CFG_LIVE,    1.0, CFG_NO_MAX, DEF_MAX_SPEED_HUNTER),
+    CFG_D(max_speed_prey,          "Max Speed Prey",                  CFG_LIVE,    1.0, CFG_NO_MAX, DEF_MAX_SPEED_PREY),
+    CFG_D(hunter_sight_factor,     "Sichtfaktor Hunter (x Prey)",     CFG_LIVE,    0.1, CFG_NO_MAX, DEF_HUNTER_SIGHT_FACTOR),
+    // Zeitplan
+    CFG_I(start_steps_per_epoch,   "Steps Epoche 1",                  CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_START_STEPS_PER_EPOCH),
+    CFG_I(max_steps_per_epoch,     "Max Steps pro Epoche",            CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_MAX_STEPS_PER_EPOCH),
+    CFG_I(action_std_cutoff_epoch, "Action-STD Cutoff Epoche",        CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_ACTION_STD_CUTOFF_EPOCH),
+    // Vermehrung / Evolution
+    CFG_I(prey_split_steps,        "Prey-Teilung nach Steps (0=aus)", CFG_LIVE,    0.0, CFG_NO_MAX, DEF_PREY_SPLIT_STEPS),
+    CFG_D(prey_offspring_bonus,    "Nachkommen-Bonus (Fitness)",      CFG_LIVE,    0.0, CFG_NO_MAX, DEF_PREY_OFFSPRING_BONUS),
+    CFG_I(sippen_min_agents,       "Min. Agenten pro Sippe",          CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_SIPPEN_MIN_AGENTS),
+    CFG_I(stichproben_groesse,     "Epochen pro Generation",          CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_STICHPROBEN_GROESSE),
+    CFG_D(merz_faktor,             "Merz-Faktor",                     CFG_EPOCH,   0.0, 1.0, DEF_MERZ_FAKTOR),
+    CFG_D(mutation_strength,       "Mutations-Staerke",               CFG_EPOCH,   0.0, CFG_NO_MAX, DEF_MUTATION_STRENGTH),
+    CFG_D(hof_epoch_probability,   "HOF-Epochen Anteil",              CFG_EPOCH,   0.0, 1.0, DEF_HOF_EPOCH_PROBABILITY),
+    // Rewards
+    CFG_D(step_reward,             "Step-Reward",                     CFG_LIVE,    0.0, CFG_NO_MAX, DEF_STEP_REWARD),
+    CFG_D(catch_reward,            "Fang-Reward",                     CFG_LIVE,    0.0, CFG_NO_MAX, DEF_CATCH_REWARD),
+    CFG_D(rarity_bonus,            "Seltenheits-Bonus",               CFG_LIVE,    0.0, CFG_NO_MAX, DEF_RARITY_BONUS),
+    CFG_D(first_contact_bonus,     "Erstkontakt-Bonus",               CFG_LIVE,    0.0, CFG_NO_MAX, DEF_FIRST_CONTACT_BONUS),
+    CFG_D(assist_bonus,            "Assist-Bonus",                    CFG_LIVE,    0.0, CFG_NO_MAX, DEF_ASSIST_BONUS),
+    CFG_I(assist_cap,              "Assist-Deckel",                   CFG_LIVE,    0.0, CFG_NO_MAX, DEF_ASSIST_CAP),
+    CFG_D(wall_penalty,            "Wand-Strafe",                     CFG_LIVE,    0.0, CFG_NO_MAX, DEF_WALL_PENALTY),
+    CFG_D(shaping_reward,          "Shaping-Reward (0=aus)",          CFG_LIVE,    0.0, CFG_NO_MAX, DEF_SHAPING_REWARD),
+    // Netz / RL
+    CFG_I(nn_hidden,               "Neuronen pro Hidden Layer",       CFG_RESTART, 1.0, NN_MAX_HIDDEN, DEF_NN_HIDDEN),
+    CFG_I(nn_layers,               "Anzahl Hidden Layer",             CFG_RESTART, 1.0, NN_MAX_LAYERS, DEF_NN_LAYERS),
+    CFG_I(rl_n_step,               "N-Step Backpropagation",          CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_RL_N_STEP),
+    CFG_D(rl_gamma,                "RL Gamma",                        CFG_LIVE,    0.0, 1.0, DEF_RL_GAMMA),
+    CFG_D(actor_lr,                "Actor Lernrate",                  CFG_LIVE,    0.0, CFG_NO_MAX, DEF_ACTOR_LR),
+    CFG_D(critic_lr,               "Critic Lernrate",                 CFG_LIVE,    0.0, CFG_NO_MAX, DEF_CRITIC_LR),
+    CFG_I(adam_batch,              "Adam Batch-Groesse",              CFG_LIVE,    1.0, CFG_NO_MAX, DEF_ADAM_BATCH),
+    CFG_D(adam_beta1,              "Adam Beta1",                      CFG_LIVE,    0.0, 1.0, DEF_ADAM_BETA1),
+    CFG_D(adam_beta2,              "Adam Beta2",                      CFG_LIVE,    0.0, 1.0, DEF_ADAM_BETA2),
+    CFG_D(adam_eps,                "Adam Epsilon",                    CFG_LIVE,    0.0, CFG_NO_MAX, DEF_ADAM_EPS),
+    CFG_D(action_std,              "Action-STD Start",                CFG_EPOCH,   0.0, CFG_NO_MAX, DEF_ACTION_STD),
+    CFG_D(action_std_min,          "Action-STD ab Cutoff",            CFG_EPOCH,   0.0, CFG_NO_MAX, DEF_ACTION_STD_MIN),
+    CFG_D(value_clip,              "Value-Clip (Critic-Massstab)",    CFG_LIVE,    0.01, CFG_NO_MAX, DEF_VALUE_CLIP),
+    CFG_D(grad_clip,               "Gradienten-Clip",                 CFG_LIVE,    0.01, CFG_NO_MAX, DEF_GRAD_CLIP),
+    CFG_D(output_init_scale,       "Output-Init-Skalierung",          CFG_LIVE,    0.0, CFG_NO_MAX, DEF_OUTPUT_INIT_SCALE),
+    CFG_D(direction_reg,           "Richtungs-Regularisierer",        CFG_LIVE,    0.0, CFG_NO_MAX, DEF_DIRECTION_REG),
+    CFG_D(memory_reg,              "Memory-Regularisierer",           CFG_LIVE,    0.0, CFG_NO_MAX, DEF_MEMORY_REG),
+    CFG_D(advantage_ema,           "Advantage EMA",                   CFG_LIVE,    1e-6, CFG_NO_MAX, DEF_ADVANTAGE_EMA),
+    CFG_D(action_z_clip,           "Action-Z-Clip",                   CFG_LIVE,    0.01, CFG_NO_MAX, DEF_ACTION_Z_CLIP),
+    // Regeln (zukuenftige Arena-Varianten)
+    CFG_B(rule_cave,               "Regel: Hoehle",                   CFG_EPOCH,   0.0),
+    CFG_B(rule_sexual_reproduction,"Regel: Sexuelle Fortpflanzung",   CFG_EPOCH,   0.0),
+    CFG_B(rule_energy,             "Regel: Energie",                  CFG_EPOCH,   0.0),
+    CFG_B(rule_hive_mind,          "Regel: Ein Netz fuer alle Hunter",CFG_EPOCH,   0.0),
+    CFG_B(rule_height_map,         "Regel: Hoehenkarte",              CFG_EPOCH,   0.0),
+    // Sonstiges
+    CFG_I(save_every_epochs,       "Checkpoint alle N Epochen",       CFG_LIVE,    1.0, CFG_NO_MAX, DEF_SAVE_EVERY_EPOCHS),
 };
-#define ENTRY_COUNT ((int)(sizeof(entries) / sizeof(entries[0])))
 
-static void entry_set(cfg_entry* e, double v){
-    if(e->type == CFG_INT) *(int*)e->value = (int)v;
-    else if(e->type == CFG_DOUBLE) *(double*)e->value = v;
-    else *(bool*)e->value = (v != 0.0);
+#define CFG_COUNT ((int)(sizeof(cfg_params) / sizeof(cfg_params[0])))
+
+int cfg_param_count(void){
+    return CFG_COUNT;
 }
 
-static double entry_get(const cfg_entry* e){
-    if(e->type == CFG_INT) return (double)*(int*)e->value;
-    if(e->type == CFG_DOUBLE) return *(double*)e->value;
-    return *(bool*)e->value ? 1.0 : 0.0;
+const cfg_param* cfg_param_at(int index){
+    return (index >= 0 && index < CFG_COUNT) ? &cfg_params[index] : NULL;
 }
 
-static void entry_print(FILE* f, const cfg_entry* e, double v){
-    if(e->type == CFG_DOUBLE) fprintf(f, "%g", v);
-    else fprintf(f, "%d", (int)v);
+const cfg_param* cfg_param_find(const char* key){
+    for(int i = 0; i < CFG_COUNT; i++){
+        if(strcmp(cfg_params[i].key, key) == 0) return &cfg_params[i];
+    }
+    return NULL;
 }
 
-static bool entry_parse(cfg_entry* e, const char* text){
+static void* cfg_slot(sim_config* cfg, const cfg_param* p){
+    return (char*)cfg + p->offset;
+}
+
+static const void* cfg_slot_const(const sim_config* cfg, const cfg_param* p){
+    return (const char*)cfg + p->offset;
+}
+
+double cfg_get(const sim_config* cfg, const cfg_param* p){
+    const void* v = cfg_slot_const(cfg, p);
+    if(p->type == CFG_T_INT)    return (double)*(const int*)v;
+    if(p->type == CFG_T_DOUBLE) return *(const double*)v;
+    return *(const bool*)v ? 1.0 : 0.0;
+}
+
+void cfg_set(sim_config* cfg, const cfg_param* p, double value){
+    void* v = cfg_slot(cfg, p);
+    if(p->type == CFG_T_INT)    *(int*)v = (int)value;
+    else if(p->type == CFG_T_DOUBLE) *(double*)v = value;
+    else *(bool*)v = (value != 0.0);
+}
+
+void cfg_format(const sim_config* cfg, const cfg_param* p, wchar_t* out, int out_size){
+    double v = cfg_get(cfg, p);
+    if(p->type == CFG_T_DOUBLE) swprintf(out, out_size, L"%g", v);
+    else swprintf(out, out_size, L"%d", (int)v);
+}
+
+bool cfg_parse(const cfg_param* p, const char* text, double* out){
     char* end;
     double v = strtod(text, &end);
     if(end == text) return false;
-    entry_set(e, v);
+    *out = v;
     return true;
 }
 
-static void config_validate(void){
-    if(COUNT_AGENTS < 2) COUNT_AGENTS = 2;
-    if(COUNT_AGENTS > MAX_COUNT_AGENTS) COUNT_AGENTS = MAX_COUNT_AGENTS;
-    if(HUNTER_COUNT < 1) HUNTER_COUNT = 1;
-    if(HUNTER_COUNT >= COUNT_AGENTS) HUNTER_COUNT = COUNT_AGENTS - 1;
-    if(PREY_SPLIT_STEPS < 0) PREY_SPLIT_STEPS = 0;
-    if(HUNTER_SIGHT_FACTOR <= 0.0) HUNTER_SIGHT_FACTOR = START_HUNTER_SIGHT_FACTOR;
-    if(MAX_SPEED_HUNTER <= 0.0) MAX_SPEED_HUNTER = START_MAX_SPEED_HUNTER;
-    if(MAX_SPEED_PREY <= 0.0) MAX_SPEED_PREY = START_MAX_SPEED_PREY;
-    if(NN_HIDDEN_RT < 1 || NN_HIDDEN_RT > NN_MAX_HIDDEN) NN_HIDDEN_RT = NN_HIDDEN;
-    if(NN_LAYERS_RT < 1 || NN_LAYERS_RT > NN_MAX_LAYERS) NN_LAYERS_RT = NN_LAYERS;
-    if(RL_N_STEP < 1 || RL_N_STEP > MAX_STEPS_PER_EPOCH) RL_N_STEP = START_RL_N_STEP;
-    if(ACTION_STD_CUTOFF_EPOCH < 1) ACTION_STD_CUTOFF_EPOCH = START_ACTION_STD_CUTOFF_EPOCH;
-    nn_update_layout();
+void cfg_defaults(sim_config* cfg){
+    memset(cfg, 0, sizeof(*cfg));
+    for(int i = 0; i < CFG_COUNT; i++) cfg_set(cfg, &cfg_params[i], cfg_params[i].def);
 }
 
-void config_set_defaults(void){
-    for(int i = 0; i < ENTRY_COUNT; i++) entry_set(&entries[i], entries[i].def);
+void cfg_validate(sim_config* cfg){
+    for(int i = 0; i < CFG_COUNT; i++){
+        const cfg_param* p = &cfg_params[i];
+        double v = cfg_get(cfg, p);
+        if(v < p->min) cfg_set(cfg, p, p->min);
+        else if(v > p->max) cfg_set(cfg, p, p->max);
+    }
+    if(cfg->hunter_count >= cfg->count_agents) cfg->hunter_count = cfg->count_agents - 1;
+    if(cfg->rl_n_step > cfg->max_steps_per_epoch) cfg->rl_n_step = cfg->max_steps_per_epoch;
 }
 
-bool config_load(const char* path){
+bool cfg_load_file(sim_config* cfg, const char* path){
     FILE* f = fopen(path, "r");
     if(f == NULL) return false;
     char line[256];
@@ -96,63 +160,88 @@ bool config_load(const char* path){
         char* eq = strchr(line, '=');
         if(line[0] == '#' || eq == NULL) continue;
         *eq = '\0';
-        for(int i = 0; i < ENTRY_COUNT; i++){
-            if(strcmp(line, entries[i].key) == 0){
-                entry_parse(&entries[i], eq + 1);
-                break;
-            }
-        }
+        const cfg_param* p = cfg_param_find(line);
+        if(p == NULL) continue;
+        double v;
+        if(cfg_parse(p, eq + 1, &v)) cfg_set(cfg, p, v);
     }
     fclose(f);
-    config_validate();
+    cfg_validate(cfg);
     return true;
 }
 
-bool config_save(const char* path){
+bool cfg_save_file(const sim_config* cfg, const char* path){
     FILE* f = fopen(path, "w");
     if(f == NULL) return false;
-    for(int i = 0; i < ENTRY_COUNT; i++){
-        fprintf(f, "%s=", entries[i].key);
-        entry_print(f, &entries[i], entry_get(&entries[i]));
+    for(int i = 0; i < CFG_COUNT; i++){
+        const cfg_param* p = &cfg_params[i];
+        fprintf(f, "%s=", p->key);
+        double v = cfg_get(cfg, p);
+        if(p->type == CFG_T_DOUBLE) fprintf(f, "%g", v);
+        else fprintf(f, "%d", (int)v);
         fprintf(f, "\n");
     }
     fclose(f);
     return true;
 }
 
-static void config_print(void){
-    for(int i = 0; i < ENTRY_COUNT; i++){
-        printf("  %-30s ", entries[i].prompt);
-        entry_print(stdout, &entries[i], entry_get(&entries[i]));
-        printf("\n");
-    }
+int cfg_list_presets(char names[][64], int max_count){
+    _mkdir(PRESET_DIR);
+    char pattern[256];
+    snprintf(pattern, sizeof(pattern), "%s/*.cfg", PRESET_DIR);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if(h == INVALID_HANDLE_VALUE) return 0;
+    int count = 0;
+    do {
+        if(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        const char* dot = strrchr(fd.cFileName, '.');
+        size_t len = dot != NULL ? (size_t)(dot - fd.cFileName) : strlen(fd.cFileName);
+        if(len == 0 || len >= 64 || count >= max_count) continue;
+        memcpy(names[count], fd.cFileName, len);
+        names[count][len] = '\0';
+        count++;
+    } while(FindNextFileA(h, &fd));
+    FindClose(h);
+    qsort(names, (size_t)count, 64, (int (*)(const void*, const void*))strcmp);
+    return count;
 }
 
-static void config_prompt(void){
-    char line[256];
-    printf("Enter = Standardwert\n");
-    for(int i = 0; i < ENTRY_COUNT; i++){
-        cfg_entry* e = &entries[i];
-        printf("%s (Standard ", e->prompt);
-        entry_print(stdout, e, e->def);
-        printf("): ");
-        fflush(stdout);
-        if(fgets(line, sizeof(line), stdin) == NULL || !entry_parse(e, line)) entry_set(e, e->def);
-    }
-    config_validate();
+static void preset_path(const char* name, char* out, int size){
+    snprintf(out, (size_t)size, "%s/%s.cfg", PRESET_DIR, name);
 }
 
-void config_setup(void){
+bool cfg_load_preset(sim_config* cfg, const char* name){
+    char path[256];
+    preset_path(name, path, sizeof(path));
+    return cfg_load_file(cfg, path);
+}
+
+bool cfg_save_preset(const sim_config* cfg, const char* name){
+    _mkdir(PRESET_DIR);
+    char path[256];
+    preset_path(name, path, sizeof(path));
+    return cfg_save_file(cfg, path);
+}
+
+void gui_state_load(char* last_preset, int size){
+    last_preset[0] = '\0';
+    FILE* f = fopen(GUI_STATE_FILE, "r");
+    if(f == NULL) return;
     char line[256];
-    config_set_defaults();
-    if(config_load(CONFIG_FILE)){
-        printf("Letzte Konfiguration (%s):\n", CONFIG_FILE);
-        config_print();
-        printf("Letzte Konfiguration verwenden? (Enter/j = ja, n = nein): ");
-        fflush(stdout);
-        if(fgets(line, sizeof(line), stdin) == NULL || (line[0] != 'n' && line[0] != 'N')) return;
-        config_set_defaults();
+    while(fgets(line, sizeof(line), f)){
+        if(strncmp(line, "last_preset=", 12) == 0){
+            char* value = line + 12;
+            value[strcspn(value, "\r\n")] = '\0';
+            snprintf(last_preset, (size_t)size, "%s", value);
+        }
     }
-    config_prompt();
-    if(!config_save(CONFIG_FILE)) printf("Konfiguration konnte nicht in %s gespeichert werden\n", CONFIG_FILE);
+    fclose(f);
+}
+
+void gui_state_save(const char* last_preset){
+    FILE* f = fopen(GUI_STATE_FILE, "w");
+    if(f == NULL) return;
+    fprintf(f, "last_preset=%s\n", last_preset);
+    fclose(f);
 }

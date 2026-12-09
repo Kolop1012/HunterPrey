@@ -13,7 +13,7 @@ Every training run creates `network_persistent/session_<date>_<time>/` with:
 
 The session folder name carries the net size too (`session_<date>_<time>_<hidden>x<layers>`), and `training_log.csv` has `nn_hidden`, `nn_layers`, `nn_params` columns.
 
-On startup the latest checkpoint of each of the last sessions with the same net size as the configured one is listed and can be loaded as starting point (agent brains, critics, hall of fame; distributed round-robin if the agent counts differ). Old version-1 checkpoints load their hall of fame as population.
+On startup a configuration window opens: all parameters are editable input fields, presets (`presets/*.cfg`, the last used one preselected via `gui_state.cfg`) can be loaded with Select and saved with Save preset. A dropdown lists the latest checkpoint of each recent session whose net size matches the configured `nn_hidden`/`nn_layers`; picking one loads it as starting point (agent brains, critics, hall of fame; distributed round-robin if the agent counts differ). Old version-1 checkpoints load their hall of fame as population. The Train button starts the simulation.
 
 Checkpoint layout, version 2 (little endian): `checkpoint_header` (see `Persistence.c`), then network records in this order:
 hunter hall of fame (`hunter_hof_count`), prey hall of fame (`prey_hof_count`), agent brains (`count_agents`, hunters first), critics (`count_agents`). Agents of one tribe share a network (see `training.md`); each agent record holds the network of its tribe.
@@ -25,4 +25,10 @@ See `training.md` for the training algorithm.
 
 ## Agent Arena window
 
-Keys: V toggles rendering / fast training, Enter skips the epoch, C toggles prey-only mode (mouse control). The slider right of the arena sets the playback speed from 0.05x to 100x (1x = 100 simulation steps per second, logarithmic, drag with the left mouse button). It only paces the display, the simulation itself is unchanged; above what the CPU can compute the simulation simply runs at full speed, drawing at most 60 frames per second.
+Keys: V toggles rendering / fast training, Enter skips the epoch. Clicking an agent selects it and opens the AgentPOV panel on the right: it shows what the agent currently perceives — its sight circle, the arena borders within it, and the up to 5 neighbours the network receives as black dots connected by lines — plus two arrows for the wish velocity the network outputs and the actual velocity. Clicking empty space deselects.
+
+The slider right of the arena sets the playback speed from 0.05x to 100x (1x = 100 simulation steps per second, logarithmic, drag with the left mouse button). It only paces the display, the simulation itself is unchanged; above what the CPU can compute the simulation simply runs at full speed, drawing at most 60 frames per second.
+
+## Dashboard / parameter window
+
+The dark dashboard shows one chart per metric. The A/B toggle in the top-right corner switches it to the parameter view: nearly every `sim_config` parameter is editable there; Apply commits them — parameters flagged LIVE take effect immediately, others at the next epoch, and changes to the network shape reset training.

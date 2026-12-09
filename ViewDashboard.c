@@ -1,0 +1,579 @@
+#include <stdio.h>
+#include <stdbool.h>
+#include <math.h>
+#include <string.h>
+#include <wchar.h>
+#include <windows.h>
+#include "Config.h"
+#include "NeuralLogic.h"
+#include "Simulation.h"
+#include "Training.h"
+#include "View.h"
+#include "App.h"
+
+static HWND dashboard_window = NULL;
+static arena* dash_arena = NULL;
+
+enum {
+    METRIC_BEST_HUNTER,
+    METRIC_RECORD,
+    METRIC_HUNTER_AVG,
+    METRIC_PREY_AVG,
+    METRIC_ACTOR_LOSS,
+    METRIC_CRITIC_LOSS,
+    METRIC_UPDATES,
+    METRIC_STEPS,
+    METRIC_STEP_LIMIT,
+    METRIC_CATCH,
+    METRIC_CATCH_VS_HOF_PREYS,
+    METRIC_CATCH_HOF_HUNTERS,
+    METRIC_ACTION_STD,
+    METRIC_SECONDS,
+    METRIC_COUNT
+};
+
+static double metric_history[METRIC_COUNT][MAX_EPOCH_HISTORY];
+static int metric_count = 0;
+static int metric_first_epoch = 1;
+static int dashboard_epoch = 0;
+static bool dashboard_rendering = false;
+static bool dashboard_dirty = false;
+static ULONGLONG dashboard_last_paint = 0;
+
+typedef struct chart_series{
+    const wchar_t* label;
+    int metric;
+    COLORREF color;
+} chart_series;
+
+typedef struct chart_def{
+    const wchar_t* title;
+    int series_count;
+    chart_series series[3];
+    bool dual_axis;
+    bool from_zero;
+} chart_def;
+
+static const chart_def charts[] = {
+    {L"Score pro Epoche (Durchschnitt)", 2, {{L"Hunter (links)", METRIC_HUNTER_AVG, DASH_HUNTER}, {L"Prey (rechts)", METRIC_PREY_AVG, DASH_PREY}}, true, false},
+    {L"Fangquote in % (gefangene Preys)", 3, {{L"Normal", METRIC_CATCH, DASH_STEPS}, {L"gegen HOF-Preys", METRIC_CATCH_VS_HOF_PREYS, DASH_HUNTER}, {L"HOF-Hunter", METRIC_CATCH_HOF_HUNTERS, DASH_PREY}}, false, true},
+    {L"Hunter-Score pro Epoche", 2, {{L"Bester Hunter", METRIC_BEST_HUNTER, DASH_HUNTER}, {L"Rekord", METRIC_RECORD, DASH_RECORD}}, false, true},
+    {L"Loss pro Update", 2, {{L"Actor (links)", METRIC_ACTOR_LOSS, DASH_ACTOR}, {L"Critic (rechts)", METRIC_CRITIC_LOSS, DASH_CRITIC}}, true, true},
+    {L"RL-Updates pro Epoche", 1, {{L"Updates", METRIC_UPDATES, DASH_UPDATES}}, false, true},
+    {L"Steps pro Epoche", 2, {{L"Steps", METRIC_STEPS, DASH_STEPS}, {L"Limit", METRIC_STEP_LIMIT, DASH_SECONDS}}, false, true},
+    {L"Action-STD (Exploration)", 1, {{L"Action-STD", METRIC_ACTION_STD, DASH_STD}}, false, true},
+    {L"Dauer pro Epoche", 1, {{L"Sekunden", METRIC_SECONDS, DASH_SECONDS}}, false, true},
+};
+#define CHART_COUNT ((int)(sizeof(charts) / sizeof(charts[0])))
+
+static double last_metric_value(int metric){
+    for(int i = metric_count - 1; i >= 0; i--){
+        if(isfinite(metric_history[metric][i])) return metric_history[metric][i];
+    }
+    return NAN;
+}
+
+static bool series_axis(const chart_def* chart, int first, int last, int fixed_ticks, axis_scale* axis){
+    double lo = 1e300, hi = -1e300;
+    for(int s = first; s <= last; s++){
+        const double* data = metric_history[chart->series[s].metric];
+        for(int i = 0; i < metric_count; i++){
+            if(!isfinite(data[i])) continue;
+            if(data[i] < lo) lo = data[i];
+            if(data[i] > hi) hi = data[i];
+        }
+    }
+    bool has_data = lo <= hi;
+    if(!has_data){ lo = 0.0; hi = 1.0; }
+    if(chart->from_zero && lo > 0.0) lo = 0.0;
+    if(hi - lo < 1e-12 * (fabs(hi) + fabs(lo)) || hi == lo){
+        double pad = fabs(hi) > 1e-12 ? fabs(hi) * 0.1 : 1.0;
+        hi += pad;
+        if(!(chart->from_zero && lo == 0.0)) lo -= pad;
+    }
+    *axis = make_axis(lo, hi, fixed_ticks);
+    return has_data;
+}
+
+static void draw_series(HDC hdc, const double* data, COLORREF color, const axis_scale* axis, int left, int top, int width, int height){
+    static POINT points[2 * MAX_EPOCH_HISTORY];
+    int point_count = 0;
+    double span = axis->step * (double)axis->ticks;
+    double x_scale = metric_count > 1 ? (double)width / (double)(metric_count - 1) : 0.0;
+    int bucket_x = -1, bucket_min = 0, bucket_max = 0, bucket_last = 0;
+    for(int i = 0; i < metric_count; i++){
+        if(!isfinite(data[i])) continue;
+        int x = left + (int)((double)i * x_scale + 0.5);
+        int y = top + height - (int)((data[i] - axis->lo) / span * (double)height + 0.5);
+        if(x == bucket_x){
+            if(y < bucket_min) bucket_min = y;
+            if(y > bucket_max) bucket_max = y;
+            bucket_last = y;
+            continue;
+        }
+        if(bucket_x >= 0 && bucket_min != bucket_max){
+            points[point_count++] = (POINT){bucket_x, bucket_min};
+            points[point_count++] = (POINT){bucket_x, bucket_max};
+            points[point_count++] = (POINT){bucket_x, bucket_last};
+        }
+        if(point_count > 2 * MAX_EPOCH_HISTORY - 8) break;
+        points[point_count++] = (POINT){x, y};
+        bucket_x = x;
+        bucket_min = bucket_max = bucket_last = y;
+    }
+    if(bucket_x >= 0 && bucket_min != bucket_max && point_count <= 2 * MAX_EPOCH_HISTORY - 4){
+        points[point_count++] = (POINT){bucket_x, bucket_min};
+        points[point_count++] = (POINT){bucket_x, bucket_max};
+        points[point_count++] = (POINT){bucket_x, bucket_last};
+    }
+    if(point_count == 0) return;
+
+    HPEN pen = CreatePen(PS_SOLID, metric_count * 3 > width ? 1 : 2, color);
+    HBRUSH brush = CreateSolidBrush(color);
+    HGDIOBJ old_pen = SelectObject(hdc, pen);
+    HGDIOBJ old_brush = SelectObject(hdc, brush);
+    if(point_count == 1) Ellipse(hdc, points[0].x - 3, points[0].y - 3, points[0].x + 4, points[0].y + 4);
+    else Polyline(hdc, points, point_count);
+    SelectObject(hdc, old_pen);
+    SelectObject(hdc, old_brush);
+    DeleteObject(pen);
+    DeleteObject(brush);
+}
+
+static void draw_chart(HDC hdc, int left, int top, int width, int height, const chart_def* chart){
+    const int pad = 14;
+    wchar_t text[64];
+    fill_round_rect(hdc, left, top, left + width, top + height, 10, DASH_PANEL, DASH_BORDER);
+    put_text(hdc, left + pad, top + 10, font_bold, DASH_TEXT, ALIGN_LEFT, chart->title);
+
+    int legend_x = left + pad;
+    int legend_y = top + 33;
+    for(int s = 0; s < chart->series_count; s++){
+        const chart_series* series = &chart->series[s];
+        fill_round_rect(hdc, legend_x, legend_y + 4, legend_x + 10, legend_y + 14, 4, series->color, series->color);
+        legend_x += 16;
+        put_text(hdc, legend_x, legend_y, font_text, DASH_TEXT_DIM, ALIGN_LEFT, series->label);
+        legend_x += text_width(hdc, font_text, series->label) + 6;
+        format_value(text, 64, last_metric_value(series->metric));
+        put_text(hdc, legend_x, legend_y, font_text, DASH_TEXT, ALIGN_LEFT, text);
+        legend_x += text_width(hdc, font_text, text) + 18;
+    }
+
+    bool dual = chart->dual_axis && chart->series_count == 2;
+    axis_scale axis_left, axis_right;
+    bool has_data = series_axis(chart, 0, dual ? 0 : chart->series_count - 1, 0, &axis_left);
+    if(dual){
+        has_data = series_axis(chart, 1, 1, axis_left.ticks, &axis_right) || has_data;
+    }
+
+    int label_width_left = 0, label_width_right = 0;
+    for(int k = 0; k <= axis_left.ticks; k++){
+        format_tick(text, 64, axis_left.lo + axis_left.step * (double)k, axis_left.step);
+        int w = text_width(hdc, font_small, text);
+        if(w > label_width_left) label_width_left = w;
+        if(!dual) continue;
+        format_tick(text, 64, axis_right.lo + axis_right.step * (double)k, axis_right.step);
+        w = text_width(hdc, font_small, text);
+        if(w > label_width_right) label_width_right = w;
+    }
+
+    int plot_left = left + pad + label_width_left + 8;
+    int plot_right = left + width - pad - (dual ? label_width_right + 8 : 4);
+    int plot_top = top + 64;
+    int plot_bottom = top + height - 44;
+    int plot_width = plot_right - plot_left;
+    int plot_height = plot_bottom - plot_top;
+    if(plot_width < 20 || plot_height < 20) return;
+
+    for(int k = 0; k <= axis_left.ticks; k++){
+        int y = plot_bottom - (int)((double)k / (double)axis_left.ticks * (double)plot_height + 0.5);
+        double value = axis_left.lo + axis_left.step * (double)k;
+        bool is_base = k == 0 || fabs(value) < axis_left.step * 1e-6;
+        draw_line(hdc, plot_left, y, plot_right + 1, y, is_base ? DASH_AXIS : DASH_GRID);
+        format_tick(text, 64, value, axis_left.step);
+        put_text(hdc, plot_left - 8, y - 8, font_small, dual ? chart->series[0].color : DASH_TEXT_DIM, ALIGN_RIGHT, text);
+        if(!dual) continue;
+        format_tick(text, 64, axis_right.lo + axis_right.step * (double)k, axis_right.step);
+        put_text(hdc, plot_right + 8, y - 8, font_small, chart->series[1].color, ALIGN_LEFT, text);
+    }
+
+    if(metric_count > 0){
+        int span = metric_count - 1;
+        int tick_step = span > 0 ? (int)nice_number((double)span / 5.0) : 1;
+        if(tick_step < 1) tick_step = 1;
+        int last_label_right = -100000;
+        for(int epoch = ((metric_first_epoch + tick_step - 1) / tick_step) * tick_step; epoch <= metric_first_epoch + span; epoch += tick_step){
+            int x = span > 0 ? plot_left + (int)((double)(epoch - metric_first_epoch) / (double)span * (double)plot_width + 0.5) : plot_left;
+            swprintf(text, 64, L"%d", epoch);
+            int half = text_width(hdc, font_small, text) / 2;
+            if(x - half < last_label_right + 10) continue;
+            draw_line(hdc, x, plot_bottom, x, plot_bottom + 5, DASH_AXIS);
+            put_text(hdc, x, plot_bottom + 7, font_small, DASH_TEXT_DIM, ALIGN_CENTER, text);
+            last_label_right = x + half;
+        }
+    }
+    put_text(hdc, plot_left + plot_width / 2, plot_bottom + 23, font_small, DASH_TEXT_DIM, ALIGN_CENTER, L"Epoche");
+
+    if(!has_data){
+        put_text(hdc, plot_left + plot_width / 2, plot_top + plot_height / 2 - 8, font_text, DASH_TEXT_DIM, ALIGN_CENTER, L"Noch keine Daten");
+        return;
+    }
+
+    int saved = SaveDC(hdc);
+    IntersectClipRect(hdc, plot_left - 3, plot_top - 3, plot_right + 4, plot_bottom + 4);
+    for(int s = chart->series_count - 1; s >= 0; s--){
+        draw_series(hdc, metric_history[chart->series[s].metric], chart->series[s].color,
+                    (dual && s == 1) ? &axis_right : &axis_left, plot_left, plot_top, plot_width, plot_height);
+    }
+    RestoreDC(hdc, saved);
+}
+
+static int draw_pill(HDC hdc, int right, int top, const wchar_t* label, COLORREF color){
+    int width = text_width(hdc, font_text, label) + 24;
+    fill_round_rect(hdc, right - width, top, right, top + 24, 24, blend_color(color, DASH_PANEL, 0.18), blend_color(color, DASH_PANEL, 0.55));
+    put_text(hdc, right - width / 2, top + 3, font_text, color, ALIGN_CENTER, label);
+    return right - width - 8;
+}
+
+static void draw_card(HDC hdc, int left, int top, int width, int height, const wchar_t* label, const wchar_t* value, COLORREF color){
+    fill_round_rect(hdc, left, top, left + width, top + height, 10, DASH_PANEL, DASH_BORDER);
+    int saved = SaveDC(hdc);
+    IntersectClipRect(hdc, left + 4, top + 2, left + width - 4, top + height - 2);
+    put_text(hdc, left + 14, top + 9, font_small, DASH_TEXT_DIM, ALIGN_LEFT, label);
+    put_text(hdc, left + 14, top + 27, font_value, color, ALIGN_LEFT, value);
+    RestoreDC(hdc, saved);
+}
+
+// ===== A/B-Umschalter oben rechts =====
+#define TAB_W 86
+#define TAB_H 26
+#define TAB_MARGIN 12
+
+static RECT tab_rect(int which, int width){
+    RECT r;
+    r.right = width - TAB_MARGIN - which * (TAB_W + 6);
+    r.left = r.right - TAB_W;
+    r.top = 14;
+    r.bottom = r.top + TAB_H;
+    return r;
+}
+
+static void draw_tabs(HDC hdc, int width){
+    const wchar_t* names[2] = {L"Parameter", L"Dashboard"};
+    for(int i = 0; i < 2; i++){
+        RECT r = tab_rect(i, width);
+        bool active = (i == 0) == (app.dashboard_mode == DASH_PARAMS);
+        COLORREF color = active ? DASH_STEPS : DASH_TEXT_DIM;
+        fill_round_rect(hdc, r.left, r.top, r.right, r.bottom, 12,
+                        blend_color(color, DASH_PANEL, active ? 0.25 : 0.10),
+                        blend_color(color, DASH_PANEL, 0.55));
+        put_text(hdc, (r.left + r.right) / 2, r.top + 5, font_text, color, ALIGN_CENTER, names[i]);
+    }
+}
+
+static void paint_dashboard(HDC hdc, int width, int height){
+    const int margin = 16, gap = 12;
+    wchar_t text[256];
+    RECT full = {0, 0, width, height};
+    HBRUSH background = CreateSolidBrush(DASH_BACKGROUND);
+    FillRect(hdc, &full, background);
+    DeleteObject(background);
+
+    put_text(hdc, margin, 12, font_title, DASH_TEXT, ALIGN_LEFT, L"HunterPrey Dashboard");
+    if(dash_arena != NULL){
+        swprintf(text, 256, L"%d Agenten  \u00b7  %d J\u00e4ger  \u00b7  Netz %d \u00d7 %d  \u00b7  N-Step %d  \u00b7  Preys %ls",
+                 dash_arena->count_agents, dash_arena->cfg.hunter_count, dash_arena->layout.hidden, dash_arena->layout.layers, dash_arena->cfg.rl_n_step,
+                 dash_arena->cfg.preys_are_team ? L"als Team" : L"einzeln");
+        put_text(hdc, margin, 42, font_text, DASH_TEXT_DIM, ALIGN_LEFT, text);
+    }
+    draw_tabs(hdc, width);
+
+    int pill_right = width - margin - 2 * (TAB_W + 6) - 8;
+    pill_right = draw_pill(hdc, pill_right, 14, dashboard_rendering ? L"Rendering" : L"Fast Training", dashboard_rendering ? DASH_STEPS : DASH_PREY);
+    if(dash_arena != NULL){
+        if(dash_arena->last_epoch_kind == EPOCH_HOF_HUNTERS) pill_right = draw_pill(hdc, pill_right, 14, L"HOF-Hunter", DASH_HUNTER);
+        if(dash_arena->last_epoch_kind == EPOCH_HOF_PREYS) pill_right = draw_pill(hdc, pill_right, 14, L"HOF-Preys", DASH_PREY);
+        if(dash_arena->last_epoch_culled) pill_right = draw_pill(hdc, pill_right, 14, L"Hunter gemerzt", DASH_ALERT);
+        if(dash_arena->last_epoch_prey_culled) pill_right = draw_pill(hdc, pill_right, 14, L"Preys gemerzt", DASH_ALERT);
+    }
+    put_text(hdc, width - margin, 44, font_small, DASH_TEXT_DIM, ALIGN_RIGHT, L"V: Rendering an/aus");
+
+    static const struct { const wchar_t* label; int metric; COLORREF color; } cards[] = {
+        {L"Epoche", -1, DASH_TEXT},
+        {L"Rekord", METRIC_RECORD, DASH_RECORD},
+        {L"Fangquote %", METRIC_CATCH, DASH_STEPS},
+        {L"Hunter-AVG", METRIC_HUNTER_AVG, DASH_HUNTER},
+        {L"Prey-AVG", METRIC_PREY_AVG, DASH_PREY},
+        {L"Actor-Loss", METRIC_ACTOR_LOSS, DASH_ACTOR},
+        {L"Critic-Loss", METRIC_CRITIC_LOSS, DASH_CRITIC},
+        {L"Sekunden / Epoche", METRIC_SECONDS, DASH_SECONDS},
+    };
+    const int card_count = (int)(sizeof(cards) / sizeof(cards[0]));
+    int card_top = 72, card_height = 62;
+    for(int c = 0; c < card_count; c++){
+        int card_left = margin + (int)((long long)(width - 2 * margin + gap) * c / card_count);
+        int card_right = margin + (int)((long long)(width - 2 * margin + gap) * (c + 1) / card_count) - gap;
+        if(cards[c].metric < 0) swprintf(text, 256, L"%d / %d", dashboard_epoch, dash_arena != NULL ? dash_arena->cfg.epochs : 0);
+        else format_value(text, 256, last_metric_value(cards[c].metric));
+        draw_card(hdc, card_left, card_top, card_right - card_left, card_height, cards[c].label, text, cards[c].color);
+    }
+
+    int charts_top = card_top + card_height + gap;
+    int columns = (width - 2 * margin + gap) / (320 + gap);
+    if(columns < 1) columns = 1;
+    if(columns > 4) columns = 4;
+    int rows = (CHART_COUNT + columns - 1) / columns;
+    int cell_height = (height - charts_top - margin - gap * (rows - 1)) / rows;
+    if(cell_height < 190) cell_height = 190;
+    for(int c = 0; c < CHART_COUNT; c++){
+        int column = c % columns, row = c / columns;
+        int cell_left = margin + (int)((long long)(width - 2 * margin + gap) * column / columns);
+        int cell_right = margin + (int)((long long)(width - 2 * margin + gap) * (column + 1) / columns) - gap;
+        draw_chart(hdc, cell_left, charts_top + row * (cell_height + gap), cell_right - cell_left, cell_height, &charts[c]);
+    }
+}
+
+// ===== param_adjust_view =====
+// Kind-Controls (STATIC-Label + EDIT) aus der Registry, 3 Spalten.
+#define PARAM_CTRL_MAX 80
+#define IDC_PARAM_EDIT_BASE 3000
+#define IDC_PARAM_APPLY    3100
+#define IDC_PARAM_REVERT   3101
+#define IDC_PARAM_STATUS   3102
+#define PARAM_COLS 3
+#define PARAM_ROW_H 30
+#define PARAM_TOP 84
+
+static HWND param_labels[PARAM_CTRL_MAX];
+static HWND param_edits[PARAM_CTRL_MAX];
+static HWND param_apply = NULL;
+static HWND param_revert = NULL;
+static HWND param_status = NULL;
+static int param_control_count = 0;
+
+static void param_controls_create(HWND parent){
+    if(param_apply != NULL) return;
+    init_fonts();
+    int n = cfg_param_count();
+    if(n > PARAM_CTRL_MAX) n = PARAM_CTRL_MAX;
+    param_control_count = n;
+    int col_w = (1440 - 32) / PARAM_COLS;
+    for(int i = 0; i < n; i++){
+        const cfg_param* p = cfg_param_at(i);
+        int col = i / ((n + PARAM_COLS - 1) / PARAM_COLS);
+        int row = i % ((n + PARAM_COLS - 1) / PARAM_COLS);
+        int x = 16 + col * col_w;
+        int y = PARAM_TOP + row * PARAM_ROW_H;
+        wchar_t label[96];
+        swprintf(label, 96, L"%ls%ls", p->label,
+                 p->apply == CFG_RESTART ? L" (Reset)" : (p->apply == CFG_EPOCH ? L" (Epoche)" : L""));
+        param_labels[i] = CreateWindowExW(0, L"STATIC", label, WS_CHILD | SS_LEFTNOWORDWRAP,
+            x, y + 4, col_w - 100, 20, parent, NULL, GetModuleHandleW(NULL), NULL);
+        param_edits[i] = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL | WS_TABSTOP,
+            x + col_w - 96, y, 88, 23, parent, (HMENU)(INT_PTR)(IDC_PARAM_EDIT_BASE + i), GetModuleHandleW(NULL), NULL);
+        SendMessageW(param_labels[i], WM_SETFONT, (WPARAM)font_small, TRUE);
+        SendMessageW(param_edits[i], WM_SETFONT, (WPARAM)font_text, TRUE);
+    }
+    int btn_y = PARAM_TOP + ((n + PARAM_COLS - 1) / PARAM_COLS) * PARAM_ROW_H + 12;
+    param_apply = CreateWindowExW(0, L"BUTTON", L"Uebernehmen", WS_CHILD | BS_PUSHBUTTON,
+        16, btn_y, 140, 30, parent, (HMENU)(INT_PTR)IDC_PARAM_APPLY, GetModuleHandleW(NULL), NULL);
+    param_revert = CreateWindowExW(0, L"BUTTON", L"Zuruecksetzen", WS_CHILD | BS_PUSHBUTTON,
+        164, btn_y, 140, 30, parent, (HMENU)(INT_PTR)IDC_PARAM_REVERT, GetModuleHandleW(NULL), NULL);
+    param_status = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_LEFTNOWORDWRAP,
+        320, btn_y + 7, 800, 20, parent, (HMENU)(INT_PTR)IDC_PARAM_STATUS, GetModuleHandleW(NULL), NULL);
+    SendMessageW(param_apply, WM_SETFONT, (WPARAM)font_bold, TRUE);
+    SendMessageW(param_revert, WM_SETFONT, (WPARAM)font_text, TRUE);
+    SendMessageW(param_status, WM_SETFONT, (WPARAM)font_text, TRUE);
+}
+
+static void param_controls_show(bool show){
+    int cmd = show ? SW_SHOW : SW_HIDE;
+    for(int i = 0; i < param_control_count; i++){
+        if(param_labels[i]) ShowWindow(param_labels[i], cmd);
+        if(param_edits[i]) ShowWindow(param_edits[i], cmd);
+    }
+    if(param_apply) ShowWindow(param_apply, cmd);
+    if(param_revert) ShowWindow(param_revert, cmd);
+    if(param_status) ShowWindow(param_status, cmd);
+}
+
+static void param_controls_populate(void){
+    wchar_t value[64];
+    for(int i = 0; i < param_control_count; i++){
+        cfg_format(&app.pending_cfg, cfg_param_at(i), value, 64);
+        SetWindowTextW(param_edits[i], value);
+    }
+}
+
+static void param_controls_apply(HWND parent){
+    wchar_t wide[64];
+    char narrow[64];
+    for(int i = 0; i < param_control_count; i++){
+        const cfg_param* p = cfg_param_at(i);
+        GetWindowTextW(param_edits[i], wide, 64);
+        WideCharToMultiByte(CP_UTF8, 0, wide, -1, narrow, sizeof(narrow), NULL, NULL);
+        double v;
+        if(!cfg_parse(p, narrow, &v)){
+            wchar_t msg[160];
+            swprintf(msg, 160, L"Ungueltiger Wert bei \"%ls\"", p->label);
+            SetWindowTextW(param_status, msg);
+            SetFocus(param_edits[i]);
+            return;
+        }
+        cfg_set(&app.pending_cfg, p, v);
+    }
+    app_apply_pending(parent);
+    param_controls_populate();
+    SetWindowTextW(param_status, app.pending_valid
+        ? L"Uebernommen (markierte Werte gelten ab naechster Epoche)"
+        : L"Uebernommen");
+    InvalidateRect(parent, NULL, TRUE);
+}
+
+static void set_dashboard_mode(HWND hwnd, dashboard_mode mode){
+    app.dashboard_mode = mode;
+    param_controls_create(hwnd);
+    param_controls_show(mode == DASH_PARAMS);
+    if(mode == DASH_PARAMS) param_controls_populate();
+    InvalidateRect(hwnd, NULL, TRUE);
+}
+
+static LRESULT CALLBACK dashboard_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam){
+    if(msg == WM_CLOSE){
+        ShowWindow(hwnd, SW_MINIMIZE);
+        return 0;
+    }
+    if(msg == WM_ERASEBKGND) return 1;
+    if(msg == WM_GETMINMAXINFO){
+        MINMAXINFO* info = (MINMAXINFO*)lparam;
+        info->ptMinTrackSize.x = 720;
+        info->ptMinTrackSize.y = 560;
+        return 0;
+    }
+    if(msg == WM_LBUTTONDOWN){
+        int mx = (int)(short)LOWORD(lparam);
+        int my = (int)(short)HIWORD(lparam);
+        RECT client;
+        GetClientRect(hwnd, &client);
+        int width = client.right - client.left;
+        for(int i = 0; i < 2; i++){
+            RECT r = tab_rect(i, width);
+            if(mx >= r.left && mx <= r.right && my >= r.top && my <= r.bottom){
+                set_dashboard_mode(hwnd, i == 0 ? DASH_PARAMS : DASH_METRICS);
+                return 0;
+            }
+        }
+        return 0;
+    }
+    if(msg == WM_COMMAND){
+        int id = LOWORD(wparam);
+        if(id == IDC_PARAM_APPLY && HIWORD(wparam) == BN_CLICKED){
+            param_controls_apply(hwnd);
+            return 0;
+        }
+        if(id == IDC_PARAM_REVERT && HIWORD(wparam) == BN_CLICKED){
+            app.pending_cfg = app.a->cfg;
+            param_controls_populate();
+            SetWindowTextW(param_status, L"Aktuelle Werte geladen");
+            return 0;
+        }
+        return 0;
+    }
+    if(msg == WM_PAINT){
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT client;
+        GetClientRect(hwnd, &client);
+        int width = client.right - client.left;
+        int height = client.bottom - client.top;
+        if(width > 0 && height > 0){
+            HDC buffer_dc = CreateCompatibleDC(hdc);
+            HBITMAP buffer = CreateCompatibleBitmap(hdc, width, height);
+            HGDIOBJ old_bitmap = SelectObject(buffer_dc, buffer);
+            if(app.dashboard_mode == DASH_PARAMS){
+                RECT full = {0, 0, width, height};
+                HBRUSH background = CreateSolidBrush(DASH_BACKGROUND);
+                FillRect(buffer_dc, &full, background);
+                DeleteObject(background);
+                put_text(buffer_dc, 16, 12, font_title, DASH_TEXT, ALIGN_LEFT, L"Parameter anpassen");
+                put_text(buffer_dc, 16, 44, font_text, DASH_TEXT_DIM, ALIGN_LEFT,
+                    L"Wirken sofort  \u00b7  (Epoche) = ab naechster Epoche  \u00b7  (Reset) = setzt Training zurueck");
+                draw_tabs(buffer_dc, width);
+            } else {
+                paint_dashboard(buffer_dc, width, height);
+            }
+            BitBlt(hdc, 0, 0, width, height, buffer_dc, 0, 0, SRCCOPY);
+            SelectObject(buffer_dc, old_bitmap);
+            DeleteObject(buffer);
+            DeleteDC(buffer_dc);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+void view_dashboard_create(void){
+    if(dashboard_window != NULL || !register_window_class(L"HunterPreyDashboard", dashboard_proc)) return;
+    init_fonts();
+    dashboard_window = CreateWindowExW(
+        0,
+        L"HunterPreyDashboard",
+        L"HunterPrey Dashboard",
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        1440,
+        900,
+        NULL,
+        NULL,
+        GetModuleHandleW(NULL),
+        NULL
+    );
+    process_window_messages();
+}
+
+void view_dashboard_repaint(void){
+    dashboard_dirty = false;
+    dashboard_last_paint = GetTickCount64();
+    if(dashboard_window == NULL || IsIconic(dashboard_window)) return;
+    InvalidateRect(dashboard_window, NULL, FALSE);
+    UpdateWindow(dashboard_window);
+}
+
+void view_dashboard_tick(void){
+    ULONGLONG now = GetTickCount64();
+    if(dashboard_dirty && now - dashboard_last_paint >= 100) view_dashboard_repaint();
+}
+
+void dashboard_record_epoch(arena* a, int epoch, double seconds, bool rendered){
+    dash_arena = a;
+    if(metric_count == MAX_EPOCH_HISTORY){
+        for(int m = 0; m < METRIC_COUNT; m++){
+            memmove(metric_history[m], metric_history[m] + 1, sizeof(double) * (MAX_EPOCH_HISTORY - 1));
+        }
+        metric_count--;
+    }
+    int i = metric_count++;
+    metric_first_epoch = epoch - i;
+    bool hunters_live = a->last_epoch_kind != EPOCH_HOF_HUNTERS;
+    bool preys_live = a->last_epoch_kind != EPOCH_HOF_PREYS;
+    double catch_percent = 100.0 * a->last_epoch_catch_fraction;
+    metric_history[METRIC_BEST_HUNTER][i] = hunters_live ? a->best_hunter_score : NAN;
+    metric_history[METRIC_RECORD][i] = a->record_hunter_score;
+    metric_history[METRIC_HUNTER_AVG][i] = hunters_live ? a->last_epoch_hunter_avg : NAN;
+    metric_history[METRIC_PREY_AVG][i] = preys_live ? a->last_epoch_prey_avg : NAN;
+    metric_history[METRIC_CATCH][i] = a->last_epoch_kind == EPOCH_NORMAL ? catch_percent : NAN;
+    metric_history[METRIC_CATCH_VS_HOF_PREYS][i] = a->last_epoch_kind == EPOCH_HOF_PREYS ? catch_percent : NAN;
+    metric_history[METRIC_CATCH_HOF_HUNTERS][i] = a->last_epoch_kind == EPOCH_HOF_HUNTERS ? catch_percent : NAN;
+    metric_history[METRIC_ACTOR_LOSS][i] = a->last_epoch_actor_loss;
+    metric_history[METRIC_CRITIC_LOSS][i] = a->last_epoch_critic_loss;
+    metric_history[METRIC_UPDATES][i] = (double)a->last_epoch_rl_updates;
+    metric_history[METRIC_STEPS][i] = (double)a->last_epoch_steps;
+    metric_history[METRIC_STEP_LIMIT][i] = (double)a->current_step_limit;
+    metric_history[METRIC_ACTION_STD][i] = a->current_action_std;
+    metric_history[METRIC_SECONDS][i] = seconds;
+    dashboard_epoch = epoch;
+    dashboard_rendering = rendered;
+    dashboard_dirty = true;
+}

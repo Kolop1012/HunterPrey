@@ -2,24 +2,33 @@
 
 Build (MSYS2 gcc, Windows only):
 
-    gcc -O3 -march=native -fopenmp main.c Simulation.c Training.c Render.c NeuralLogic.c Config.c Persistence.c -o SIMPLY_RL.exe -lgdi32
+    gcc -O3 -march=native -fopenmp main.c App.c Simulation.c Training.c NeuralLogic.c Config.c Persistence.c View.c ViewArena.c ViewDashboard.c ViewConfig.c -o SIMPLY_RL.exe -lgdi32
 
 `-march=native` ties the exe to this CPU family; use `-mavx2 -mfma` or drop it for a portable build. Do not compile `RL.c` (old single-file version, kept only as reference, no longer matches the headers).
 
-Layout: `main.c` entry point, `Simulation.c` game logic, `Training.c` RL + hall of fame + epoch loop, `Render.c` Win32 windows (Agent Arena + dark-mode Dashboard with metric charts), input, `NeuralLogic.c` network math, `Persistence.c` checkpoints + CSV logs (`network_persistent/`), `Config.c/.h` defines and runtime settings (`last_config.cfg`).
+## Architecture (MVC)
+
+- **Model**: `Config.c/.h` (`sim_config` + parameter registry), `NeuralLogic.c/.h` (network math), `Simulation.c/.h` (game logic), `Training.c/.h` (RL + hall of fame), `Persistence.c/.h` (checkpoints + CSV logs in `network_persistent/`).
+- **Controller**: `App.c/.h` (owns `app_state`, the epoch loop, pending config edits); `main.c` is a thin entry that runs the config dialog then `app_run()`.
+- **View**: `View.c/.h` (shared fonts/colours/draw helpers + message pump), `ViewConfig.c` (modal startup window), `ViewArena.c` (arena + speed slider + AgentPOV panel), `ViewDashboard.c` (metric charts + A/B param-adjust view).
+
+## Key structures
+
+- `arena` (`Simulation.h`) is a heap struct holding ALL per-simulation state: agents, compact tribe nets (`brains[2*SIPPEN_MAX]`, `critics[2*SIPPEN_MAX]`), training buffers, metrics, its own `sim_config` and `nn_layout`. All model functions take `arena*` — this is the groundwork for a future multi-arena mode where each arena has its own rules (cave, energy, hive mind, ... plug in via `rule_*` flags in `sim_config`).
+- `sim_config` (`Config.h`) holds every runtime parameter; `DEF_*` macros are the compiled-in defaults. `cfg_registry[]` in `Config.c` is the single source of truth for the GUI: each `cfg_param` has a struct offset, type, label, min/max and an apply flag (`LIVE` / `NEXT_EPOCH` / `RESTART`). Presets live in `presets/*.cfg`; `gui_state.cfg` remembers the last selection.
+- `nn_layout` (`NeuralLogic.h`) carries input/hidden/layers/output sizes and the offsets into the packed `neural_net.p`; every `nn_*` function and the `NN_W_*` macros take a `const nn_layout*`. Changing `nn_hidden`/`nn_layers` invalidates training state (full reset).
+- `app_state` (`App.h`): windows, mode (startup/training), selected agent, dashboard A/B mode, and `pending_cfg` with a bitmask of which apply-classes were touched (`app_apply_pending()` applies LIVE immediately, defers NEXT_EPOCH, and resets on RESTART).
+
+## Conventions
+
+- The epoch loop lives in `App.c` and calls `arena_epoch_begin()` / `arena_epoch_step()` / `arena_epoch_end()` (Training.c). Views only read the `arena`; they never change simulation state directly — input goes through `app_state`.
+- Win32: use the W variants (`DefWindowProcW` etc.); the project is not built with UNICODE. Files are plain C — no C++ lambdas, no GNU statement expressions.
+- `a->count_agents` grows during an epoch when preys split and resets to `count_agents_base` at `arena_epoch_end()`. Tribes come from `agent_tribe[]` (`sim_brain_slot()`), compact into `2*SIPPEN_MAX` slots (hunters 0..SIPPEN_MAX-1, preys SIPPEN_MAX..2*SIPPEN_MAX-1).
+- Per-agent work (simulation step, training step) runs in OpenMP loops; anything touched there must be per-agent state. Tribe nets are read-only inside those loops; gradients go to per-agent buffers, only `apply_gradients()` (serial) changes weights.
+- Dashboard: add a metric by extending the `METRIC_*` enum, filling it in `dashboard_record_epoch()`, and adding it to `charts[]` (all in `ViewDashboard.c`). The A/B toggle in its top-right corner switches to `param_adjust_view` (EDIT controls bound to `app.pending_cfg`).
 
 `training.md` describes the training algorithm and its known weak points; keep it in sync when changing `Training.c` or the rewards in `Simulation.c`.
 
-`training.md` describes the training algorithm and its known weak points; keep it in sync when changing `Training.c` or the rewards in `Simulation.c`.
-
-Networks are stored packed in `neural_net.p` (see `NeuralLogic.h`, access via `NN_W_IN` etc.); call `nn_update_layout()` after changing `NN_HIDDEN_RT`/`NN_LAYERS_RT`.
-
-The dashboard opens at startup (`render_init_dashboard()`), gets its data from `dashboard_record_epoch()` in `main.c` and repaints at most every 100 ms; window messages are pumped from `process_global_hotkeys()`. Its X button only minimises it. To add a metric: extend the `METRIC_*` enum, fill it in `dashboard_record_epoch()`, add it to `charts[]` (all in `Render.c`). Use the W variants of Win32 calls (`DefWindowProcW` etc.), the project is not built with UNICODE.
-
-`COUNT_AGENTS` is the live agent count: it grows during an epoch when preys split and `end_training_epoch()` resets it to `COUNT_AGENTS_BASE` (set in `init_agents()`). Tribes come from `agent_tribe[]` (`brain_slot()`), set by `assign_tribes()`, inherited by clones. Per-agent arrays are sized `MAX_COUNT_AGENTS`; gradient buffers of clones are allocated lazily.
-
-Per-agent work (simulation step, training step) runs in OpenMP loops; anything touched there must be per-agent state. Results are independent of the thread count. Network weights are shared by a tribe (`brain_slot(i)` in `Simulation.h`), so they are read-only inside those loops: agents sum gradients into their own `grad_buffer`, and only `apply_gradients()` in `Training.c` (serial) changes weights.
-
-Headless check of learning (no window, no prompts): compile `Simulation.c Training.c NeuralLogic.c Config.c` with a small `main` that stubs the `Render.h` symbols, sets the config globals, calls `nn_update_layout()`, `init_agents()`, `init_training()` and loops `epoche(e, false)`. Measure the cosine between agent movement and the direction to the nearest opponent; the catch rate alone says little. A link error `ld returned 5` means `SIMPLY_RL.exe` is still running.
+Headless check of learning: `headless_check.c` links `Simulation.c Training.c NeuralLogic.c Config.c Persistence.c` (no windows), builds an `arena` via `arena_create()` and loops `arena_epoch_begin/step/end`. It measures the cosine between agent movement and the direction to the nearest opponent; the catch rate alone says little. A link error `ld returned 5` means the target exe is still running — build to another name.
 
 Source files use CRLF line endings; comments and prompts are German.
