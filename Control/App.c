@@ -72,6 +72,30 @@ void app_apply_pending(HWND parent){
     app.pending_valid = true;
 }
 
+static int find_auto(const sim_config* cfg, const char* key){
+    for(int k = 0; k < cfg->auto_count; k++) if(strcmp(cfg->autos[k].key, key) == 0) return k;
+    return -1;
+}
+
+int app_auto_state(const char* key){
+    if(app.a == NULL) return 0;
+    int k = find_auto(&app.a->cfg, key);
+    if(k < 0) return 0;
+    return app.a->cfg.autos[k].bypass ? 2 : 1;
+}
+
+int app_toggle_auto_bypass(const char* key){
+    if(app.a == NULL) return -1;
+    int k = find_auto(&app.a->cfg, key);
+    if(k < 0) return -1;
+    bool on = !app.a->cfg.autos[k].bypass;
+    app.a->cfg.autos[k].bypass = on;
+    int kp = find_auto(&app.pending_cfg, key);
+    if(kp >= 0) app.pending_cfg.autos[kp].bypass = on;
+    printf("  Automatisierung %s: %s\n", key, on ? "Bypass (Wert von Hand)" : "laeuft wieder");
+    return on ? 1 : 0;
+}
+
 void app_fix_selection(arena* a, bool always_new){
     if(app.selected_agent < 0 || a == NULL) return;
     bool want_hunter = app.selected_is_hunter != 0;

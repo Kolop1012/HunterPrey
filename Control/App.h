@@ -32,6 +32,10 @@ void app_pump_input(void);
 // LIVE-Parameter wirken sofort, EPOCH-Parameter beim naechsten Epochenbeginn,
 // RESTART-Parameter (Netzform) nach Rueckfrage mit vollem Reset.
 void app_apply_pending(HWND parent);
+// Bypass einer Automatisierung umschalten (laufende Arena + pending_cfg). -1 = Parameter nicht automatisiert, sonst neuer Zustand.
+int app_toggle_auto_bypass(const char* key);
+// 0 = nicht automatisiert, 1 = automatisiert, 2 = automatisiert, aber im Bypass
+int app_auto_state(const char* key);
 
 // Haelt die AgentPOV-Auswahl aufrecht: waegelt einen zufaelligen Agenten
 // derselben Rolle (Hunter/Prey), wenn immer_new gesetzt ist oder die aktuelle

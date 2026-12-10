@@ -158,6 +158,7 @@ typedef struct cfg_automation{
     double max_value;
     int end_epoch;
     double bend;
+    bool bypass;      // pausiert (Dashboard: Bypass-Symbol aufs Feld ziehen); nur zur Laufzeit, nicht im Preset
 } cfg_automation;
 
 typedef struct sim_config{

@@ -345,12 +345,12 @@ static void paint_dashboard(HDC hdc, int width, int height){
 
 // ===== param_adjust_view =====
 // Kind-Controls (STATIC-Label + EDIT) aus der Registry, 3 Spalten.
-#define PARAM_CTRL_MAX 80
+#define PARAM_CTRL_MAX 200
 #define IDC_PARAM_EDIT_BASE 3000
 #define IDC_PARAM_APPLY    3100
 #define IDC_PARAM_REVERT   3101
 #define IDC_PARAM_STATUS   3102
-#define PARAM_COLS 3
+#define PARAM_COLS 5
 #define PARAM_ROW_H 30
 #define PARAM_TOP 84
 
@@ -360,6 +360,20 @@ static HWND param_apply = NULL;
 static HWND param_revert = NULL;
 static HWND param_status = NULL;
 static int param_control_count = 0;
+static int param_btn_y = 0;
+
+// Bypass-Symbol: unten neben den Knoepfen; auf ein Feld ziehen pausiert dessen Automatisierung, nochmal ziehen hebt es auf.
+static bool bypass_dragging = false;
+static HWND bypass_ghost = NULL;
+#define BYPASS_COLOR RGB(232, 140, 40)
+#define AUTO_COLOR   RGB(205, 225, 250)
+#define BYPASS_FILL  RGB(255, 214, 160)
+static HBRUSH brush_auto = NULL, brush_bypass = NULL;
+
+static RECT bypass_chip_rect(void){
+    RECT r = {320, param_btn_y, 470, param_btn_y + 30};
+    return r;
+}
 
 static void param_controls_create(HWND parent){
     if(param_apply != NULL) return;
@@ -368,34 +382,36 @@ static void param_controls_create(HWND parent){
     if(n > PARAM_CTRL_MAX) n = PARAM_CTRL_MAX;
     param_control_count = n;
     int col_w = (1440 - 32) / PARAM_COLS;
+    int rows = (n + PARAM_COLS - 1) / PARAM_COLS;
     for(int i = 0; i < n; i++){
         const cfg_param* p = cfg_param_at(i);
-        int col = i / ((n + PARAM_COLS - 1) / PARAM_COLS);
-        int row = i % ((n + PARAM_COLS - 1) / PARAM_COLS);
+        int col = i / rows;
+        int row = i % rows;
         int x = 16 + col * col_w;
         int y = PARAM_TOP + row * PARAM_ROW_H;
         wchar_t label[96];
         swprintf(label, 96, L"%ls%ls", p->label,
                  p->apply == CFG_RESTART ? L" (Reset)" : (p->apply == CFG_EPOCH ? L" (Epoche)" : L""));
         param_labels[i] = CreateWindowExW(0, L"STATIC", label, WS_CHILD | SS_LEFTNOWORDWRAP,
-            x, y + 4, col_w - 100, 20, parent, NULL, GetModuleHandleW(NULL), NULL);
+            x, y + 4, col_w - 86, 20, parent, NULL, GetModuleHandleW(NULL), NULL);
         if(p->type == CFG_T_BOOL){
             param_edits[i] = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | BS_AUTOCHECKBOX | WS_TABSTOP,
-                x + col_w - 70, y + 2, 18, 20, parent, (HMENU)(INT_PTR)(IDC_PARAM_EDIT_BASE + i), GetModuleHandleW(NULL), NULL);
+                x + col_w - 56, y + 2, 18, 20, parent, (HMENU)(INT_PTR)(IDC_PARAM_EDIT_BASE + i), GetModuleHandleW(NULL), NULL);
         } else {
             param_edits[i] = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL | WS_TABSTOP,
-                x + col_w - 96, y, 88, 23, parent, (HMENU)(INT_PTR)(IDC_PARAM_EDIT_BASE + i), GetModuleHandleW(NULL), NULL);
+                x + col_w - 82, y, 74, 23, parent, (HMENU)(INT_PTR)(IDC_PARAM_EDIT_BASE + i), GetModuleHandleW(NULL), NULL);
         }
         SendMessageW(param_labels[i], WM_SETFONT, (WPARAM)font_small, TRUE);
         SendMessageW(param_edits[i], WM_SETFONT, (WPARAM)font_text, TRUE);
     }
-    int btn_y = PARAM_TOP + ((n + PARAM_COLS - 1) / PARAM_COLS) * PARAM_ROW_H + 12;
+    int btn_y = PARAM_TOP + rows * PARAM_ROW_H + 12;
+    param_btn_y = btn_y;
     param_apply = CreateWindowExW(0, L"BUTTON", L"Uebernehmen", WS_CHILD | BS_PUSHBUTTON,
         16, btn_y, 140, 30, parent, (HMENU)(INT_PTR)IDC_PARAM_APPLY, GetModuleHandleW(NULL), NULL);
     param_revert = CreateWindowExW(0, L"BUTTON", L"Zuruecksetzen", WS_CHILD | BS_PUSHBUTTON,
         164, btn_y, 140, 30, parent, (HMENU)(INT_PTR)IDC_PARAM_REVERT, GetModuleHandleW(NULL), NULL);
     param_status = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_LEFTNOWORDWRAP,
-        320, btn_y + 7, 800, 20, parent, (HMENU)(INT_PTR)IDC_PARAM_STATUS, GetModuleHandleW(NULL), NULL);
+        486, btn_y + 7, 900, 20, parent, (HMENU)(INT_PTR)IDC_PARAM_STATUS, GetModuleHandleW(NULL), NULL);
     SendMessageW(param_apply, WM_SETFONT, (WPARAM)font_bold, TRUE);
     SendMessageW(param_revert, WM_SETFONT, (WPARAM)font_text, TRUE);
     SendMessageW(param_status, WM_SETFONT, (WPARAM)font_text, TRUE);
@@ -416,6 +432,8 @@ static void param_controls_populate(void){
     wchar_t value[64];
     for(int i = 0; i < param_control_count; i++){
         const cfg_param* p = cfg_param_at(i);
+        // Laufende Automatisierung: das Feld zeigt den aktuellen Wert der Kurve.
+        if(app.a != NULL && app_auto_state(p->key) == 1) cfg_set(&app.pending_cfg, p, cfg_get(&app.a->cfg, p));
         if(p->type == CFG_T_BOOL){
             SendMessageW(param_edits[i], BM_SETCHECK, cfg_get(&app.pending_cfg, p) != 0.0 ? BST_CHECKED : BST_UNCHECKED, 0);
         } else {
@@ -428,6 +446,7 @@ static void param_controls_populate(void){
 static void param_controls_apply(HWND parent){
     wchar_t wide[64];
     char narrow[64];
+    wchar_t overwritten[256] = L"";
     for(int i = 0; i < param_control_count; i++){
         const cfg_param* p = cfg_param_at(i);
         if(p->type == CFG_T_BOOL){
@@ -444,9 +463,22 @@ static void param_controls_apply(HWND parent){
             SetFocus(param_edits[i]);
             return;
         }
+        // Von Hand geaendert, aber die Automatisierung laeuft: wuerde zur naechsten Epoche ueberschrieben.
+        if(app.a != NULL && app_auto_state(p->key) == 1 && v != cfg_get(&app.a->cfg, p)){
+            size_t len = wcslen(overwritten);
+            if(len < 200) swprintf(overwritten + len, 256 - len, L"%ls%ls", len > 0 ? L", " : L"", p->label);
+        }
         cfg_set(&app.pending_cfg, p, v);
     }
     app_apply_pending(parent);
+    if(overwritten[0] != L'\0'){
+        wchar_t msg[400];
+        swprintf(msg, 400, L"Automatisiert, wird ueberschrieben: %ls  \u2192  Bypass-Symbol auf das Feld ziehen", overwritten);
+        param_controls_populate();
+        SetWindowTextW(param_status, msg);
+        InvalidateRect(parent, NULL, TRUE);
+        return;
+    }
     param_controls_populate();
     SetWindowTextW(param_status, app.pending_valid
         ? L"Uebernommen (markierte Werte gelten ab naechster Epoche)"
@@ -474,9 +506,75 @@ static LRESULT CALLBACK dashboard_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
         info->ptMinTrackSize.y = 560;
         return 0;
     }
+    if((msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLORBTN) && app.dashboard_mode == DASH_PARAMS){
+        int i = GetDlgCtrlID((HWND)lparam) - IDC_PARAM_EDIT_BASE;
+        if(i >= 0 && i < param_control_count){
+            int state = app_auto_state(cfg_param_at(i)->key);
+            if(state != 0){
+                if(brush_auto == NULL) brush_auto = CreateSolidBrush(AUTO_COLOR);
+                if(brush_bypass == NULL) brush_bypass = CreateSolidBrush(BYPASS_FILL);
+                SetBkColor((HDC)wparam, state == 2 ? BYPASS_FILL : AUTO_COLOR);
+                return (LRESULT)(state == 2 ? brush_bypass : brush_auto);
+            }
+        }
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    if(msg == WM_MOUSEMOVE && bypass_dragging){
+        POINT pt = {(short)LOWORD(lparam), (short)HIWORD(lparam)};
+        ClientToScreen(hwnd, &pt);
+        if(bypass_ghost) SetWindowPos(bypass_ghost, HWND_TOPMOST, pt.x + 12, pt.y + 10, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+        return 0;
+    }
+    if(msg == WM_LBUTTONUP && bypass_dragging){
+        bypass_dragging = false;
+        ReleaseCapture();
+        if(bypass_ghost){ DestroyWindow(bypass_ghost); bypass_ghost = NULL; }
+        POINT pt = {(short)LOWORD(lparam), (short)HIWORD(lparam)};
+        ClientToScreen(hwnd, &pt);
+        int hit = -1;
+        for(int i = 0; i < param_control_count && hit < 0; i++){
+            RECT re, rl;
+            GetWindowRect(param_edits[i], &re);
+            GetWindowRect(param_labels[i], &rl);
+            if(PtInRect(&re, pt) || PtInRect(&rl, pt)) hit = i;
+        }
+        if(hit >= 0){
+            const cfg_param* p = cfg_param_at(hit);
+            int state = app_toggle_auto_bypass(p->key);
+            wchar_t msg_text[200];
+            if(state < 0) swprintf(msg_text, 200, L"\"%ls\" ist nicht automatisiert", p->label);
+            else if(state == 1) swprintf(msg_text, 200, L"Bypass: \"%ls\" folgt nicht mehr der Automatisierung, der Wert im Feld gilt", p->label);
+            else swprintf(msg_text, 200, L"\"%ls\" folgt wieder der Automatisierung (ab naechster Epoche)", p->label);
+            SetWindowTextW(param_status, msg_text);
+            if(state >= 0){
+                param_controls_populate();
+                InvalidateRect(param_edits[hit], NULL, TRUE);
+            }
+        }
+        return 0;
+    }
+    if(msg == WM_CAPTURECHANGED && bypass_dragging){
+        bypass_dragging = false;
+        if(bypass_ghost){ DestroyWindow(bypass_ghost); bypass_ghost = NULL; }
+        return 0;
+    }
     if(msg == WM_LBUTTONDOWN){
         int mx = (int)(short)LOWORD(lparam);
         int my = (int)(short)HIWORD(lparam);
+        RECT chip = bypass_chip_rect();
+        if(app.dashboard_mode == DASH_PARAMS && mx >= chip.left && mx <= chip.right && my >= chip.top && my <= chip.bottom){
+            bypass_dragging = true;
+            SetCapture(hwnd);
+            POINT pt = {mx, my};
+            ClientToScreen(hwnd, &pt);
+            bypass_ghost = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, L"STATIC", L"\u21B7 Bypass",
+                WS_POPUP | WS_BORDER | SS_CENTER | SS_CENTERIMAGE, pt.x + 12, pt.y + 10, 100, 24, hwnd, NULL, GetModuleHandleW(NULL), NULL);
+            if(bypass_ghost){
+                SendMessageW(bypass_ghost, WM_SETFONT, (WPARAM)font_bold, TRUE);
+                ShowWindow(bypass_ghost, SW_SHOWNOACTIVATE);
+            }
+            return 0;
+        }
         RECT client;
         GetClientRect(hwnd, &client);
         int width = client.right - client.left;
@@ -521,8 +619,19 @@ static LRESULT CALLBACK dashboard_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
                 DeleteObject(background);
                 put_text(buffer_dc, 16, 12, font_title, DASH_TEXT, ALIGN_LEFT, L"Parameter anpassen");
                 put_text(buffer_dc, 16, 44, font_text, DASH_TEXT_DIM, ALIGN_LEFT,
-                    L"Wirken sofort  \u00b7  (Epoche) = ab naechster Epoche  \u00b7  (Reset) = setzt Training zurueck");
+                    L"Wirken sofort  \u00b7  (Epoche) = ab naechster Epoche  \u00b7  (Reset) = setzt Training zurueck  \u00b7  "
+                    L"blau = automatisiert, orange = Bypass (Symbol unten aufs Feld ziehen, nochmal ziehen hebt ihn auf)");
                 draw_tabs(buffer_dc, width);
+                RECT chip = bypass_chip_rect();
+                HBRUSH chip_brush = CreateSolidBrush(BYPASS_COLOR);
+                HPEN chip_pen = CreatePen(PS_SOLID, 1, RGB(170, 90, 20));
+                HGDIOBJ ob = SelectObject(buffer_dc, chip_brush), op = SelectObject(buffer_dc, chip_pen);
+                RoundRect(buffer_dc, chip.left, chip.top, chip.right, chip.bottom, 14, 14);
+                SelectObject(buffer_dc, ob);
+                SelectObject(buffer_dc, op);
+                DeleteObject(chip_brush);
+                DeleteObject(chip_pen);
+                put_text(buffer_dc, (chip.left + chip.right) / 2, chip.top + 6, font_bold, RGB(255, 255, 255), ALIGN_CENTER, L"\u21B7 Bypass ziehen");
             } else {
                 paint_dashboard(buffer_dc, width, height);
             }

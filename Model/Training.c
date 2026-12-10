@@ -450,7 +450,7 @@ static void apply_automations(arena* a, int epoch){
     for(int k = 0; k < a->cfg.auto_count; k++){
         const cfg_automation* au = &a->cfg.autos[k];
         const cfg_param* p = cfg_param_find(au->key);
-        if(!cfg_automatable(p)) continue;
+        if(!cfg_automatable(p) || au->bypass) continue;   // Bypass: der von Hand gesetzte Wert gilt
         double v = cfg_automation_value(au, a->auto_start[k], epoch);
         if(v < p->min) v = p->min;
         if(v > p->max) v = p->max;
