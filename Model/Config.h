@@ -102,7 +102,7 @@
 #define DEF_PPO_ROLLOUT             128    // PPO: hoechstens so viele Entscheidungen je Agent bis zum naechsten Update
 #define DEF_PPO_BATCH               2048   // PPO: Update einer Rolle, sobald so viele Entscheidungen gesammelt sind
 #define DEF_PPO_MINIBATCHES         4      // PPO: Minibatches je Durchgang (je einer ein Adam-Schritt)
-#define DEF_ACTION_REPEAT           8      // Simulations-Steps je Entscheidung (Aktion wird gehalten)
+#define DEF_ACTION_REPEAT           1      // Simulations-Steps je Entscheidung (Aktion wird gehalten); 8 = ~6x schneller, im Test aber schwaecher je Epoche
 #define DEF_POP_SIZE                1      // PBT ueber Arenen: Anzahl Arenen (1 = aus)
 #define DEF_POP_EVERY               10     // PBT ueber Arenen: Auswahl alle N Epochen
 #define DEF_POP_FRACTION            0.25   // PBT ueber Arenen: Anteil der schwaechsten Arenen, die kopieren

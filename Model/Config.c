@@ -80,7 +80,7 @@ static const cfg_param cfg_params[] = {
     CFG_I(critic_memory,           "Critic: GRU-Breite",              CFG_RESTART, 1.0, NN_MAX_MEMORY, DEF_CRITIC_MEMORY),
     CFG_D(critic_norm_rate,        "Critic: Normier-Rate (0 = aus)",  CFG_LIVE,    0.0, 0.1, DEF_CRITIC_NORM_RATE),
     CFG_D(critic_huber,            "Critic: Fehlergrenze (Std.)",     CFG_LIVE,    0.1, 100.0, DEF_CRITIC_HUBER),
-    CFG_B(ppo,                     "PPO-Training (mit Critic)",       CFG_RESTART, 1.0),
+    CFG_B(ppo,                     "PPO-Training (mit Critic)",       CFG_RESTART, 0.0),
     CFG_I(ppo_rollout,             "PPO: max. Entscheidungen je Agent",CFG_RESTART, 4.0, 1024.0, DEF_PPO_ROLLOUT),
     CFG_I(ppo_batch,               "PPO: Batch (Entscheidungen)",     CFG_EPOCH,   16.0, 1000000.0, DEF_PPO_BATCH),
     CFG_I(ppo_minibatches,         "PPO: Minibatches",                CFG_EPOCH,   1.0, 64.0, DEF_PPO_MINIBATCHES),
