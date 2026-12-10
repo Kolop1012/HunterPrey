@@ -19,10 +19,10 @@ static const cfg_param cfg_params[] = {
     // Population
     CFG_I(count_agents,            "Anzahl Agenten",                  CFG_EPOCH,   2.0, MAX_COUNT_AGENTS, DEF_COUNT_AGENTS),
     CFG_I(hunter_count,            "Anzahl Jaeger",                   CFG_EPOCH,   1.0, MAX_COUNT_AGENTS - 1, DEF_HUNTER_COUNT),
-    CFG_D(hunter_starve_factor,    "Hunter verhungern nach x Teilungszeit (0 = aus)", CFG_LIVE, 0.0, 100.0, DEF_HUNTER_STARVE_FACTOR),
-    CFG_D(hunter_starve_penalty,   "Hunter: Strafe beim Verhungern",  CFG_LIVE,    0.0, 100.0, DEF_HUNTER_STARVE_PENALTY),
+    CFG_D(hunter_starve_factor,    "Hunter verhungern nach x Teilungszeit (0 = aus)", CFG_LIVE, 0.0, CFG_NO_MAX, DEF_HUNTER_STARVE_FACTOR),
+    CFG_D(hunter_starve_penalty,   "Hunter: Strafe beim Verhungern",  CFG_LIVE,    0.0, CFG_NO_MAX, DEF_HUNTER_STARVE_PENALTY),
     CFG_I(hunter_starve_ramp,      "Hunger: Einschleichen ueber x Epochen", CFG_EPOCH, 0.0, CFG_NO_MAX, DEF_HUNTER_STARVE_RAMP),
-    CFG_I(hunter_birth_catches,    "Hunter teilt sich nach x Faengen (0 = aus)", CFG_RESTART, 0.0, 10000.0, DEF_HUNTER_BIRTH_CATCHES),
+    CFG_I(hunter_birth_catches,    "Hunter teilt sich nach x Faengen (0 = aus)", CFG_RESTART, 0.0, CFG_NO_MAX, DEF_HUNTER_BIRTH_CATCHES),
     CFG_I(hunter_max,              "Max. Hunter (inkl. Nachwuchs)",   CFG_RESTART, 1.0, MAX_HUNTER_SLOTS, DEF_HUNTER_MAX),
     CFG_B(everything_mode,         "Everything-Mode",                 CFG_RESTART, DEF_EVERYTHING_MODE),
     CFG_I(agent_input_cap,         "Max. Agenten (inkl. Teilung)",    CFG_RESTART, 2.0, MAX_COUNT_AGENTS, DEF_AGENT_INPUT_CAP),
@@ -50,7 +50,7 @@ static const cfg_param cfg_params[] = {
     CFG_I(hunter_sippen_min,       "Min. Hunter pro Sippe",           CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_HUNTER_SIPPEN_MIN),
     CFG_I(stichproben_groesse,     "Epochen pro Generation",          CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_STICHPROBEN_GROESSE),
     CFG_D(merz_faktor,             "Merz-Faktor",                     CFG_EPOCH,   0.0, 1.0, DEF_MERZ_FAKTOR),
-    CFG_D(mutation_strength,       "Mutations-Staerke (PBT-Start)",   CFG_EPOCH,   0.0, 0.1, DEF_MUTATION_STRENGTH),
+    CFG_D(mutation_strength,       "Mutations-Staerke (PBT-Start)",   CFG_EPOCH,   0.0, 10.0, DEF_MUTATION_STRENGTH),
     CFG_D(hof_epoch_probability,   "HOF-Epochen Anteil",              CFG_EPOCH,   0.0, 1.0, DEF_HOF_EPOCH_PROBABILITY),
     // Rewards
     CFG_D(step_reward,             "Step-Reward",                     CFG_LIVE,    0.0, CFG_NO_MAX, DEF_STEP_REWARD),
@@ -70,30 +70,30 @@ static const cfg_param cfg_params[] = {
     CFG_I(grow_hidden_step,        "Wachstum Encoder +",              CFG_LIVE,    0.0, NN_MAX_HIDDEN, DEF_GROW_HIDDEN_STEP),
     CFG_I(grow_memory_step,        "Wachstum GRU +",                  CFG_LIVE,    0.0, NN_MAX_MEMORY, DEF_GROW_MEMORY_STEP),
     CFG_I(grow_max_hidden,         "Encoder-Breite max.",             CFG_LIVE,    1.0, NN_MAX_HIDDEN, DEF_GROW_MAX_HIDDEN),
-    CFG_I(grow_max_memory,         "GRU-Breite max.",                 CFG_LIVE,    1.0, NN_MAX_MEMORY, DEF_GROW_MAX_MEMORY),
+    CFG_I(grow_max_memory,         "GRU-Breite max.",                 CFG_RESTART,    1.0, NN_MAX_MEMORY, DEF_GROW_MAX_MEMORY),
     CFG_I(grow_max_layers,         "Encoder-Schichten max.",          CFG_LIVE,    1.0, NN_MAX_LAYERS, DEF_GROW_MAX_LAYERS),
     CFG_B(grow_on_plateau,         "Wachsen bei Plateau",             CFG_LIVE,    DEF_GROW_ON_PLATEAU),
     CFG_B(pbt_architecture,        "PBT Netz-Architektur (ohne Checkpoints)", CFG_RESTART, DEF_PBT_ARCHITECTURE),
     CFG_D(arch_mutation_prob,      "Form-Mutation je Kopie",          CFG_LIVE,    0.0, 1.0, DEF_ARCH_MUTATION_PROB),
     CFG_I(anchor_eval_every,       "Anker-Test alle N Epochen (0=aus)", CFG_LIVE,  0.0, CFG_NO_MAX, DEF_ANCHOR_EVAL_EVERY),
     CFG_I(anchor_eval_steps,       "Steps pro Anker-Test",            CFG_LIVE,    10.0, CFG_NO_MAX, DEF_ANCHOR_EVAL_STEPS),
-    CFG_I(plateau_window,          "Plateau-Fenster (Anker-Tests)",   CFG_LIVE,    2.0, 64.0, DEF_PLATEAU_WINDOW),
+    CFG_I(plateau_window,          "Plateau-Fenster (Anker-Tests)",   CFG_LIVE,    2.0, PLATEAU_HISTORY_MAX, DEF_PLATEAU_WINDOW),
     CFG_D(plateau_min_gain,        "Plateau: min. Fortschritt",       CFG_LIVE,    0.0, 1.0, DEF_PLATEAU_MIN_GAIN),
     // RL; (PBT-Start) = Startwert, jede Sippe mutiert ihre eigene Kopie
     CFG_I(rl_n_step,               "GAE-Fenster (PBT-Start)",         CFG_EPOCH,   1.0, PBT_N_STEP_MAX, DEF_RL_N_STEP),
     CFG_D(gae_lambda,              "GAE-Lambda (PBT-Start)",          CFG_EPOCH,   0.0, 1.0, DEF_GAE_LAMBDA),
     CFG_I(critic_hidden,           "Critic: Encoder-Breite",          CFG_RESTART, 1.0, NN_MAX_HIDDEN, DEF_CRITIC_HIDDEN),
     CFG_I(critic_memory,           "Critic: GRU-Breite",              CFG_RESTART, 1.0, NN_MAX_MEMORY, DEF_CRITIC_MEMORY),
-    CFG_D(critic_norm_rate,        "Critic: Normier-Rate (0 = aus)",  CFG_LIVE,    0.0, 0.1, DEF_CRITIC_NORM_RATE),
-    CFG_D(critic_huber,            "Critic: Fehlergrenze (Std.)",     CFG_LIVE,    0.1, 100.0, DEF_CRITIC_HUBER),
+    CFG_D(critic_norm_rate,        "Critic: Normier-Rate (0 = aus)",  CFG_LIVE,    0.0, 1.0, DEF_CRITIC_NORM_RATE),
+    CFG_D(critic_huber,            "Critic: Fehlergrenze (Std.)",     CFG_LIVE,    0.1, CFG_NO_MAX, DEF_CRITIC_HUBER),
     CFG_B(ppo,                     "PPO-Training (mit Critic)",       CFG_RESTART, 0.0),
-    CFG_I(ppo_rollout,             "PPO: max. Entscheidungen je Agent",CFG_RESTART, 4.0, 1024.0, DEF_PPO_ROLLOUT),
-    CFG_I(ppo_batch,               "PPO: Batch (Entscheidungen)",     CFG_EPOCH,   16.0, 1000000.0, DEF_PPO_BATCH),
-    CFG_I(ppo_minibatches,         "PPO: Minibatches",                CFG_EPOCH,   1.0, 64.0, DEF_PPO_MINIBATCHES),
-    CFG_I(ppo_epochs,              "PPO: Durchgaenge je Rollout",     CFG_EPOCH,   1.0, 16.0, DEF_PPO_EPOCHS),
+    CFG_I(ppo_rollout,             "PPO: max. Entscheidungen je Agent",CFG_RESTART, 4.0, CFG_NO_MAX, DEF_PPO_ROLLOUT),
+    CFG_I(ppo_batch,               "PPO: Batch (Entscheidungen)",     CFG_EPOCH,   16.0, CFG_NO_MAX, DEF_PPO_BATCH),
+    CFG_I(ppo_minibatches,         "PPO: Minibatches",                CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_PPO_MINIBATCHES),
+    CFG_I(ppo_epochs,              "PPO: Durchgaenge je Rollout",     CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_PPO_EPOCHS),
     CFG_D(ppo_clip,                "PPO: Clip",                       CFG_LIVE,    0.01, 1.0, DEF_PPO_CLIP),
     CFG_B(use_critic,              "Critic benutzen",                 CFG_LIVE,    0.0),
-    CFG_I(action_repeat,           "Steps je Entscheidung",           CFG_RESTART, 1.0, 64.0, DEF_ACTION_REPEAT),
+    CFG_I(action_repeat,           "Steps je Entscheidung",           CFG_RESTART, 1.0, CFG_NO_MAX, DEF_ACTION_REPEAT),
     CFG_B(role_shared_nets,        "Ein Netz je Rolle (keine Sippen)",CFG_RESTART, 0.0),
     CFG_B(hunter_team_reward,      "Hunter: gemeinsamer Fang-Reward", CFG_LIVE,    1.0),
     CFG_I(pop_size,                "PBT: Arenen (1 = aus)",           CFG_RESTART, 1.0, 64.0, DEF_POP_SIZE),
@@ -103,29 +103,29 @@ static const cfg_param cfg_params[] = {
     CFG_I(bptt_steps,              "BPTT-Fenster (PBT-Start)",        CFG_EPOCH,   1.0, PBT_BPTT_MAX, DEF_BPTT_STEPS),
     CFG_D(rl_gamma,                "RL Gamma (PBT-Start)",            CFG_EPOCH,   0.5, 0.9999, DEF_RL_GAMMA),
     CFG_D(actor_lr,                "Lernrate (PBT-Start)",            CFG_EPOCH,   1e-6, 0.1, DEF_ACTOR_LR),
-    CFG_I(adam_batch,              "Adam Batch (PBT-Start)",          CFG_EPOCH,   8.0, 512.0, DEF_ADAM_BATCH),
+    CFG_I(adam_batch,              "Adam Batch (PBT-Start)",          CFG_EPOCH,   8.0, CFG_NO_MAX, DEF_ADAM_BATCH),
     CFG_D(adam_beta1,              "Adam Beta1 (PBT-Start)",          CFG_EPOCH,   0.0, 0.999, DEF_ADAM_BETA1),
     CFG_D(adam_beta2,              "Adam Beta2 (PBT-Start)",          CFG_EPOCH,   0.9, 0.99999, DEF_ADAM_BETA2),
     CFG_D(adam_eps,                "Adam Epsilon",                    CFG_LIVE,    0.0, CFG_NO_MAX, DEF_ADAM_EPS),
     CFG_D(action_std,              "Action-STD (PBT-Start)",          CFG_EPOCH,   0.01, 1.0, DEF_ACTION_STD),
     CFG_D(advantage_clip,          "Advantage-Clip",                  CFG_LIVE,    0.01, CFG_NO_MAX, DEF_ADVANTAGE_CLIP),
-    CFG_D(grad_clip,               "Gradienten-Clip (PBT-Start)",     CFG_EPOCH,   0.1, 100.0, DEF_GRAD_CLIP),
+    CFG_D(grad_clip,               "Gradienten-Clip (PBT-Start)",     CFG_EPOCH,   0.1, CFG_NO_MAX, DEF_GRAD_CLIP),
     CFG_D(output_init_scale,       "Output-Init-Skalierung",          CFG_LIVE,    0.0, CFG_NO_MAX, DEF_OUTPUT_INIT_SCALE),
     CFG_D(direction_reg,           "Richtungs-Regularisierer",        CFG_LIVE,    0.0, CFG_NO_MAX, DEF_DIRECTION_REG),
-    CFG_D(advantage_ema,           "Advantage EMA (PBT-Start)",       CFG_EPOCH,   1e-5, 0.1, DEF_ADVANTAGE_EMA),
-    CFG_D(action_z_clip,           "Action-Z-Clip (PBT-Start)",       CFG_EPOCH,   0.5, 10.0, DEF_ACTION_Z_CLIP),
-    CFG_D(pbt_perturb,             "PBT Mutationsfaktor",             CFG_LIVE,    1.0, 10.0, DEF_PBT_PERTURB),
-    CFG_D(pbt_init_spread,         "PBT Start-Streuung",              CFG_RESTART, 1.0, 100.0, DEF_PBT_INIT_SPREAD),
+    CFG_D(advantage_ema,           "Advantage EMA (PBT-Start)",       CFG_EPOCH,   1e-5, 1.0, DEF_ADVANTAGE_EMA),
+    CFG_D(action_z_clip,           "Action-Z-Clip (PBT-Start)",       CFG_EPOCH,   0.5, CFG_NO_MAX, DEF_ACTION_Z_CLIP),
+    CFG_D(pbt_perturb,             "PBT Mutationsfaktor",             CFG_LIVE,    1.0, CFG_NO_MAX, DEF_PBT_PERTURB),
+    CFG_D(pbt_init_spread,         "PBT Start-Streuung",              CFG_RESTART, 1.0, CFG_NO_MAX, DEF_PBT_INIT_SPREAD),
     // Regeln (frei kombinierbar; die mit eigenen Inputs aendern die Netzform)
     CFG_B(rule_cave,               "Regel: Hoehle",                   CFG_RESTART, 0.0),
     CFG_I(cave_count,              "Hoehle: Anzahl",                  CFG_EPOCH,   1.0, MAX_CAVES, DEF_CAVE_COUNT),
-    CFG_D(cave_radius,             "Hoehle: Radius (Anteil Arena)",   CFG_EPOCH,   0.01, 0.3, DEF_CAVE_RADIUS),
+    CFG_D(cave_radius,             "Hoehle: Radius (Anteil Arena)",   CFG_EPOCH,   0.01, 0.5, DEF_CAVE_RADIUS),
     CFG_B(rule_sexual_reproduction,"Regel: Sexuelle Fortpflanzung",   CFG_EPOCH,   0.0),
-    CFG_D(crossover_mix,           "Fortpflanzung: Misch-Streuung",   CFG_LIVE,    0.0, 0.5, DEF_CROSSOVER_MIX),
+    CFG_D(crossover_mix,           "Fortpflanzung: Misch-Streuung",   CFG_LIVE,    0.0, 1.0, DEF_CROSSOVER_MIX),
     CFG_B(rule_energy,             "Regel: Energie",                  CFG_RESTART, 0.0),
-    CFG_D(energy_dash_factor,      "Energie: Sprint-Faktor",          CFG_LIVE,    1.0, 5.0, DEF_ENERGY_DASH_FACTOR),
-    CFG_D(energy_drain,            "Energie: Verbrauch je Step",      CFG_LIVE,    0.0, 1.0, DEF_ENERGY_DRAIN),
-    CFG_D(energy_regen,            "Energie: Erholung je Step",       CFG_LIVE,    0.0, 1.0, DEF_ENERGY_REGEN),
+    CFG_D(energy_dash_factor,      "Energie: Sprint-Faktor",          CFG_LIVE,    1.0, CFG_NO_MAX, DEF_ENERGY_DASH_FACTOR),
+    CFG_D(energy_drain,            "Energie: Verbrauch je Step",      CFG_LIVE,    0.0, CFG_NO_MAX, DEF_ENERGY_DRAIN),
+    CFG_D(energy_regen,            "Energie: Erholung je Step",       CFG_LIVE,    0.0, CFG_NO_MAX, DEF_ENERGY_REGEN),
     CFG_B(rule_hive_mind,          "Regel: Ein Netz fuer alle Hunter",CFG_RESTART, 0.0),
     CFG_B(rule_height_map,         "Regel: Hoehenkarte",              CFG_RESTART, 0.0),
     CFG_I(hill_count,              "Hoehenkarte: Huegel",             CFG_EPOCH,   1.0, MAX_HILLS, DEF_HILL_COUNT),
@@ -205,18 +205,34 @@ void cfg_validate(sim_config* cfg){
     if(cfg->everything_mode) cfg->rule_hive_mind = false;
     if(cfg->ppo) cfg->use_critic = true;   // PPO braucht den Critic
     // Everything-Mode: die Hidden-Weite wird mindestens auf die Input-Groesse angehoben, damit
-    // alle Agenten-Slots das Netz durchlaufen koennen. Im Normalmodus bleibt NN_MAX_HIDDEN die Grenze.
+    // alle Agenten-Slots das Netz durchlaufen koennen.
     if(cfg->everything_mode){
         int input = cfg_nn_input(cfg);
         if(cfg->nn_hidden < input) cfg->nn_hidden = input;
-    } else if(cfg->nn_hidden > NN_MAX_HIDDEN){
-        cfg->nn_hidden = NN_MAX_HIDDEN;
     }
     if(cfg->hunter_count >= cfg->count_agents) cfg->hunter_count = cfg->count_agents - 1;
     if(cfg->rl_n_step > cfg->max_steps_per_epoch) cfg->rl_n_step = cfg->max_steps_per_epoch;
     if(cfg->grow_max_hidden < cfg->nn_hidden && !cfg->everything_mode) cfg->grow_max_hidden = cfg->nn_hidden;
     if(cfg->grow_max_memory < cfg->nn_memory) cfg->grow_max_memory = cfg->nn_memory;
     if(cfg->grow_max_layers < cfg->nn_layers) cfg->grow_max_layers = cfg->nn_layers;
+}
+
+int cfg_validate_report(sim_config* cfg, wchar_t* out, int out_size){
+    sim_config before = *cfg;
+    cfg_validate(cfg);
+    int changed = 0, len = 0;
+    if(out_size > 0) out[0] = L'\0';
+    for(int i = 0; i < CFG_COUNT; i++){
+        const cfg_param* p = &cfg_params[i];
+        double old_v = cfg_get(&before, p), new_v = cfg_get(cfg, p);
+        if(old_v == new_v) continue;
+        changed++;
+        if(out_size > 0 && len < out_size - 1){
+            int n = swprintf(out + len, (size_t)(out_size - len), L"%ls%ls: %g \u2192 %g", changed > 1 ? L"; " : L"", p->label, old_v, new_v);
+            if(n > 0) len += n; else len = out_size - 1;
+        }
+    }
+    return changed;
 }
 
 double cfg_automation_value(const cfg_automation* au, double start, int epoch){

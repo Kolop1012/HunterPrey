@@ -36,7 +36,8 @@ void app_pump_input(void){
 
 void app_apply_pending(HWND parent){
     if(app.a == NULL) return;
-    cfg_validate(&app.pending_cfg);
+    wchar_t report[512];
+    if(cfg_validate_report(&app.pending_cfg, report, 512) > 0) printf("Config angepasst: %ls\n", report);
     bool needs_restart = false;
     for(int i = 0; i < cfg_param_count(); i++){
         const cfg_param* p = cfg_param_at(i);

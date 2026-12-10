@@ -14,13 +14,16 @@
 #define NN_NET_OUTPUT   3   // Ausgaenge des Critic-Netzes (die ersten NN_OUTPUT bleiben ungenutzt)
 #define NN_INPUT_TAIL   6   // Anhang des Inputs: 4 Wand-Abstaende + 2 eigene Geschw.
 #define NN_MAX_INPUT   (4 * MAX_COUNT_AGENTS + NN_INPUT_TAIL)  // groesster Input (Everything-Mode, cap = MAX)
-#define NN_MAX_HIDDEN  64
-#define NN_MAX_LAYERS   5
-#define NN_MAX_MEMORY  64   // groesste GRU-Breite
-#define PBT_N_STEP_MAX 128  // Obergrenze der (mutierten) GAE-Fensterlaenge
-#define PBT_BPTT_MAX   32   // Obergrenze der (mutierten) BPTT-Fensterlaenge
-#define SIPPEN_MAX      8
+// Netz-Grenzen sind nur Plausibilitaetsgrenzen: alle Netz-Puffer liegen auf dem Heap und richten sich nach der
+// eingestellten Form (GRU-Zustaende: Zeilenlaenge a->h_stride, siehe sim_h_stride_cfg).
+#define NN_MAX_HIDDEN  NN_MAX_INPUT
+#define NN_MAX_LAYERS  64
+#define NN_MAX_MEMORY  4096  // groesste GRU-Breite
+#define PBT_N_STEP_MAX 100000 // Obergrenze der (mutierten) GAE-Fensterlaenge (Speicher waechst mit)
+#define PBT_BPTT_MAX   100000 // Obergrenze der (mutierten) BPTT-Fensterlaenge (Speicher waechst mit)
+#define SIPPEN_MAX     16   // Sippen je Rolle (jede Sippe haelt eigene Netze + Adam-Zustand im Speicher)
 #define HOF_SIZE       32
+#define PLATEAU_HISTORY_MAX 4096  // Anker-Testwerte fuer die Plateau-Erkennung
 #define MAX_EPOCH_HISTORY 10000
 
 #define WINDOW_WIDTH   2100
@@ -45,7 +48,7 @@
 #define DEF_HUNTER_STARVE_PENALTY   1.0    // Reward beim Verhungern (negativ; sonst waere Sterben billiger als Weiterleben)
 #define DEF_HUNTER_BIRTH_CATCHES    15     // Hunter teilt sich nach so vielen Faengen (0 = aus)
 #define DEF_HUNTER_MAX              8      // Hunter-Plaetze (Start + Nachwuchs), hoechstens MAX_HUNTER_SLOTS
-#define MAX_HUNTER_SLOTS           32
+#define MAX_HUNTER_SLOTS          512
 #define DEF_PREYS_ARE_TEAM          0
 #define DEF_EVERYTHING_MODE         0
 #define DEF_AGENT_INPUT_CAP         200
@@ -139,8 +142,8 @@
 #define DEF_CAVE_COUNT              3      // Hoehle: Anzahl Hoehlen (neu je Epoche)
 #define DEF_CAVE_RADIUS             0.07   // Hoehle: Radius als Anteil der Arena-Kantenlaenge
 #define DEF_CROSSOVER_MIX           0.5    // Sexuelle Fortpflanzung: max. Abweichung des Mischanteils von 50:50
-#define MAX_HILLS                  16
-#define MAX_CAVES                   8
+#define MAX_HILLS                 256
+#define MAX_CAVES                 128
 
 // Alle zur Laufzeit einstellbaren Parameter einer Arena. Die Registry (cfg_params[]) beschreibt
 // jeden Eintrag (Schluessel, Beschriftung, Typ, Offset, Grenzen, Apply-Zeitpunkt) und liefert so
@@ -342,6 +345,8 @@ void             cfg_format(const sim_config* cfg, const cfg_param* p, wchar_t* 
 bool             cfg_parse(const cfg_param* p, const char* text, double* out);
 void             cfg_defaults(sim_config* cfg);
 void             cfg_validate(sim_config* cfg);
+// Wie cfg_validate, schreibt aber jede Anpassung ("Label: alt -> neu; ...") nach out. Rueckgabe: Anzahl Anpassungen.
+int              cfg_validate_report(sim_config* cfg, wchar_t* out, int out_size);
 // Automatisierung: Wert des Parameters in einer Epoche (start = eingestellter Wert); Kurvenform aus bend.
 double cfg_automation_value(const cfg_automation* au, double start, int epoch);
 // Kann ein Parameter automatisiert werden (Zahl, kein Neustart noetig)?

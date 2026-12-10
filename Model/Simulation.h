@@ -8,8 +8,11 @@
 #include "NeuralLogic.h"
 #include "Training.h"
 
-// Zeilenlaenge der GRU-Zustaende je Agent: fest NN_MAX_MEMORY, damit Sippen verschieden grosse GRUs haben koennen.
-#define SIM_H_STRIDE NN_MAX_MEMORY
+// Zeilenlaenge der GRU-Zustaende je Agent (a->h_stride): die groesste GRU-Breite, die eine Sippe erreichen kann,
+// damit Sippen verschieden grosse GRUs haben koennen.
+static inline int sim_h_stride_cfg(const sim_config* cfg){
+    return cfg->grow_max_memory > cfg->nn_memory ? cfg->grow_max_memory : cfg->nn_memory;
+}
 
 typedef struct agent{
     bool tot; //true wenn gegessen. für hunter agenten immer true
@@ -32,6 +35,7 @@ typedef struct arena{
 
     int count_agents;       // waechst waehrend einer Epoche durch Prey-Teilung
     int count_agents_base;  // Agentenzahl zu Epochenbeginn
+    int h_stride;           // Zeilenlaenge von agent_h/step_h_prev/hist_h (siehe sim_h_stride_cfg)
     int max_live_agents;    // Puffergroesse: MAX_COUNT_AGENTS, im Everything-Mode agent_input_cap
     int initial_prey_count;
     int alive_prey;
@@ -101,8 +105,8 @@ typedef struct arena{
     // Step-Puffer (vor/waehrend/nach einem simulation_step)
     bool step_active[MAX_COUNT_AGENTS];
     double* step_input;      // [max_live_agents * layout.input] Zeile i: +i*layout.input
-    double* step_h_prev;     // [max_live_agents * SIM_H_STRIDE] GRU-Zustand vor dem Step
-    double* agent_h;         // [max_live_agents * SIM_H_STRIDE] GRU-Zustand (Gedaechtnis) je Agent
+    double* step_h_prev;     // [max_live_agents * h_stride] GRU-Zustand vor dem Step
+    double* agent_h;         // [max_live_agents * h_stride] GRU-Zustand (Gedaechtnis) je Agent
     double step_mean[MAX_COUNT_AGENTS][NN_OUTPUT];
     double step_action[MAX_COUNT_AGENTS][NN_OUTPUT];
     double step_reward[MAX_COUNT_AGENTS];
@@ -133,7 +137,7 @@ typedef struct arena{
     // t % hist_capacity. [hist_first, hist_next) = gespeicherte, noch nicht trainierte Steps.
     int hist_capacity;
     double* hist_input;      // [max_live_agents * cap * layout.input]
-    double* hist_h;          // [max_live_agents * cap * SIM_H_STRIDE] GRU-Zustand vor dem Step
+    double* hist_h;          // [max_live_agents * cap * h_stride] GRU-Zustand vor dem Step
     double* hist_mean;       // [max_live_agents * cap * NN_OUTPUT]
     double* hist_action;     // [max_live_agents * cap * NN_OUTPUT]
     double* hist_value;      // [max_live_agents * cap] Critic-Schaetzung beim Handeln
