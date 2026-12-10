@@ -18,7 +18,6 @@ static const cfg_param cfg_params[] = {
     // Population
     CFG_I(count_agents,            "Anzahl Agenten",                  CFG_EPOCH,   2.0, MAX_COUNT_AGENTS, DEF_COUNT_AGENTS),
     CFG_I(hunter_count,            "Anzahl Jaeger",                   CFG_EPOCH,   1.0, MAX_COUNT_AGENTS - 1, DEF_HUNTER_COUNT),
-    CFG_B(preys_are_team,          "Preys als Team",                  CFG_EPOCH,   DEF_PREYS_ARE_TEAM),
     CFG_B(everything_mode,         "Everything-Mode",                 CFG_RESTART, DEF_EVERYTHING_MODE),
     CFG_I(agent_input_cap,         "Max. Agenten (inkl. Teilung)",    CFG_RESTART, 2.0, MAX_COUNT_AGENTS, DEF_AGENT_INPUT_CAP),
     CFG_I(epochs,                  "Anzahl Epochen",                  CFG_LIVE,    1.0, CFG_NO_MAX, DEF_EPOCHS),
@@ -50,6 +49,7 @@ static const cfg_param cfg_params[] = {
     // Rewards
     CFG_D(step_reward,             "Step-Reward",                     CFG_LIVE,    0.0, CFG_NO_MAX, DEF_STEP_REWARD),
     CFG_D(catch_reward,            "Fang-Reward",                     CFG_LIVE,    0.0, CFG_NO_MAX, DEF_CATCH_REWARD),
+    CFG_D(catch_team_share,        "Fang: Anteil fuer sehende Hunter", CFG_LIVE,    0.0, 1.0, DEF_CATCH_TEAM_SHARE),
     CFG_D(rarity_bonus,            "Seltenheits-Bonus",               CFG_LIVE,    0.0, CFG_NO_MAX, DEF_RARITY_BONUS),
     CFG_D(first_contact_bonus,     "Erstkontakt-Bonus",               CFG_LIVE,    0.0, CFG_NO_MAX, DEF_FIRST_CONTACT_BONUS),
     CFG_D(assist_bonus,            "Assist-Bonus",                    CFG_LIVE,    0.0, CFG_NO_MAX, DEF_ASSIST_BONUS),
@@ -78,7 +78,21 @@ static const cfg_param cfg_params[] = {
     CFG_D(gae_lambda,              "GAE-Lambda (PBT-Start)",          CFG_EPOCH,   0.0, 1.0, DEF_GAE_LAMBDA),
     CFG_I(critic_hidden,           "Critic: Encoder-Breite",          CFG_RESTART, 1.0, NN_MAX_HIDDEN, DEF_CRITIC_HIDDEN),
     CFG_I(critic_memory,           "Critic: GRU-Breite",              CFG_RESTART, 1.0, NN_MAX_MEMORY, DEF_CRITIC_MEMORY),
+    CFG_D(critic_norm_rate,        "Critic: Normier-Rate (0 = aus)",  CFG_LIVE,    0.0, 0.1, DEF_CRITIC_NORM_RATE),
+    CFG_D(critic_huber,            "Critic: Fehlergrenze (Std.)",     CFG_LIVE,    0.1, 100.0, DEF_CRITIC_HUBER),
+    CFG_B(ppo,                     "PPO-Training (mit Critic)",       CFG_RESTART, 0.0),
+    CFG_I(ppo_rollout,             "PPO: max. Entscheidungen je Agent",CFG_RESTART, 4.0, 1024.0, DEF_PPO_ROLLOUT),
+    CFG_I(ppo_batch,               "PPO: Batch (Entscheidungen)",     CFG_EPOCH,   16.0, 1000000.0, DEF_PPO_BATCH),
+    CFG_I(ppo_minibatches,         "PPO: Minibatches",                CFG_EPOCH,   1.0, 64.0, DEF_PPO_MINIBATCHES),
+    CFG_I(ppo_epochs,              "PPO: Durchgaenge je Rollout",     CFG_EPOCH,   1.0, 16.0, DEF_PPO_EPOCHS),
+    CFG_D(ppo_clip,                "PPO: Clip",                       CFG_LIVE,    0.01, 1.0, DEF_PPO_CLIP),
     CFG_B(use_critic,              "Critic benutzen",                 CFG_LIVE,    0.0),
+    CFG_I(action_repeat,           "Steps je Entscheidung",           CFG_RESTART, 1.0, 64.0, DEF_ACTION_REPEAT),
+    CFG_B(role_shared_nets,        "Ein Netz je Rolle (keine Sippen)",CFG_RESTART, 0.0),
+    CFG_B(hunter_team_reward,      "Hunter: gemeinsamer Fang-Reward", CFG_LIVE,    1.0),
+    CFG_I(pop_size,                "PBT: Arenen (1 = aus)",           CFG_RESTART, 1.0, 64.0, DEF_POP_SIZE),
+    CFG_I(pop_every,               "PBT: Auswahl alle N Epochen",     CFG_EPOCH,   1.0, CFG_NO_MAX, DEF_POP_EVERY),
+    CFG_D(pop_fraction,            "PBT: Anteil schwaechster Arenen", CFG_EPOCH,   0.0, 0.5, DEF_POP_FRACTION),
     CFG_B(sticky_slots,            "Feste Nachbar-Slots",             CFG_LIVE,    0.0),
     CFG_I(bptt_steps,              "BPTT-Fenster (PBT-Start)",        CFG_EPOCH,   1.0, PBT_BPTT_MAX, DEF_BPTT_STEPS),
     CFG_D(rl_gamma,                "RL Gamma (PBT-Start)",            CFG_EPOCH,   0.5, 0.9999, DEF_RL_GAMMA),
@@ -183,6 +197,7 @@ void cfg_validate(sim_config* cfg){
     if(cfg->count_agents > cfg->agent_input_cap) cfg->count_agents = cfg->agent_input_cap;
     // Hive-Mind braucht im Everything-Mode nichts: dort sieht jedes Netz ohnehin alle Agenten.
     if(cfg->everything_mode) cfg->rule_hive_mind = false;
+    if(cfg->ppo) cfg->use_critic = true;   // PPO braucht den Critic
     // Everything-Mode: die Hidden-Weite wird mindestens auf die Input-Groesse angehoben, damit
     // alle Agenten-Slots das Netz durchlaufen koennen. Im Normalmodus bleibt NN_MAX_HIDDEN die Grenze.
     if(cfg->everything_mode){

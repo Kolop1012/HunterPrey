@@ -152,9 +152,12 @@ void arena_free_history(arena* a){
     free(a->hist_action);
     free(a->hist_value);
     free(a->hist_ch);
+    free(a->hist_adv);
+    free(a->hist_ret);
     free(a->hist_reward);
     free(a->hist_terminal);
     a->hist_input = a->hist_h = a->hist_mean = a->hist_action = a->hist_value = a->hist_ch = a->hist_reward = NULL;
+    a->hist_adv = a->hist_ret = NULL;
     a->hist_terminal = NULL;
     a->hist_capacity = 0;
 }
@@ -167,7 +170,14 @@ static bool alloc_history(arena* a){
         int need = a->tribe_hp[s].rl_n_step + a->tribe_hp[s].bptt_steps + 2;
         if(need > capacity) capacity = need;
     }
-    size_t rows = (size_t)a->max_live_agents * (size_t)capacity;
+    // PPO: das Rollout bleibt liegen, bis alle Durchgaenge gelaufen sind (in der Zeit kommen weitere Steps dazu).
+    if(a->cfg.ppo && a->cfg.ppo_rollout + 2 > capacity) capacity = a->cfg.ppo_rollout + 2;
+    // Platz nur fuer so viele Agenten-Indizes, wie leben koennen (+ tote Startplaetze, die nicht wiederverwendet
+    // werden); Geburten darueber hinaus unterbleiben.
+    int agents = sim_agent_limit(a) + a->count_agents_base;
+    if(agents > a->max_live_agents) agents = a->max_live_agents;
+    a->hist_agents = agents;
+    size_t rows = (size_t)agents * (size_t)capacity;
     a->hist_capacity = capacity;
     a->hist_input = malloc(sizeof(double) * rows * (size_t)a->layout.input);
     a->hist_h = malloc(sizeof(double) * rows * SIM_H_STRIDE);
@@ -175,10 +185,12 @@ static bool alloc_history(arena* a){
     a->hist_action = malloc(sizeof(double) * rows * NN_OUTPUT);
     a->hist_value = malloc(sizeof(double) * rows);
     a->hist_ch = malloc(sizeof(double) * rows * (size_t)a->critic_layout.memory);
+    a->hist_adv = malloc(sizeof(double) * rows);
+    a->hist_ret = malloc(sizeof(double) * rows);
     a->hist_reward = malloc(sizeof(double) * rows);
     a->hist_terminal = malloc(rows);
     if(a->hist_input == NULL || a->hist_h == NULL || a->hist_mean == NULL || a->hist_action == NULL
-       || a->hist_value == NULL || a->hist_ch == NULL || a->hist_reward == NULL || a->hist_terminal == NULL){
+       || a->hist_value == NULL || a->hist_ch == NULL || a->hist_adv == NULL || a->hist_ret == NULL || a->hist_reward == NULL || a->hist_terminal == NULL){
         arena_free_history(a);
         return false;
     }
@@ -306,12 +318,23 @@ static void train_chunk(arena* a, int i, int count){
             grad_alloc(&a->critic_grad[i], critic->L.param_count);
         }
         const double* ch0 = a->hist_ch + hist_row(a, i, t0) * (size_t)a->critic_layout.memory;
-        nn_bptt(critic, &a->critic_grad[i], count, critic_in, ch0, critic_d, targets, 1.0, hp->grad_clip);
+        // PopArt: der Critic lernt normierte Ziele; die Statistik wird erst beim Sammeln (seriell je Sippe) bewegt.
+        double mu = a->critic_mu[slot], sigma = sim_critic_sigma(a, slot);
+        for(int k = 0; k < count; k++){
+            stats->norm_sum += targets[k];
+            stats->norm_sq += targets[k] * targets[k];
+            stats->norm_n += 1.0;
+            targets[k] = (targets[k] - mu) / sigma;
+        }
+        // Fehler werden bei critic_huber Standardabweichungen abgeschnitten (Huber): einzelne Fang-Spitzen zaehlen,
+        // dominieren das Lernen aber nicht.
+        nn_bptt(critic, &a->critic_grad[i], count, critic_in, ch0, critic_d, targets, 1.0, a->cfg.critic_huber);
     }
     a->hist_first[i] += count;
 }
 
 static void train_remaining(arena* a, int i){
+    if(a->cfg.ppo) return;   // PPO trainiert rollenweise (ppo_role_update)
     int window = a->tribe_hp[sim_brain_slot(a, i)].bptt_steps;
     while(a->hist_first[i] < a->hist_next[i]){
         int rest = a->hist_next[i] - a->hist_first[i];
@@ -321,6 +344,28 @@ static void train_remaining(arena* a, int i){
 
 // Traegt die Gradienten aller Agenten in die Netze ihrer Sippen ein und macht dort einen Adam-Schritt, sobald
 // die Batch-Groesse der Sippe erreicht ist (flush_all: immer, damit am Epochenende nichts liegen bleibt).
+// PopArt: Ziel-Statistik der Sippe nachfuehren und die Ausgabeschicht des Critics so umrechnen, dass seine
+// Schaetzungen in Return-Einheiten gleich bleiben. Ohne Normierung (Rate 0) bleiben mu = 0, sigma = 1.
+static void update_critic_norm(arena* a, int s){
+    double sum = 0.0, sq = 0.0, n = 0.0;
+    for(int i = 0; i < a->count_agents; i++){
+        if(sim_brain_slot(a, i) != s || a->train_stats[i].norm_n <= 0.0) continue;
+        sum += a->train_stats[i].norm_sum;
+        sq += a->train_stats[i].norm_sq;
+        n += a->train_stats[i].norm_n;
+        a->train_stats[i].norm_sum = a->train_stats[i].norm_sq = a->train_stats[i].norm_n = 0.0;
+    }
+    if(n <= 0.0 || a->cfg.critic_norm_rate <= 0.0) return;
+    double w = 1.0 - pow(1.0 - a->cfg.critic_norm_rate, n);
+    double mu_old = a->critic_mu[s], sigma_old = sim_critic_sigma(a, s);
+    a->critic_mu[s] = (1.0 - w) * a->critic_mu[s] + w * (sum / n);
+    a->critic_nu[s] = (1.0 - w) * a->critic_nu[s] + w * (sq / n);
+    double sigma_new = sim_critic_sigma(a, s);
+    neural_net* c = &a->critics[s];
+    for(int m = 0; m < c->L.memory; m++) NN_W_OUT(&c->L, c, NN_VALUE, m) *= sigma_old / sigma_new;
+    NN_B_OUT(&c->L, c, NN_VALUE) = (sigma_old * NN_B_OUT(&c->L, c, NN_VALUE) + mu_old - a->critic_mu[s]) / sigma_new;
+}
+
 // Nur hier aendern sich die Gewichte. Parallel je Sippe: jede Sippe sammelt die Gradienten ihrer Agenten
 // (jeder Agent gehoert zu genau einer Sippe, es gibt also keine gemeinsamen Schreibzugriffe).
 static void apply_gradients(arena* a, bool flush_all){
@@ -331,6 +376,7 @@ static void apply_gradients(arena* a, bool flush_all){
             if(a->actor_grad[i].g != NULL && a->actor_grad[i].count > 0) adam_collect(&a->actor_adam[s], &a->actor_grad[i]);
             if(a->critic_grad[i].g != NULL && a->critic_grad[i].count > 0) adam_collect(&a->critic_adam[s], &a->critic_grad[i]);
         }
+        update_critic_norm(a, s);
         const tribe_hparams* hp = &a->tribe_hp[s];
         if(flush_all || a->actor_adam[s].batch_count >= hp->adam_batch){
             adam_flush(&a->brains[s], &a->actor_adam[s], hp->actor_lr, hp->adam_beta1, hp->adam_beta2, a->cfg.adam_eps);
@@ -421,12 +467,213 @@ static bool begin_training_epoch(arena* a, int epoch){
     return true;
 }
 
+// ===== PPO =====
+// Jeder Agent sammelt ppo_rollout Steps. Dann rechnet der Critic die Werte des ganzen Rollouts mit seinen
+// aktuellen Gewichten neu, GAE laeuft rueckwaerts ueber das Rollout (Bootstrap mit dem Wert danach), und das Rollout
+// wird ppo_epochs mal trainiert: ein Durchgang je Simulations-Step, damit zwischen den Durchgaengen wirklich ein
+// Adam-Schritt liegt. Der Actor-Gradient ist der geclippte PPO-Gradient: Verhaeltnis r = pi_neu(a) / pi_alt(a)
+// (Gauss mit fester Streuung der Sippe, pi_alt = beim Handeln gespeichertes Mittel); ist r schon ausserhalb von
+// 1 +- ppo_clip in Richtung des Advantage, traegt der Step nichts mehr bei.
+
+// Frische Werte und GAE fuer die Zeilen hist_first .. hist_first + R - 1 (Zeile R, falls vorhanden, fuer den Bootstrap).
+static void ppo_prepare(arena* a, int i, int R){
+    int slot = sim_brain_slot(a, i);
+    const tribe_hparams* hp = &a->tribe_hp[slot];
+    const neural_net* critic = &a->critics[slot];
+    int I = a->layout.input, CI = a->critic_layout.input, CM = a->critic_layout.memory;
+    int t0 = a->hist_first[i];
+    int rows = R + (t0 + R < a->hist_next[i] ? 1 : 0);
+    double* cin = chunk_scratch((size_t)CI + (size_t)rows);
+    double* value = cin + CI;
+    double h[NN_MAX_MEMORY], h_next[NN_MAX_MEMORY], out[NN_NET_OUTPUT];
+    memcpy(h, a->hist_ch + hist_row(a, i, t0) * (size_t)CM, sizeof(double) * (size_t)CM);
+    double mu = a->critic_mu[slot], sigma = sim_critic_sigma(a, slot);
+    for(int k = 0; k < rows; k++){
+        size_t row = hist_row(a, i, t0 + k);
+        memcpy(cin, a->hist_input + row * (size_t)I, sizeof(double) * (size_t)I);
+        memcpy(cin + I, a->hist_h + row * SIM_H_STRIDE, sizeof(double) * (size_t)a->critic_mem_in);
+        nn_step(critic, cin, h, h_next, out);
+        memcpy(h, h_next, sizeof(double) * (size_t)CM);
+        value[k] = mu + sigma * out[NN_VALUE];
+    }
+    agent_train_stats* stats = &a->train_stats[i];
+    double gae = 0.0;
+    for(int k = R - 1; k >= 0; k--){
+        size_t row = hist_row(a, i, t0 + k);
+        bool terminal = a->hist_terminal[row];
+        double v_next = terminal ? 0.0 : (k + 1 < rows ? value[k + 1] : value[k]);
+        if(terminal) gae = 0.0;
+        double delta = a->hist_reward[row] + hp->rl_gamma * v_next - value[k];
+        gae = delta + hp->rl_gamma * hp->gae_lambda * gae;
+        a->hist_ret[row] = gae + value[k];
+        a->hist_adv[row] = gae;
+    }
+    for(int k = 0; k < R; k++){
+        size_t row = hist_row(a, i, t0 + k);
+        double advantage = a->hist_adv[row], target = a->hist_ret[row];
+        stats->value_err2 += (target - value[k]) * (target - value[k]);
+        stats->target_sum += target;
+        stats->target_sq += target * target;
+        stats->value_sum += value[k];
+        stats->adv_abs += fabs(advantage);
+        stats->norm_sum += target;
+        stats->norm_sq += target * target;
+        stats->norm_n += 1.0;
+    }
+    a->ppo_len[i] = R;
+}
+
+// Ein Trainings-Durchgang ueber das Rollout, in BPTT-Fenstern (Actor geclippt, Critic auf die festen Ziele).
+static void ppo_pass_run(arena* a, int i){
+    int slot = sim_brain_slot(a, i);
+    const tribe_hparams* hp = &a->tribe_hp[slot];
+    const neural_net* brain = &a->brains[slot];
+    const neural_net* critic = &a->critics[slot];
+    if(a->actor_grad[i].g == NULL || a->actor_grad[i].size != brain->L.param_count){
+        grad_free(&a->actor_grad[i]);
+        grad_alloc(&a->actor_grad[i], brain->L.param_count);
+    }
+    if(a->critic_grad[i].g == NULL || a->critic_grad[i].size != critic->L.param_count){
+        grad_free(&a->critic_grad[i]);
+        grad_alloc(&a->critic_grad[i], critic->L.param_count);
+    }
+    int I = a->layout.input, CI = a->critic_layout.input, CM = a->critic_layout.memory, M = brain->L.memory;
+    int R = a->ppo_len[i], t0 = a->hist_first[i];
+    int window = hp->bptt_steps;
+    double std = a->agent_action_std[i];
+    double mu = a->critic_mu[slot], sigma = sim_critic_sigma(a, slot);
+    for(int w0 = 0; w0 < R; w0 += window){
+        int count = R - w0 < window ? R - w0 : window;
+        double* inputs = chunk_scratch((size_t)count * (size_t)(I + NN_OUTPUT + 1 + CI + NN_NET_OUTPUT));
+        double* d_output = inputs + (size_t)count * (size_t)I;
+        double* targets = d_output + (size_t)count * NN_OUTPUT;
+        double* critic_in = targets + count;
+        double* critic_d = critic_in + (size_t)count * (size_t)CI;
+        double h[NN_MAX_MEMORY], h_next[NN_MAX_MEMORY], mean_new[NN_OUTPUT];
+        const double* h0 = a->hist_h + hist_row(a, i, t0 + w0) * SIM_H_STRIDE;
+        memcpy(h, h0, sizeof(double) * (size_t)M);
+        for(int k = 0; k < count; k++){
+            size_t row = hist_row(a, i, t0 + w0 + k);
+            double* in = inputs + (size_t)k * (size_t)I;
+            memcpy(in, a->hist_input + row * (size_t)I, sizeof(double) * (size_t)I);
+            nn_step(brain, in, h, h_next, mean_new);   // Mittel der aktuellen Politik
+            memcpy(h, h_next, sizeof(double) * (size_t)M);
+            const double* mean_old = a->hist_mean + row * NN_OUTPUT;
+            const double* action = a->hist_action + row * NN_OUTPUT;
+            double adv = a->hist_adv[row];
+            double* d = d_output + (size_t)k * NN_OUTPUT;
+            double log_ratio = 0.0;
+            for(int o = 0; o < NN_OUTPUT; o++){
+                double dn = action[o] - mean_new[o], dold = action[o] - mean_old[o];
+                log_ratio += std > 0.0 ? -(dn * dn - dold * dold) / (2.0 * std * std) : 0.0;
+            }
+            double ratio = exp(clamp(log_ratio, -20.0, 20.0));
+            bool clipped = (adv > 0.0 && ratio > 1.0 + a->cfg.ppo_clip) || (adv < 0.0 && ratio < 1.0 - a->cfg.ppo_clip);
+            for(int o = 0; o < NN_OUTPUT; o++){
+                double z = std > 0.0 ? clamp((action[o] - mean_new[o]) / std, -hp->action_z_clip, hp->action_z_clip) : 0.0;
+                d[o] = clipped ? 0.0 : -adv * ratio * z;
+            }
+            double radius = sqrt(mean_new[0] * mean_new[0] + mean_new[1] * mean_new[1]);
+            if(radius > 1.0){
+                d[0] += a->cfg.direction_reg * (radius - 1.0) * mean_new[0] / radius;
+                d[1] += a->cfg.direction_reg * (radius - 1.0) * mean_new[1] / radius;
+            }
+            a->train_stats[i].actor_loss += fabs(adv);
+            a->train_stats[i].updates++;
+            double* cin = critic_in + (size_t)k * (size_t)CI;
+            memcpy(cin, in, sizeof(double) * (size_t)I);
+            memcpy(cin + I, a->hist_h + row * SIM_H_STRIDE, sizeof(double) * (size_t)a->critic_mem_in);
+            for(int o = 0; o < NN_NET_OUTPUT; o++) critic_d[(size_t)k * NN_NET_OUTPUT + o] = 0.0;
+            targets[k] = (a->hist_ret[row] - mu) / sigma;
+        }
+        nn_bptt(brain, &a->actor_grad[i], count, inputs, h0, d_output, NULL, 0.0, hp->grad_clip);
+        const double* ch0 = a->hist_ch + hist_row(a, i, t0 + w0) * (size_t)CM;
+        nn_bptt(critic, &a->critic_grad[i], count, critic_in, ch0, critic_d, targets, 1.0, a->cfg.critic_huber);
+    }
+}
+
+// Synchrones PPO-Update einer Rolle (0 = Hunter, 1 = Preys): alle lernenden Agenten der Rolle geben ihre gesammelten
+// Entscheidungen ab (die letzte bleibt als Bootstrap-Zeile fuer das naechste Rollout liegen, ausser bei Tod oder am
+// Epochenende). Frische Critic-Werte + GAE je Agent, Advantage ueber den ganzen Batch normiert, dann ppo_epochs
+// Durchgaenge mit je ppo_minibatches Minibatches (Agenten zufaellig verteilt), nach jedem Minibatch ein Adam-Schritt.
+static void ppo_role_update(arena* a, int group, bool final){
+    int list[MAX_COUNT_AGENTS];
+    int count = 0;
+    for(int i = 0; i < a->count_agents && i < a->hist_agents; i++){
+        if((group == 0) != sim_is_hunter(a, i) || a->agent_frozen[i]) continue;
+        int rows = a->hist_next[i] - a->hist_first[i];
+        if(rows <= 0) continue;
+        bool done = final || a->hist_terminal[hist_row(a, i, a->hist_next[i] - 1)] || (sim_is_prey(a, i) && a->agents[i].tot);
+        int R = done ? rows : rows - 1;
+        if(R <= 0) continue;
+        a->ppo_len[i] = R;
+        list[count++] = i;
+    }
+    a->role_samples[group] = 0;
+    if(count == 0) return;
+
+    #pragma omp parallel for schedule(dynamic, 1) if(count >= 4)
+    for(int k = 0; k < count; k++) ppo_prepare(a, list[k], a->ppo_len[list[k]]);
+    // PopArt-Statistik mit den neuen Zielen, Advantage-Normierung ueber den ganzen Batch
+    int slot_first = group == 0 ? 0 : SIPPEN_MAX;
+    for(int s = slot_first; s < slot_first + SIPPEN_MAX; s++) update_critic_norm(a, s);
+    double sum = 0.0, sq = 0.0, n = 0.0;
+    for(int k = 0; k < count; k++){
+        int i = list[k];
+        for(int t = 0; t < a->ppo_len[i]; t++){
+            double v = a->hist_adv[hist_row(a, i, a->hist_first[i] + t)];
+            sum += v; sq += v * v; n += 1.0;
+        }
+    }
+    double mean = sum / n, sd = sqrt(fmax(sq / n - mean * mean, 1e-12));
+    for(int k = 0; k < count; k++){
+        int i = list[k];
+        for(int t = 0; t < a->ppo_len[i]; t++){
+            size_t row = hist_row(a, i, a->hist_first[i] + t);
+            a->hist_adv[row] = clamp((a->hist_adv[row] - mean) / sd, -a->cfg.advantage_clip, a->cfg.advantage_clip);
+        }
+    }
+
+    int mb_count = a->cfg.ppo_minibatches < count ? a->cfg.ppo_minibatches : count;
+    for(int epoch = 0; epoch < a->cfg.ppo_epochs; epoch++){
+        for(int k = count - 1; k > 0; k--){
+            int j = rand() % (k + 1);
+            int tmp = list[k]; list[k] = list[j]; list[j] = tmp;
+        }
+        for(int mb = 0; mb < mb_count; mb++){
+            int lo = mb * count / mb_count, hi = (mb + 1) * count / mb_count;
+            #pragma omp parallel for schedule(dynamic, 1) if(hi - lo >= 4)
+            for(int k = lo; k < hi; k++) ppo_pass_run(a, list[k]);
+            for(int s = slot_first; s < slot_first + SIPPEN_MAX; s++){
+                bool used = false;
+                for(int k = lo; k < hi; k++){
+                    int i = list[k];
+                    if(sim_brain_slot(a, i) != s) continue;
+                    used = true;
+                    if(a->actor_grad[i].g != NULL) adam_collect(&a->actor_adam[s], &a->actor_grad[i]);
+                    if(a->critic_grad[i].g != NULL) adam_collect(&a->critic_adam[s], &a->critic_grad[i]);
+                }
+                if(!used) continue;
+                const tribe_hparams* hp = &a->tribe_hp[s];
+                adam_flush(&a->brains[s], &a->actor_adam[s], hp->actor_lr, hp->adam_beta1, hp->adam_beta2, a->cfg.adam_eps);
+                adam_flush(&a->critics[s], &a->critic_adam[s], hp->actor_lr, hp->adam_beta1, hp->adam_beta2, a->cfg.adam_eps);
+            }
+        }
+    }
+    for(int k = 0; k < count; k++) a->hist_first[list[k]] += a->ppo_len[list[k]];
+}
+
+// Nach jedem Simulations-Step: Rewards je Agent aufsummieren; ist das Entscheidungs-Intervall des Agenten vorbei
+// (act_timer == 0) oder ist er gestorben, wird ein Uebergang gespeichert (Beobachtung, GRU-Zustaende, Aktion und
+// Wert der letzten Entscheidung + Summe der Rewards seitdem).
 static void record_training_step(arena* a){
     int I = a->layout.input;
     #pragma omp parallel for schedule(dynamic, OMP_CHUNK) if(a->count_agents >= OMP_MIN_AGENTS)
     for(int i = 0; i < a->count_agents; i++){
-        if(!a->step_active[i] || a->agent_frozen[i]) continue;
+        if(!a->step_active[i] || a->agent_frozen[i] || !a->has_decision[i] || i >= a->hist_agents) continue;
+        a->acc_reward[i] += a->step_reward[i] + a->step_shaping[i];
         bool terminal = (sim_is_prey(a, i) && a->agents[i].tot) || a->alive_prey <= 0;
+        if(a->act_timer[i] > 0 && !terminal) continue;
         size_t row = hist_row(a, i, a->hist_next[i]);
         memcpy(a->hist_input + row * (size_t)I, a->step_input + (size_t)i * (size_t)I, sizeof(double) * (size_t)I);
         memcpy(a->hist_h + row * SIM_H_STRIDE, a->step_h_prev + (size_t)i * SIM_H_STRIDE, sizeof(double) * SIM_H_STRIDE);
@@ -435,10 +682,13 @@ static void record_training_step(arena* a){
         a->hist_value[row] = a->step_value[i];
         memcpy(a->hist_ch + row * (size_t)a->critic_layout.memory, a->critic_h_prev + (size_t)i * (size_t)a->critic_layout.memory,
                sizeof(double) * (size_t)a->critic_layout.memory);
-        a->hist_reward[row] = a->step_reward[i] + a->step_shaping[i];
+        a->hist_reward[row] = a->acc_reward[i];
         a->hist_terminal[row] = terminal;
         a->hist_next[i]++;
+        a->acc_reward[i] = 0.0;
+        a->has_decision[i] = !terminal;
 
+        if(a->cfg.ppo) continue;   // PPO: rollenweise, siehe unten
         if(terminal){
             train_remaining(a, i);
         } else {
@@ -446,6 +696,23 @@ static void record_training_step(arena* a){
             const tribe_hparams* hp = &a->tribe_hp[sim_brain_slot(a, i)];
             while(a->hist_next[i] - hp->rl_n_step - a->hist_first[i] >= hp->bptt_steps) train_chunk(a, i, hp->bptt_steps);
         }
+    }
+    if(a->cfg.ppo){
+        // Update einer Rolle, sobald ihr Batch voll ist oder ein Agent sein Rollout-Maximum erreicht hat
+        int samples[2] = {0, 0};
+        bool full[2] = {false, false};
+        for(int i = 0; i < a->count_agents && i < a->hist_agents; i++){
+            if(a->agent_frozen[i]) continue;
+            int g = sim_is_hunter(a, i) ? 0 : 1;
+            int rows = a->hist_next[i] - a->hist_first[i];
+            samples[g] += rows;
+            if(rows >= a->cfg.ppo_rollout) full[g] = true;
+        }
+        for(int g = 0; g < 2; g++){
+            a->role_samples[g] = samples[g];
+            if(samples[g] >= a->cfg.ppo_batch || full[g]) ppo_role_update(a, g, false);
+        }
+        return;
     }
     apply_gradients(a, false);
 }
@@ -550,7 +817,7 @@ static bool evolve_group(arena* a, char group, int agent_first, int count, int s
         int r = rand() % (sippen - replace_count);   // Quelle: eine der nicht ersetzten (besseren) Sippen
         int target = slot_base + order[sippen - 1 - k];
         int source = slot_base + order[r];
-        bool mutate = (k % 2) == 1;
+        bool mutate = true;   // jede Kopie bekommt Gewichtsrauschen: identische Sippen bringen der Suche nichts
         // Sexuelle Fortpflanzung: ein zweiter Elter aus den besseren Sippen, Kind = Mischung beider Netze
         // (bei gleicher Netzform) und der Hyperparameter.
         bool crossed = false;
@@ -568,6 +835,8 @@ static bool evolve_group(arena* a, char group, int agent_first, int count, int s
         adam_copy(&a->actor_adam[target], &a->actor_adam[source]);
         copy_brain(&a->critics[target], &a->critics[source]);   // der Critic gehoert zur Sippe des ersten Elters
         adam_copy(&a->critic_adam[target], &a->critic_adam[source]);
+        a->critic_mu[target] = a->critic_mu[source];
+        a->critic_nu[target] = a->critic_nu[source];
         a->critic_ev[target] = a->critic_ev[source];
         hp_perturb(&a->tribe_hp[target], a->cfg.pbt_perturb);
         if(mutate) mutate_brain(&a->brains[target], a->tribe_hp[target].mutation_strength);
@@ -752,9 +1021,14 @@ static void update_critic_stats(arena* a){
 }
 
 static void end_training_epoch(arena* a, int epoch){
-    #pragma omp parallel for schedule(dynamic, OMP_CHUNK) if(a->count_agents >= OMP_MIN_AGENTS)
-    for(int i = 0; i < a->count_agents; i++){
-        if(!a->agent_frozen[i]) train_remaining(a, i);
+    if(a->cfg.ppo){
+        ppo_role_update(a, 0, true);
+        ppo_role_update(a, 1, true);
+    } else {
+        #pragma omp parallel for schedule(dynamic, OMP_CHUNK) if(a->count_agents >= OMP_MIN_AGENTS)
+        for(int i = 0; i < a->count_agents; i++){
+            if(!a->agent_frozen[i]) train_remaining(a, i);
+        }
     }
     arena_free_history(a);
     apply_gradients(a, true);
@@ -810,6 +1084,8 @@ void arena_init_training(arena* a){
     for(int s = 0; s < 2 * SIPPEN_MAX; s++){
         adam_alloc(&a->actor_adam[s], a->brains[s].L.param_count);
         adam_alloc(&a->critic_adam[s], a->critics[s].L.param_count);
+        a->critic_mu[s] = 0.0;
+        a->critic_nu[s] = 1.0;
         hp_init_tribe(&a->tribe_hp[s], &a->cfg);
         a->critic_ev[s] = 0.0;
     }
@@ -850,4 +1126,58 @@ bool arena_epoch_running(const arena* a){
 void arena_epoch_end(arena* a, int epoch){
     a->last_epoch_steps = a->epoch_step;
     end_training_epoch(a, epoch);
+}
+
+// ===== Vergleich und Austausch zwischen Arenen (PBT ueber Arenen, Benchmarks) =====
+
+// Benchmark gegen feste Gegner (keine Lernschritte, keine Teilung, ohne Explorationsrauschen): mittlerer Anteil
+// lebender Preys ueber max_steps_per_epoch Steps, gemittelt ueber episodes Durchlaeufe mit festen Seeds.
+// scripted_group: 0 = Hunter nach Regel (misst die Preys), 1 = Preys nach Regel (misst die Hunter).
+double arena_benchmark(arena* a, int scripted_group, int episodes){
+    int split = a->cfg.prey_split_steps;
+    a->cfg.prey_split_steps = 0;
+    a->scripted[scripted_group] = true;
+    double total = 0.0;
+    for(int ep = 0; ep < episodes; ep++){
+        srand(1000 + ep);
+        reset_simulation(a);
+        for(int i = 0; i < a->count_agents; i++){
+            a->agents[i].brain = &a->brains[sim_brain_slot(a, i)];
+            a->agent_action_std[i] = 0.0;
+            a->agent_frozen[i] = true;   // kein Critic, keine Aufzeichnung
+        }
+        double alive = 0.0;
+        for(int t = 0; t < a->cfg.max_steps_per_epoch; t++){
+            if(a->alive_prey > 0) simulation_step(a);
+            alive += (double)a->alive_prey / (double)a->initial_prey_count;
+        }
+        total += alive / (double)a->cfg.max_steps_per_epoch;
+    }
+    for(int i = 0; i < MAX_COUNT_AGENTS; i++) a->agent_frozen[i] = false;
+    a->scripted[scripted_group] = false;
+    a->cfg.prey_split_steps = split;
+    a->count_agents = a->count_agents_base;
+    return total / (double)episodes;
+}
+
+// Uebernimmt fuer eine Rolle (0 = Hunter, 1 = Preys) alles Gelernte von src: Netze, Critics, Adam-Zustaende,
+// PopArt-Statistik und Hyperparameter aller Sippen-Plaetze der Rolle.
+void arena_copy_role(arena* dst, const arena* src, int group){
+    int first = group == 0 ? 0 : SIPPEN_MAX;
+    for(int s = first; s < first + SIPPEN_MAX; s++){
+        copy_brain(&dst->brains[s], &src->brains[s]);
+        copy_brain(&dst->critics[s], &src->critics[s]);
+        adam_copy(&dst->actor_adam[s], &src->actor_adam[s]);
+        adam_copy(&dst->critic_adam[s], &src->critic_adam[s]);
+        dst->critic_mu[s] = src->critic_mu[s];
+        dst->critic_nu[s] = src->critic_nu[s];
+        dst->tribe_hp[s] = src->tribe_hp[s];
+    }
+}
+
+// PBT-Explore fuer eine Rolle: jeder Hyperparameter x/: pbt_perturb (wie bei den Sippen).
+void arena_perturb_role(arena* a, int group){
+    int first = group == 0 ? 0 : SIPPEN_MAX;
+    for(int s = first; s < first + SIPPEN_MAX; s++) hp_perturb(&a->tribe_hp[s], a->cfg.pbt_perturb);
+    update_hp_metrics(a);
 }

@@ -22,7 +22,7 @@ Describes the current code (`Training.c`, `Simulation.c`, `NeuralLogic.c`). The 
 
 ## Simulation step
 
-- **Observation (26 inputs):** 5 neighbour slots x (closeness vector x/y, velocity x/y), 4 wall distances, own velocity x/y. (The 4 memory inputs are gone; memory is the GRU state.) In **Everything-Mode** (`everything_mode`, restart) the neighbour slots are replaced by `agent_input_cap` fixed slots, one per agent index (hunters first, then preys), same 4 values each, closeness normalised by the arena diagonal instead of the sight radius (no sight limit); dead/self/unborn slots are zero. The cap also bounds `count_agents` and prey splitting. Wall/velocity tail unchanged, at offset `4 x cap`. Hunters see 3 preys and 2 hunters, preys 2 hunters and (team mode) 3 preys, chosen as the nearest visible ones but kept in **sticky slots**: an agent that stays among the chosen keeps its slot, newcomers fill free slots (nearest first). So a slot means the same animal while it stays in view, which the GRU needs to follow individuals. Sight radius: `SIGHT_RADIUS` for preys, `SIGHT_RADIUS` x `HUNTER_SIGHT_FACTOR` (default 1.2, set in the start-up window) for hunters. Wall distances use the own radius too. Closeness vector = unit direction to the neighbour x (1 - distance / own sight radius), so a neighbour at the edge of sight looks like an empty slot. Neighbour velocities are absolute, not relative to the own velocity (see "What was wrong", point 4).
+- **Observation (134 inputs):** `NN_NEIGHBOURS` = 32 neighbour slots x (closeness vector x/y, velocity x/y), 4 wall distances, own velocity x/y. (The 4 memory inputs are gone; memory is the GRU state.) In **Everything-Mode** (`everything_mode`, restart) the neighbour slots are replaced by `agent_input_cap` fixed slots, one per agent index (hunters first, then preys), same 4 values each, closeness normalised by the arena diagonal instead of the sight radius (no sight limit); dead/self/unborn slots are zero. The cap also bounds `count_agents` and prey splitting. Wall/velocity tail unchanged, at offset `4 x cap`. Hunters see up to 27 preys (slots 0-26) and 5 other hunters (27-31); preys see up to 5 hunters (0-4) and 27 fellow preys (5-31), always (the old team switch is gone). Within each range the nearest visible ones, sorted by distance. With `sticky_slots` (off by default) a neighbour that stays among the chosen keeps its slot instead. Sight radius: `SIGHT_RADIUS` for preys, `SIGHT_RADIUS` x `HUNTER_SIGHT_FACTOR` (default 1.2, set in the start-up window) for hunters. Wall distances use the own radius too. Closeness vector = unit direction to the neighbour x (1 - distance / own sight radius), so a neighbour at the edge of sight looks like an empty slot. Neighbour velocities are absolute, not relative to the own velocity (see "What was wrong", point 4).
 - **Action (2 tanh outputs):** wish velocity x/y (length clipped to 1 = top speed). Executed action = mean + Gaussian noise with the std of the agent's tribe (or of the HOF champion), clamped.
 - **Inertia:** per step the velocity moves towards the wish velocity by at most `AGILITY` x top speed (`HUNTER_AGILITY` 0.2, `PREY_AGILITY` 0.7). Hunters are faster (default 600 vs 500) but turn in wide curves at full speed; preys are slower but can dodge. Hitting a wall removes the velocity component into the wall.
 - **Prey splitting:** a prey that no hunter has seen for `PREY_SPLIT_STEPS` steps (default 150, runtime setting `prey_split_steps`, 0 = off; "seen" uses the hunter sight radius) multiplies while fewer than "Max. Agenten" (`agent_input_cap`) agents are alive, in every mode. The child takes the slot of a dead clone whose history is already trained, otherwise it is appended; start slots are never reused. It appears 2 body radii away and inherits velocity, GRU state, advantage scale and tribe, and acts with the tribe net (no private mutated copy any more: its experience must come from the net it trains, otherwise the gradient is wrong). At the epoch end `COUNT_AGENTS` returns to `COUNT_AGENTS_BASE`; the clones are gone. Clones train their tribe's network like everyone else; fitness and evolution are computed for the original agents only, but each original is credited with all its descendants (see Fitness). Catch rate = caught / (initial + born); the console line shows "Geboren". Exponential growth hits the cap quickly if hunters lose sight of preys (in a test with 100 agents it took about 500 steps), so a smaller base count or a larger split time may be needed.
@@ -66,12 +66,68 @@ The **score** of an agent is the sum of these rewards over the epoch.
 
 The shared-net critic hurt the hunters most (hunter critic explained variance only ~0.2; its loss shares encoder and GRU with the actor). Sticky slots hurt without critic: "slot 0 = nearest prey" is a very useful simplification. Without the critic the advantage is the n-step return (no bootstrap) minus a running mean per agent, as before.
 
+Note: single-seed results vary a lot (the same configuration as "off / by distance" scored 0.132 on another run), so the table above is only a hint.
+
+Second test (separate critic with PopArt normalisation, 32 neighbour slots, 5 hunters as fast as the preys at 550 but more agile, team share 0.5, 2 seeds x 200 epochs; scripted vs. scripted: 0.50):
+
+| critic | hunter benchmark (seed 1 / 2) | prey benchmark | catch rate last 50 epochs |
+|---|---|---|---|
+| off | 0.066 / 0.135 | 0.203 / 0.456 | 69.7% / 43.1% |
+| on | 0.008 / 0.049 | 0.145 / 0.314 | 38.4% / 43.9% |
+
+The critic is still worse for both groups in both seeds and costs ~40% more time. PopArt raised the hunter critic's mean explained variance from 0.24 to 0.36, but it still cannot predict catch bursts; part of a catch's reward (rarity bonus, first-contact bonus) depends on things the hunter does not observe.
+
+Third test (bonuses off: rarity, first contact and assist = 0; otherwise as the second test; 2 seeds x 150 epochs):
+
+| training | hunter benchmark (seed 1 / 2) | prey benchmark | catch rate last 50 epochs | critic explained variance hunters / preys | time |
+|---|---|---|---|---|---|
+| critic, online | 0.220 / 0.001 | 0.159 / 0.268 | 56% / 52% | 0.35-0.45 / 0.51-0.64 | ~620 s |
+| PPO | 0.004 / 0.000 | 0.164 / 0.151 | 42% / 31% | 0.57-0.75 / 0.83-0.87 | ~1160 s |
+
+PPO makes the critic work (fresh values over whole rollouts), but in 150 epochs the policies did not learn better and it costs about twice the time. The hunter benchmark is very noisy (0.22 vs 0.001 between seeds of the same setup).
+
+Fourth test (bonuses 0 everywhere; 5 hunters vs. 10 preys at 550, agility 0.7/0.3, split 50, cap 100, net 32x2 GRU 16; 150 epochs; scripted vs. scripted 0.50 without and 0.42 with action repeat). "Old" = decision every step, tribes with PBT inside the arena (1 hunter / 1 prey per tribe), online policy gradient, shaping 0.5, catch share 0.5. "New" = action repeat 8, one net per role in a single arena (no selection), synchronous PPO with critic, shaping 0, team reward.
+
+| setup | seeds | hunter benchmark | prey benchmark | catch rate last 50 | time |
+|---|---|---|---|---|---|
+| old | 1 / 2 | 0.000 / 0.210 | 0.368 / 0.275 | 36% / 81% | ~350 s |
+| new | 1 / 2 | 0.000 / 0.000 | 0.119 / 0.140 | 6% / 7% | ~280 s |
+| new + shaping 0.5 | 1 / 2 | 0.000 / 0.000 | 0.107 / 0.122 | 17% / 11% | ~135 s |
+| new + shaping, 400 epochs | 1 | 0.000 | 0.113 | 5% | 403 s |
+| new + shaping, without PPO | 1 | 0.000 | 0.136 | 31% | 62 s |
+| new + shaping, without action repeat | 1 | 0.000 | 0.175 | 27% | 1034 s |
+
+All new variants are weaker, with or without PPO, action repeat or shaping, and more epochs do not help. What they share is one net per role without any selection. The tribe PBT inside the arena did real work, especially for the preys, whose RL signal is sparse (+0.001 per step, -1 on death). Therefore `role_shared_nets` is off by default; PPO and action repeat also run with tribes. Fifth test, exploration arena: 600 x 600 (sight 120 / 144 stays, so most of the map is out of view and preys proliferate unseen), hunters 700 vs. preys 550, agility 0.7 / 0.3, 4000 steps per epoch, 5 hunters + 10 preys, split 50, cap 100, bonuses 0, 150 epochs. Scripted vs. scripted: hunters 0.71.
+
+| setup | hunter benchmark | prey benchmark | catch rate last 50 | preys born per epoch | time |
+|---|---|---|---|---|---|
+| old (seed 1 / 2) | 0.172 / 0.166 | 0.224 / 0.251 | 58% / 67% | ~200 | ~1050 s |
+| new, one net per role, PBT over 4 arenas (seed 1) | 0.000 in all 4 arenas | 0.178-0.207 | - | - | 2389 s |
+
+The old setup works well here (hunters catch, preys regrow at ~200 births per epoch). With the new setup the hunters of all four arenas never caught a scripted prey, so their fitness was always tied at 0 and PBT had nothing to select. In every new variant so far the hunters failed this way; what all of them share are the hunter team reward and one shared hunter net. Most likely cause: with 5 hunters sharing every reward, a single hunter's action barely changes its own return (credit assignment), and the shared net removed the selection that kept good individual hunters. Not yet isolated.
+
+Sixth test, same arena, old setup (tribes, individual rewards, shaping 0.5) plus the new pieces, seed 1, 150 epochs:
+
+| setup | hunter benchmark | prey benchmark | catch rate last 50 | preys born | time |
+|---|---|---|---|---|---|
+| old (seed 1 / 2, fifth test) | 0.172 / 0.166 | 0.224 / 0.251 | 58% / 67% | ~200 | ~1050 s |
+| old + action repeat 8 | 0.017 | 0.234 | 48% | 183 | 159 s |
+| old + action repeat 8 + PPO | 0.000 | 0.169 | 39% | 146 | 538 s |
+
+PPO is worse for both roles and slower; it stays available but is off by default. Action repeat keeps the preys as good and is 6.6x faster, but the hunters are clearly weaker per epoch (coarser steering in the final approach). Default back to 1; open question: action repeat with ~1000 epochs (same compute as 150 old epochs).
+
 ## Training step
 
 - **History:** every learning agent stores input, GRU state before the step, mean, action, reward and terminal flag in a ring buffer (`hist_*`, capacity = largest `rl_n_step + bptt_steps + 1` of all tribes).
 - **Advantage (GAE):** step t is ready once its `rl_n_step` rewards and the value after them are in. delta_k = r_k + gamma V(k+1) - V(k) (V = 0 after a terminal step: prey caught or all caught), A_t = sum over at most `rl_n_step` steps of (gamma lambda)^k delta_(t+k). The critic bootstraps everything beyond, so the horizon is about 1/(1-gamma), not n. The step limit is not terminal: at the epoch end the last step without successor uses V(k) for V(k+1).
 - **Trust in the critic** is set by lambda alone (mutated by PBT): lambda near 1 = mostly real rewards, lower = more bootstrap. There is no warm-up switch (a first version had one; hunter critics rarely passed it and then trained on ~50-step real returns, which are very noisy). Explained variance per tribe (`critic_ev`) is only displayed (dashboard chart "Critic-Qualitaet").
-- **Critic loss:** 1/2 (V - (A_t + V(t)))^2, own BPTT pass over the same window from the critic's stored GRU state (`hist_ch`).
+- **Critic loss:** own BPTT pass over the same window from the critic's stored GRU state (`hist_ch`), on **normalised** targets (PopArt per tribe: running mean `critic_mu` and second moment `critic_nu` with rate `critic_norm_rate` per sample; V = mu + sigma x output; when mu/sigma move, the value output layer is rescaled so V stays the same). Errors are clipped at `critic_huber` standard deviations. Reason: hunter returns are heavy-tailed (each catch up to ~4, spread jumps from ~0.2 to 2-6 when catches cluster); with plain squared error those few spikes dominated and the critic kept chasing the drifting scale.
+- **PPO (`ppo`, default off, implies the critic), synchronous per role:** every learning agent of a role collects decisions; as soon as the role has `ppo_batch` (2048) decisions or one agent has `ppo_rollout` (128), the role is updated: the critic recomputes the values of each agent's rollout from its stored GRU state, GAE (gamma, lambda) runs backwards over each rollout (the last decision stays as bootstrap row unless the agent died or the epoch ended), advantages are normalised over the whole batch (mean/std, clipped to +-`advantage_clip`), then `ppo_epochs` (4) passes over the batch, each split into `ppo_minibatches` (4) minibatches of agents, with one Adam step per minibatch (actor: clipped surrogate with ratio pi_new/pi_old for the fixed-std Gaussian, `ppo_clip` 0.2; critic: normalised targets, Huber). At the epoch end both roles are updated with everything left.
+- **Action repeat (`action_repeat`, default 1, i.e. off):** with k > 1 an agent decides every 8 simulation steps and holds the action; the rewards of those steps are summed into one transition. GRU, gamma, GAE and BPTT therefore work on decisions: gamma 0.99 reaches ~800 steps (~440 units at speed 550), a BPTT window of 8 covers 64 steps. Before, an 8-step horizon covered ~4.4 units of movement, far less than any pursuit or search takes.
+- **One net per role (`role_shared_nets`, default off):** all hunters share one actor (and critic), all preys another; no tribes and no PBT inside the arena (the hall of fame and anchor tests stay). Meant for PBT across arenas (below); in a single arena it removes all selection, which made both roles clearly weaker in the test below.
+- **PBT across arenas (`pop_size` > 1, Model/Population.c, headless only so far):** `pop_size` independent arenas, each with its own nets and hyperparameters (start values spread like the tribes before). Every `pop_every` epochs every arena is measured per role against scripted opponents (noise-free, 3 episodes, `arena_benchmark`); the weakest `pop_fraction` arenas take over that role (actor, critic, Adam, PopArt, hyperparameters) from a random one of the best if it is better, then perturb the hyperparameters. Hunters and preys are selected separately.
+- **Hunter team reward (`hunter_team_reward`, default on):** every hunter gets `catch_reward` when any hunter catches (like the team rewards in hide-and-seek), so cutting off and driving pays as much as catching. Off: only hunters that see the prey at the catch get `catch_team_share` x `catch_reward`.
+- **Defaults changed (December 2026):** shaping 0 (it rewarded greedy pursuit of the nearest opponent and does not cancel out with truncated returns), rarity / first-contact / assist bonus 0 (they depend on state the agents cannot observe).
 - **Normalisation:** A / running RMS per agent, clipped to +-`advantage_clip`.
 - **Policy gradient:** output gradient `-A x z` with `z = (action - mean) / std` clipped to +-`action_z_clip`.
 - **BPTT:** ready steps are trained in windows of `bptt_steps`: starting from the stored GRU state before the first step, the window is recomputed with the current weights and the gradient flows back through the GRU across the whole window. Memory that pays off within a window can be learned; longer-range dependencies are cut at the window border.
@@ -82,7 +138,7 @@ The shared-net critic hurt the hunters most (hunter critic explained variance on
 ## PBT details
 
 - **Start values:** each tribe draws every hyperparameter log-uniformly from [value / `pbt_init_spread`, value x `pbt_init_spread`] around the "(PBT-Start)" value of the config (spread 2 by default). Values near 1 (gamma, Adam betas) are drawn and mutated on the scale of 1 - value.
-- **Explore:** after a copy, every hyperparameter of the copy is multiplied or divided by `pbt_perturb` (1.25). Integers (n-step, BPTT window, batch) move by at least 1. Every second copy additionally gets uniform weight noise of its tribe's `mutation_strength`.
+- **Explore:** after a copy, every hyperparameter of the copy is multiplied or divided by `pbt_perturb` (1.25). Integers (n-step, BPTT window, batch) move by at least 1. Every copy additionally gets uniform weight noise of its tribe's `mutation_strength` (identical tribes add nothing to the search).
 - **Bounds:** learning rate 1e-6..0.1, beta1 0..0.999, beta2 0.9..0.99999, gamma 0.5..0.9999, std 0.01..1, grad clip 0.1..100, advantage EMA 1e-5..0.1, z-clip 0.5..10, mutation 1e-5..0.1, batch 8..512, GAE window 1..`PBT_N_STEP_MAX` (128), lambda 0..0.999, BPTT 1..`PBT_BPTT_MAX` (32).
 - `pbt_log.csv` in the session folder lists the hyperparameters of all tribes of a group after each generation with replacements.
 

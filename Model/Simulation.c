@@ -121,78 +121,73 @@ static double closest_approach_in_step(const arena* a, int hunter, int prey){
 }
 
 // Sortiert other mit Abstand d in die Slots first..last (aufsteigend nach Abstand) ein.
-static void insert_nearest(int nearest[5], double nearest_dist[5], int first, int last, int other, double d){
-    for(int k = first; k <= last; k++){
-        if(d < nearest_dist[k]){
-            for(int s = last; s > k; s--){
-                nearest_dist[s] = nearest_dist[s - 1];
-                nearest[s] = nearest[s - 1];
-            }
-            nearest_dist[k] = d;
-            nearest[k] = other;
-            return;
-        }
+static void insert_nearest(int nearest[], double nearest_dist[], int first, int last, int other, double d){
+    if(d >= nearest_dist[last]) return;
+    int k = last;
+    while(k > first && nearest_dist[k - 1] > d){
+        nearest_dist[k] = nearest_dist[k - 1];
+        nearest[k] = nearest[k - 1];
+        k--;
+    }
+    nearest_dist[k] = d;
+    nearest[k] = other;
+}
+
+// Slot-Bereiche je Kategorie: Hunter sehen Preys in 0..26 und Kollegen in 27..31,
+// Preys sehen Hunter in 0..4 und Teammates in 5..31. Innerhalb eines Bereichs nach Abstand sortiert.
+static void slot_ranges(const arena* a, int index, int ranges[2][2]){
+    if(sim_is_hunter(a, index)){
+        ranges[0][0] = 0; ranges[0][1] = NN_NEIGHBOURS - NN_SLOT_HUNTERS - 1;            // Preys
+        ranges[1][0] = NN_NEIGHBOURS - NN_SLOT_HUNTERS; ranges[1][1] = NN_NEIGHBOURS - 1; // Kollegen
+    } else {
+        ranges[0][0] = 0; ranges[0][1] = NN_SLOT_HUNTERS - 1;                              // Hunter
+        ranges[1][0] = NN_SLOT_HUNTERS; ranges[1][1] = NN_NEIGHBOURS - 1;                  // Teammates
     }
 }
 
-// Die Nachbarn, die das Netz sehen soll: Hunter = 3 naechste Preys + 2 naechste Hunter-Kollegen,
-// Prey = 2 naechste Hunter + (nur Team-Modus) 3 naechste Teammates.
-static void nearest_visible(const arena* a, const agent state[], int index, int idx[5], double dist[5]){
+// Die sichtbaren Nachbarn, die das Netz sehen soll, je Kategorie die naechsten.
+static void nearest_visible(const arena* a, const agent state[], int index, int idx[NN_NEIGHBOURS], double dist[NN_NEIGHBOURS]){
     double sight = sim_sight_radius(a, index);
-    for(int k = 0; k < 5; k++){
+    for(int k = 0; k < NN_NEIGHBOURS; k++){
         idx[k] = -1;
         dist[k] = 1e30;
     }
-    if(sim_is_hunter(a, index)){
-        // Slots 0-2: 3 naechste Preys
-        for(int i = a->cfg.hunter_count; i < a->count_agents; i++){
-            if(state[i].tot) continue;
-            double d = distance_agents_in_state(state, index, i);
-            if(d <= sight && !cave_hidden(a, state, index, i)) insert_nearest(idx, dist, 0, 2, i, d);
-        }
-        // Slots 3-4: 2 naechste Hunter-Kollegen
-        for(int h = 0; h < a->cfg.hunter_count; h++){
-            if(h == index) continue;
-            double d = distance_agents_in_state(state, index, h);
-            if(d <= sight && !cave_hidden(a, state, index, h)) insert_nearest(idx, dist, 3, 4, h, d);
-        }
-    } else {
-        // Slots 0-1: 2 naechste Hunter
-        for(int h = 0; h < a->cfg.hunter_count; h++){
-            double d = distance_agents_in_state(state, index, h);
-            if(d <= sight && !cave_hidden(a, state, index, h)) insert_nearest(idx, dist, 0, 1, h, d);
-        }
-        // Slots 2-4: 3 naechste Teammates (nur im Team-Modus)
-        if(a->cfg.preys_are_team){
-            for(int i = a->cfg.hunter_count; i < a->count_agents; i++){
-                if(i == index || state[i].tot) continue;
-                double d = distance_agents_in_state(state, index, i);
-                if(d <= sight && !cave_hidden(a, state, index, i)) insert_nearest(idx, dist, 2, 4, i, d);
-            }
-        }
+    int r[2][2];
+    slot_ranges(a, index, r);
+    bool hunter = sim_is_hunter(a, index);
+    // Hunter in ihren Bereich (bei Huntern: Bereich 1, bei Preys: Bereich 0)
+    int hr = hunter ? 1 : 0;
+    for(int h = 0; h < a->cfg.hunter_count; h++){
+        if(h == index) continue;
+        double d = distance_agents_in_state(state, index, h);
+        if(d <= sight && !cave_hidden(a, state, index, h)) insert_nearest(idx, dist, r[hr][0], r[hr][1], h, d);
+    }
+    // Preys in den anderen Bereich
+    int pr = 1 - hr;
+    for(int i = a->cfg.hunter_count; i < a->count_agents; i++){
+        if(i == index || state[i].tot) continue;
+        double d = distance_agents_in_state(state, index, i);
+        if(d <= sight && !cave_hidden(a, state, index, i)) insert_nearest(idx, dist, r[pr][0], r[pr][1], i, d);
     }
 }
 
-// Feste Slots: die Auswahl (die naechsten sichtbaren je Kategorie) kommt aus nearest_visible, aber wer schon in
-// einem Slot steht und weiter ausgewaehlt ist, behaelt ihn. Neue fuellen freie Slots der Kategorie (naechster
-// zuerst). Slot k meint so dasselbe Tier, solange es zu den Ausgewaehlten gehoert; das GRU kann ihm folgen.
-// Kategorien: Hunter 0-2 Preys, 3-4 Kollegen; Prey 0-1 Hunter, 2-4 Teammates.
+// Mit sticky_slots behaelt ein Nachbar, der ausgewaehlt bleibt, seinen Slot; Neue fuellen freie Slots ihrer
+// Kategorie (naechster zuerst). Ohne: Slots einfach nach Abstand (Standard, hat sich im Test besser bewaehrt).
 static void update_slots(arena* a, const agent state[], int index){
-    int pick[5];
-    double pick_dist[5];
+    int pick[NN_NEIGHBOURS];
+    double pick_dist[NN_NEIGHBOURS];
     nearest_visible(a, state, index, pick, pick_dist);
     int* slot = a->slot_agent[index];
-    if(!a->cfg.sticky_slots){   // Vergleich: Slots einfach nach Abstand sortiert
-        for(int k = 0; k < 5; k++) slot[k] = pick[k];
+    if(!a->cfg.sticky_slots){
+        for(int k = 0; k < NN_NEIGHBOURS; k++) slot[k] = pick[k];
         return;
     }
     int ranges[2][2];
-    if(sim_is_hunter(a, index)){ ranges[0][0] = 0; ranges[0][1] = 2; ranges[1][0] = 3; ranges[1][1] = 4; }
-    else { ranges[0][0] = 0; ranges[0][1] = 1; ranges[1][0] = 2; ranges[1][1] = 4; }
+    slot_ranges(a, index, ranges);
     for(int c = 0; c < 2; c++){
         int first = ranges[c][0], last = ranges[c][1];
-        int next[5];
-        bool used[5] = {false};
+        int next[NN_NEIGHBOURS];
+        bool used[NN_NEIGHBOURS] = {false};
         for(int k = first; k <= last; k++){
             next[k] = -1;
             for(int q = first; q <= last; q++){
@@ -203,7 +198,7 @@ static void update_slots(arena* a, const agent state[], int index){
                 }
             }
         }
-        for(int q = first; q <= last; q++){   // pick ist nach Abstand sortiert
+        for(int q = first; q <= last; q++){
             if(used[q] || pick[q] < 0) continue;
             for(int k = first; k <= last; k++){
                 if(next[k] < 0){
@@ -225,9 +220,9 @@ void sim_update_slots(arena* a){
     }
 }
 
-int sim_visible_neighbours(const arena* a, const agent state[], int index, int idx[5], double dist[5]){
+int sim_visible_neighbours(const arena* a, const agent state[], int index, int idx[NN_NEIGHBOURS], double dist[NN_NEIGHBOURS]){
     int count = 0;
-    for(int k = 0; k < 5; k++){
+    for(int k = 0; k < NN_NEIGHBOURS; k++){
         int o = a->slot_agent[index][k];
         if(o >= 0 && o < a->count_agents && !(sim_is_prey(a, o) && state[o].tot)){
             idx[k] = o;
@@ -266,16 +261,16 @@ static void fill_obs(const arena* a, const agent state[], int index, double inpu
         }
         input_index = a->cfg.agent_input_cap * 4;
     } else {
-    int nearest[5];
-    double nearest_dist[5];
+    int nearest[NN_NEIGHBOURS];
+    double nearest_dist[NN_NEIGHBOURS];
     sim_visible_neighbours(a, state, index, nearest, nearest_dist);
 
-    // Inputs 0-19: 5 Nachbarn x 4 Werte. Naehe-Vektor = Richtung zum Nachbarn x (1 - Abstand / Sichtweite):
+    // NN_NEIGHBOURS Nachbarn x 4 Werte. Naehe-Vektor = Richtung zum Nachbarn x (1 - Abstand / Sichtweite):
     // am Rand des Sichtbereichs 0, genau wie ein leerer Slot. Dazu die Geschwindigkeit des Nachbarn; nur daran ist
     // in einem einzelnen Bild zu erkennen, ob er naeher kommt oder sich entfernt. Bewusst nicht relativ zur eigenen
     // Geschwindigkeit: in der steckt das eigene Explorationsrauschen des letzten Steps, und ueber alle Slots
     // verteilt lernt das Netz damit vor allem, die eigene Bewegung fortzusetzen (geradeaus bis in die Wand).
-    for(int k = 0; k < 5; k++){
+    for(int k = 0; k < NN_NEIGHBOURS; k++){
         int other = nearest[k];
         if(other >= 0){
             double d = nearest_dist[k];
@@ -391,6 +386,10 @@ void reset_simulation(arena* a){
     memset(a->hist_first, 0, sizeof(a->hist_first));
     memset(a->hist_next, 0, sizeof(a->hist_next));
     a->potential_valid = false;
+    memset(a->act_timer, 0, sizeof(a->act_timer));
+    memset(a->has_decision, 0, sizeof(a->has_decision));
+    memset(a->acc_reward, 0, sizeof(a->acc_reward));
+    a->role_samples[0] = a->role_samples[1] = 0;
     memset(a->unseen_steps, 0, sizeof(a->unseen_steps));
     memset(a->slot_agent, 0xff, sizeof(a->slot_agent));   // -1 = leer
 }
@@ -445,6 +444,9 @@ void simulation_step(arena* a){
         if(sim_is_prey(a, i) && a->agents[i].tot) continue;
 
         double* step_in = a->step_input + (size_t)i * (size_t)a->layout.input;
+        if(a->act_timer[i] <= 0){
+        a->act_timer[i] = a->cfg.action_repeat;
+        a->has_decision[i] = true;
         fill_input_for_agent_from_state(a, a->previous_agents, i, step_in);
         // GRU: der Zustand vor dem Step wird fuer BPTT gemerkt, agent_h bekommt den neuen.
         double* h = a->agent_h + (size_t)i * SIM_H_STRIDE;
@@ -462,13 +464,15 @@ void simulation_step(arena* a){
             double* ch_prev = a->critic_h_prev + (size_t)i * CM;
             memcpy(ch_prev, ch, sizeof(double) * (size_t)CM);
             double cout[NN_NET_OUTPUT];
-            nn_step(&a->critics[sim_brain_slot(a, i)], cin, ch_prev, ch, cout);
-            a->step_value[i] = cout[NN_VALUE];
+            int cs = sim_brain_slot(a, i);
+            nn_step(&a->critics[cs], cin, ch_prev, ch, cout);
+            a->step_value[i] = a->critic_mu[cs] + sim_critic_sigma(a, cs) * cout[NN_VALUE];
         }
         double noise[NN_OUTPUT];
         rng_normal_fill(&a->agent_rng[i], noise, NN_OUTPUT, a->agent_action_std[i]);
         for(int o = 0; o < NN_OUTPUT; o++) a->step_action[i][o] = clamp(a->step_mean[i][o] + noise[o], -1.0, 1.0);
         if(a->scripted[sim_is_hunter(a, i) ? 0 : 1]) scripted_action(a, i, a->step_mean[i], a->step_action[i]);
+        }
         a->step_active[i] = true;
         a->step_reward[i] = sim_is_hunter(a, i) ? -a->cfg.step_reward : a->cfg.step_reward;
 
@@ -582,6 +586,18 @@ void simulation_step(arena* a){
         // Hunter: Grundwert + Seltenheitsbonus + Sichtkontakte anderer Hunter + Direktfang beim ersten Sichtkontakt
         a->step_reward[h] += a->cfg.catch_reward + a->cfg.rarity_bonus * rarity + a->cfg.assist_bonus * (double)contacts_others
                         + (first_contact ? a->cfg.first_contact_bonus : 0.0);
+        // Teamreward: jeder Hunter bekommt den Grundwert, egal wer faengt (Abschneiden und Treiben lohnt sich
+        // genauso wie selbst fangen). Sonst Teamanteil: nur Hunter, die das Prey im Moment des Fangs sehen.
+        if(a->cfg.hunter_team_reward){
+            for(int j = 0; j < a->cfg.hunter_count; j++){
+                if(j != h) a->step_reward[j] += a->cfg.catch_reward;
+            }
+        } else if(a->cfg.catch_team_share > 0.0){
+            for(int j = 0; j < a->cfg.hunter_count; j++){
+                if(j == h) continue;
+                if(sim_can_see(a, a->agents, j, i, distance_agents(a, j, i))) a->step_reward[j] += a->cfg.catch_team_share * a->cfg.catch_reward;
+            }
+        }
         // Prey (umgekehrtes Schema): frueh gefangen und beim ersten Kontakt gefangen kostet mehr. Sichtkontakte
         // zaehlen fuer das Prey nicht: sonst lohnt es sich, in den Sichtbereich moeglichst vieler Hunter zu laufen.
         a->step_reward[i] -= a->cfg.catch_reward + a->cfg.rarity_bonus * (1.0 - rarity) + (first_contact ? a->cfg.first_contact_bonus : 0.0);
@@ -629,7 +645,7 @@ void simulation_step(arena* a){
                 }
             }
             if(child < 0){
-                if(a->count_agents >= sim_buffer_limit(a)) break;
+                if(a->count_agents >= sim_buffer_limit(a) || (a->hist_capacity > 0 && a->count_agents >= a->hist_agents)) break;
                 child = a->count_agents++;
             }
             int parent = partner >= 0 && rand01() < 0.5 ? partner : p;   // Sippe, Netz und Exploration
@@ -644,12 +660,15 @@ void simulation_step(arena* a){
             a->lineage_offspring[a->agent_lineage[p]]++;
             a->agent_frozen[child] = a->agent_frozen[parent];
             a->agent_action_std[child] = a->agent_action_std[parent];
-            for(int k = 0; k < 5; k++) a->slot_agent[child][k] = -1;
+            for(int k = 0; k < NN_NEIGHBOURS; k++) a->slot_agent[child][k] = -1;
             a->advantage_scale[child] = a->advantage_scale[p];
             memcpy(a->agent_h + (size_t)child * SIM_H_STRIDE, a->agent_h + (size_t)p * SIM_H_STRIDE, sizeof(double) * SIM_H_STRIDE);
             memcpy(a->critic_h + (size_t)child * a->critic_layout.memory, a->critic_h + (size_t)p * a->critic_layout.memory,
                    sizeof(double) * (size_t)a->critic_layout.memory);
             a->hist_first[child] = 0;
+            a->act_timer[child] = 0;
+            a->has_decision[child] = false;
+            a->acc_reward[child] = 0.0;
             a->hist_next[child] = 0;
             a->step_active[child] = false;
             a->eaten[child] = false;
@@ -679,7 +698,10 @@ void simulation_step(arena* a){
     }
     a->potential_valid = true;
 
-    for(int i = 0; i < a->count_agents; i++) a->agents[i].score += a->step_reward[i];
+    for(int i = 0; i < a->count_agents; i++){
+        a->agents[i].score += a->step_reward[i];
+        if(a->step_active[i]) a->act_timer[i]--;
+    }
 }
 
 // GRU-Zustaende je Agent, feste Zeilenlaenge SIM_H_STRIDE (jede Sippe nutzt davon die ersten memory Werte).

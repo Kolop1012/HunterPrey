@@ -288,9 +288,8 @@ static void paint_dashboard(HDC hdc, int width, int height){
 
     put_text(hdc, margin, 12, font_title, DASH_TEXT, ALIGN_LEFT, L"HunterPrey Dashboard");
     if(dash_arena != NULL){
-        swprintf(text, 256, L"%d Agenten  \u00b7  %d J\u00e4ger  \u00b7  Encoder \u00d8 %.0f \u00d7 %.1f  \u00b7  GRU \u00d8 %.0f  \u00b7  N-Step \u00d8 %.1f  \u00b7  Preys %ls",
-                 dash_arena->count_agents, dash_arena->cfg.hunter_count, dash_arena->mean_hidden, dash_arena->mean_layers, dash_arena->mean_memory, dash_arena->mean_n_step,
-                 dash_arena->cfg.preys_are_team ? L"als Team" : L"einzeln");
+        swprintf(text, 256, L"%d Agenten  \u00b7  %d J\u00e4ger  \u00b7  Encoder \u00d8 %.0f \u00d7 %.1f  \u00b7  GRU \u00d8 %.0f  \u00b7  N-Step \u00d8 %.1f",
+                 dash_arena->count_agents, dash_arena->cfg.hunter_count, dash_arena->mean_hidden, dash_arena->mean_layers, dash_arena->mean_memory, dash_arena->mean_n_step);
         put_text(hdc, margin, 42, font_text, DASH_TEXT_DIM, ALIGN_LEFT, text);
     }
     draw_tabs(hdc, width);
