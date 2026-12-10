@@ -40,6 +40,12 @@
 // ===== Standardwerte der Laufzeit-Parameter (Registry-Defaults) =====
 #define DEF_COUNT_AGENTS            10
 #define DEF_HUNTER_COUNT            1
+#define DEF_HUNTER_STARVE_FACTOR    2.0    // Hunter verhungert nach Faktor x prey_split_steps Steps ohne Fang (0 = aus)
+#define DEF_HUNTER_STARVE_RAMP      150    // Epochen, in denen die Hunger-Grenze von der Epochenlaenge auf das Ziel faellt
+#define DEF_HUNTER_STARVE_PENALTY   1.0    // Reward beim Verhungern (negativ; sonst waere Sterben billiger als Weiterleben)
+#define DEF_HUNTER_BIRTH_CATCHES    15     // Hunter teilt sich nach so vielen Faengen (0 = aus)
+#define DEF_HUNTER_MAX              8      // Hunter-Plaetze (Start + Nachwuchs), hoechstens MAX_HUNTER_SLOTS
+#define MAX_HUNTER_SLOTS           32
 #define DEF_PREYS_ARE_TEAM          0
 #define DEF_EVERYTHING_MODE         0
 #define DEF_AGENT_INPUT_CAP         200
@@ -168,6 +174,11 @@ typedef struct sim_config{
     double prey_offspring_bonus;
     int    sippen_min_agents;
     int    hunter_sippen_min;
+    double hunter_starve_factor;
+    double hunter_starve_penalty;
+    int    hunter_starve_ramp;
+    int    hunter_birth_catches;
+    int    hunter_max;
     int    stichproben_groesse;
     double merz_faktor;
     double mutation_strength;  // (PBT)
@@ -274,6 +285,13 @@ typedef struct cfg_param{
 #define CFG_NO_MIN (-1e30)
 #define CFG_NO_MAX ( 1e30)
 
+// Hunter-Plaetze: Start-Hunter + Platz fuer Nachwuchs (nur wenn Hunter sich teilen koennen; nicht im Everything-Mode).
+static inline int cfg_hunter_slots(const sim_config* cfg){
+    int slots = cfg->hunter_count;
+    if(cfg->hunter_birth_catches > 0 && !cfg->everything_mode && cfg->hunter_max > slots) slots = cfg->hunter_max;
+    return slots > MAX_HUNTER_SLOTS ? MAX_HUNTER_SLOTS : slots;
+}
+
 // Zusatz-Inputs der Regeln (hinter dem Tail, in dieser Reihenfolge):
 // Energie 1 (eigene Energie), Hoehenkarte 3 (Hoehe, Steigung x/y), Hoehle 3 (in Hoehle, Naehe-Vektor zur naechsten).
 #define RULE_INPUT_ENERGY 1
@@ -293,7 +311,7 @@ static inline int cfg_agent_obs(const sim_config* cfg){
 // (eigene zuerst, dann die der anderen mit ihrer relativen Position); Preys bekommen ihre Beobachtung, Rest 0.
 static inline int cfg_nn_input(const sim_config* cfg){
     int obs = cfg_agent_obs(cfg);
-    return cfg->rule_hive_mind ? obs + (cfg->hunter_count - 1) * (obs + HIVE_INPUT_EXTRA) : obs;
+    return cfg->rule_hive_mind ? obs + (cfg_hunter_slots(cfg) - 1) * (obs + HIVE_INPUT_EXTRA) : obs;
 }
 
 // Regeln, die die Bedeutung der Inputs aendern (Checkpoints passen nur bei gleicher Maske).

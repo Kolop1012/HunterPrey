@@ -37,6 +37,14 @@ typedef struct arena{
     int alive_prey;
     int caught_prey;        // in dieser Epoche gefangene Preys
     int born_prey;          // in dieser Epoche durch Teilung entstandene Preys
+    // Hunter haben feste Plaetze 0..hunter_slots-1 (Start-Hunter + Platz fuer Nachwuchs); tote/leere Plaetze sind tot.
+    int hunter_slots;
+    int starve_limit;       // Steps ohne Fang bis zum Verhungern in dieser Epoche (0 = aus), siehe begin_training_epoch
+    int alive_hunters;
+    int born_hunters, starved_hunters;      // in dieser Epoche
+    int hunger[MAX_COUNT_AGENTS];           // Steps seit dem letzten Fang (Hunter)
+    int hunter_catches[MAX_COUNT_AGENTS];   // Faenge seit der letzten Teilung (Hunter)
+    int life_steps[MAX_COUNT_AGENTS];       // Steps am Leben in dieser Epoche (Fitness nur fuer Agenten, die lebten)
     int epoch_step;         // laufender Step der Epoche (Controller-Loop)
 
     // Regeln: Gelaende je Epoche (Hoehenkarte = Summe weicher Gauss-Huegel, Hoehlen = Kreise)
@@ -146,6 +154,7 @@ typedef struct arena{
     epoch_kind last_epoch_kind;
     int last_epoch_steps;
     int last_epoch_born_prey;
+    int last_epoch_born_hunters, last_epoch_starved_hunters;
     int current_step_limit;
     int last_epoch_rl_updates;
     double last_epoch_actor_loss;
@@ -189,17 +198,17 @@ static inline double sim_critic_sigma(const arena* a, int slot){
 // Hunter haben eine eigene Mindestgroesse (wenige Hunter sollen trotzdem mehrere Sippen bilden koennen).
 static inline int sim_hunter_sippen(const sim_config* cfg){
     if(cfg->rule_hive_mind || cfg->role_shared_nets) return 1;
-    int sippen = cfg->hunter_count / (cfg->hunter_sippen_min > 0 ? cfg->hunter_sippen_min : 1);
+    int sippen = cfg_hunter_slots(cfg) / (cfg->hunter_sippen_min > 0 ? cfg->hunter_sippen_min : 1);
     if(sippen > SIPPEN_MAX) sippen = SIPPEN_MAX;
     return sippen < 1 ? 1 : sippen;
 }
 
 static inline bool sim_is_hunter(const arena* a, int index){
-    return index >= 0 && index < a->cfg.hunter_count;
+    return index >= 0 && index < a->hunter_slots;
 }
 
 static inline bool sim_is_prey(const arena* a, int index){
-    return index >= a->cfg.hunter_count && index < a->count_agents;
+    return index >= a->hunter_slots && index < a->count_agents;
 }
 
 static inline double sim_max_speed(const arena* a, int index){
