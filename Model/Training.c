@@ -436,7 +436,21 @@ static void select_epoch_opponents(arena* a, int epoch){
     }
 }
 
+// Automatisierte Parameter fuer diese Epoche setzen (Startwert = Wert bei Trainingsbeginn, auto_start).
+static void apply_automations(arena* a, int epoch){
+    for(int k = 0; k < a->cfg.auto_count; k++){
+        const cfg_automation* au = &a->cfg.autos[k];
+        const cfg_param* p = cfg_param_find(au->key);
+        if(!cfg_automatable(p)) continue;
+        double v = cfg_automation_value(au, a->auto_start[k], epoch);
+        if(v < p->min) v = p->min;
+        if(v > p->max) v = p->max;
+        cfg_set(&a->cfg, p, p->type == CFG_T_INT ? floor(v + 0.5) : v);
+    }
+}
+
 static bool begin_training_epoch(arena* a, int epoch){
+    apply_automations(a, epoch);
     hp_apply_center_edits(a);
     update_hp_metrics(a);
     int start_steps = a->cfg.start_steps_per_epoch < a->cfg.max_steps_per_epoch ? a->cfg.start_steps_per_epoch : a->cfg.max_steps_per_epoch;

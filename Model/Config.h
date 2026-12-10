@@ -145,6 +145,18 @@
 // Alle zur Laufzeit einstellbaren Parameter einer Arena. Die Registry (cfg_params[]) beschreibt
 // jeden Eintrag (Schluessel, Beschriftung, Typ, Offset, Grenzen, Apply-Zeitpunkt) und liefert so
 // kostenlos die GUI-Felder, das key=value Dateiformat und Presets.
+// Automatisierung (Startfenster, Ansicht "Automatisierung"): ein Parameter laeuft ueber die Epochen von seinem
+// eingestellten Wert (Start, Epoche 1) zu max_value (erreicht in end_epoch, danach konstant).
+// Verlauf: start + (max - start) * t^k mit t = (Epoche - 1) / (end_epoch - 1); bend = Wert der Kurve bei t = 0.5
+// (0.5 = gerade), daraus k = ln(bend) / ln(0.5).
+#define CFG_AUTO_MAX 8
+typedef struct cfg_automation{
+    char key[40];
+    double max_value;
+    int end_epoch;
+    double bend;
+} cfg_automation;
+
 typedef struct sim_config{
     // Population
     int    count_agents;
@@ -264,6 +276,8 @@ typedef struct sim_config{
     double crossover_mix;
     // Sonstiges
     int    save_every_epochs;
+    int    auto_count;
+    cfg_automation autos[CFG_AUTO_MAX];
 } sim_config;
 
 typedef enum { CFG_T_INT, CFG_T_DOUBLE, CFG_T_BOOL } cfg_type;
@@ -328,6 +342,12 @@ void             cfg_format(const sim_config* cfg, const cfg_param* p, wchar_t* 
 bool             cfg_parse(const cfg_param* p, const char* text, double* out);
 void             cfg_defaults(sim_config* cfg);
 void             cfg_validate(sim_config* cfg);
+// Automatisierung: Wert des Parameters in einer Epoche (start = eingestellter Wert); Kurvenform aus bend.
+double cfg_automation_value(const cfg_automation* au, double start, int epoch);
+// Kann ein Parameter automatisiert werden (Zahl, kein Neustart noetig)?
+bool cfg_automatable(const cfg_param* p);
+// Parameter fuer die Auswahlliste: die wichtigsten zuerst, dann alle uebrigen automatisierbaren (Registry-Reihenfolge).
+int cfg_automation_candidates(const cfg_param** out, int max_count);
 bool             cfg_load_file(sim_config* cfg, const char* path);
 bool             cfg_save_file(const sim_config* cfg, const char* path);
 

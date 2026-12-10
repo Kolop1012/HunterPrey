@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <math.h>
 #include <stdbool.h>
 #include <string.h>
 #include <wchar.h>
@@ -12,7 +13,7 @@
 // Startfenster (modal): Preset-Auswahl, Checkpoint-Auswahl und ein Eingabefeld
 // je Registry-Parameter. "Training starten" uebernimmt die Werte in cfg_target.
 
-#define CFG_EDIT_MAX 80
+#define CFG_EDIT_MAX 160
 #define IDC_CFG_EDIT_BASE 4000
 #define IDC_PRESET_COMBO   4100
 #define IDC_PRESET_SELECT  4101
@@ -22,8 +23,14 @@
 #define IDC_CFG_TRAIN      4105
 #define IDC_CFG_QUIT       4106
 #define IDC_CFG_STATUS     4107
+#define IDC_AUTO_TOGGLE    4108
+#define IDC_AUTO_COMBO     4109
+#define IDC_AUTO_SELECT    4110
+#define IDC_AUTO_MAX       4111
 
-#define CFG_COLS 4
+#define CFG_COLS 5
+#define CFG_COL_W 290
+#define CFG_WIN_W (16 + CFG_COLS * CFG_COL_W + 30)
 #define CFG_ROW_H 30
 #define CFG_GRID_TOP 92
 
@@ -37,7 +44,32 @@ static HWND preset_name_edit = NULL;
 static HWND session_combo = NULL;
 static HWND cfg_status = NULL;
 static HWND cfg_edits[CFG_EDIT_MAX];
+static HWND cfg_labels[CFG_EDIT_MAX];
 static int cfg_edit_count = 0;
+static int cfg_btn_y = 0;
+
+// ===== Ansicht "Automatisierung" =====
+// Statt der Parameterfelder: Auswahlliste + "Auswaehlen" + Max-Feld, darunter ein Diagramm (x = Epoche,
+// y = Wert relativ zu einem Referenzwert je Linie). Jede Automatisierung ist eine Linie vom eingestellten Wert
+// (Epoche 1) zum Max-Wert; der Punkt am Ende verschiebt Max (y) und Ziel-Epoche (x), der Punkt in der Mitte
+// biegt die Kurve. Rechtsklick auf den Endpunkt entfernt die Automatisierung.
+static bool auto_mode = false;
+static HWND auto_toggle = NULL, auto_combo = NULL, auto_select = NULL, auto_max_label = NULL, auto_max_edit = NULL, auto_hint = NULL;
+static const cfg_param* auto_cands[CFG_EDIT_MAX];
+static int auto_cand_count = 0;
+static double auto_ref[CFG_AUTO_MAX];   // y-Skala je Linie: y = Wert / ref, Achse 0 .. 1.5
+static int auto_active = -1;
+static int drag_kind = 0;               // 0 nichts, 1 Endpunkt, 2 Mittelpunkt
+static int drag_index = -1;
+static double drag_xmax = 0.0;          // waehrend des Ziehens feste x-Skala
+static bool auto_edit_guard = false;
+static const COLORREF auto_colors[CFG_AUTO_MAX] = {
+    RGB(31, 119, 180), RGB(214, 39, 40), RGB(44, 160, 44), RGB(255, 127, 14),
+    RGB(148, 103, 189), RGB(23, 190, 207), RGB(140, 86, 75), RGB(227, 119, 194)
+};
+#define AUTO_Y_RANGE 1.5
+static void auto_refresh_all(void);
+static void auto_sync_controls(void);
 
 static session_option sessions[MAX_SESSION_OPTIONS];
 static int session_count = 0;
@@ -128,6 +160,10 @@ static void cfg_on_select_preset(void){
     if(cfg_load_preset(cfg_target, name)){
         cfg_populate_fields();
         cfg_fill_sessions(cfg_target);   // Netzgroesse kann sich geaendert haben
+        auto_active = cfg_target->auto_count > 0 ? 0 : -1;
+        auto_refresh_all();
+        auto_sync_controls();
+        if(auto_mode) InvalidateRect(GetParent(preset_combo), NULL, TRUE);
         wchar_t msg[80];
         swprintf(msg, 80, L"Preset \"%hs\" geladen", name);
         wchar_t w[64];
@@ -188,6 +224,308 @@ static void cfg_on_train(HWND hwnd){
     DestroyWindow(hwnd);
 }
 
+// Startwert eines Parameters = aktueller Inhalt seines Eingabefelds (sonst der Wert in cfg_target).
+static double auto_start_value(const cfg_param* p){
+    for(int i = 0; i < cfg_edit_count; i++){
+        if(cfg_param_at(i) != p) continue;
+        wchar_t wide[64];
+        char narrow[64];
+        GetWindowTextW(cfg_edits[i], wide, 64);
+        WideCharToMultiByte(CP_UTF8, 0, wide, -1, narrow, sizeof(narrow), NULL, NULL);
+        double v;
+        if(cfg_parse(p, narrow, &v)) return v;
+        break;
+    }
+    return cfg_get(cfg_target, p);
+}
+
+static void auto_update_ref(int k){
+    const cfg_param* p = cfg_param_find(cfg_target->autos[k].key);
+    double start = p != NULL ? fabs(auto_start_value(p)) : 0.0;
+    double m = fabs(cfg_target->autos[k].max_value);
+    double r = start > m ? start : m;
+    auto_ref[k] = r > 1e-9 ? r : 1.0;
+}
+
+static void auto_refresh_all(void){
+    for(int k = 0; k < cfg_target->auto_count; k++) auto_update_ref(k);
+    if(auto_active >= cfg_target->auto_count) auto_active = cfg_target->auto_count - 1;
+}
+
+static double auto_xmax(void){
+    if(drag_kind != 0) return drag_xmax;
+    double m = 100.0;
+    for(int k = 0; k < cfg_target->auto_count; k++){
+        double e = (double)cfg_target->autos[k].end_epoch * 1.25;
+        if(e > m) m = e;
+    }
+    return ceil(m / 50.0) * 50.0;
+}
+
+static RECT auto_plot_rect(void){
+    RECT r;
+    r.left = 80;
+    r.top = CFG_GRID_TOP + 46;
+    r.right = CFG_WIN_W - 50;
+    r.bottom = cfg_btn_y - 40;
+    return r;
+}
+
+static int auto_px(RECT r, double epoch){
+    return r.left + (int)((epoch - 1.0) / (auto_xmax() - 1.0) * (double)(r.right - r.left) + 0.5);
+}
+
+static int auto_py(RECT r, double value, double ref){
+    double u = value / ref;
+    if(u < 0.0) u = 0.0;
+    if(u > AUTO_Y_RANGE) u = AUTO_Y_RANGE;
+    return r.bottom - (int)(u / AUTO_Y_RANGE * (double)(r.bottom - r.top) + 0.5);
+}
+
+// Max-Feld mit der aktiven Automatisierung abgleichen (ohne EN_CHANGE-Rueckkopplung).
+static void auto_sync_controls(void){
+    auto_edit_guard = true;
+    if(auto_active >= 0 && auto_active < cfg_target->auto_count){
+        const cfg_automation* au = &cfg_target->autos[auto_active];
+        wchar_t w[64];
+        swprintf(w, 64, L"%g", au->max_value);
+        SetWindowTextW(auto_max_edit, w);
+        const cfg_param* p = cfg_param_find(au->key);
+        for(int c = 0; c < auto_cand_count; c++){
+            if(auto_cands[c] == p) SendMessageW(auto_combo, CB_SETCURSEL, c, 0);
+        }
+    } else {
+        SetWindowTextW(auto_max_edit, L"");
+    }
+    auto_edit_guard = false;
+}
+
+static void auto_paint(HDC target){
+    RECT plot = auto_plot_rect();
+    RECT area = {plot.left - 70, plot.top - 4, plot.right + 40, plot.bottom + 34};
+    int w = area.right - area.left, h = area.bottom - area.top;
+    HDC dc = CreateCompatibleDC(target);
+    HBITMAP bmp = CreateCompatibleBitmap(target, w, h);
+    HGDIOBJ old_bmp = SelectObject(dc, bmp);
+    SetViewportOrgEx(dc, -area.left, -area.top, NULL);
+    FillRect(dc, &area, GetSysColorBrush(COLOR_3DFACE));
+    FillRect(dc, &plot, (HBRUSH)GetStockObject(WHITE_BRUSH));
+    SetBkMode(dc, TRANSPARENT);
+    HGDIOBJ old_font = SelectObject(dc, font_small);
+
+    // Gitter + x-Achse (Epochen)
+    HPEN grid = CreatePen(PS_SOLID, 1, RGB(225, 225, 225));
+    HPEN frame = CreatePen(PS_SOLID, 1, RGB(120, 120, 120));
+    HGDIOBJ old_pen = SelectObject(dc, grid);
+    double xmax = auto_xmax();
+    for(int k = 0; k <= 5; k++){
+        double epoch = 1.0 + (xmax - 1.0) * (double)k / 5.0;
+        int x = auto_px(plot, epoch);
+        MoveToEx(dc, x, plot.top, NULL);
+        LineTo(dc, x, plot.bottom);
+        wchar_t t[32];
+        swprintf(t, 32, L"%.0f", epoch);
+        SetTextColor(dc, RGB(80, 80, 80));
+        TextOutW(dc, x - 10, plot.bottom + 4, t, (int)wcslen(t));
+    }
+    for(int k = 0; k <= 3; k++){
+        int y = plot.bottom - (plot.bottom - plot.top) * k / 3;
+        MoveToEx(dc, plot.left, y, NULL);
+        LineTo(dc, plot.right, y);
+        // y-Beschriftung in Einheiten der aktiven Linie
+        if(auto_active >= 0 && auto_active < cfg_target->auto_count){
+            wchar_t t[32];
+            swprintf(t, 32, L"%g", auto_ref[auto_active] * AUTO_Y_RANGE * (double)k / 3.0);
+            SetTextColor(dc, auto_colors[auto_active]);
+            TextOutW(dc, plot.left - 66, y - 7, t, (int)wcslen(t));
+        }
+    }
+    SetTextColor(dc, RGB(80, 80, 80));
+    TextOutW(dc, (plot.left + plot.right) / 2 - 20, plot.bottom + 18, L"Epoche", 6);
+    SelectObject(dc, frame);
+    SelectObject(dc, GetStockObject(NULL_BRUSH));
+    Rectangle(dc, plot.left, plot.top, plot.right + 1, plot.bottom + 1);
+
+    // Linien, Punkte, Legende
+    for(int k = 0; k < cfg_target->auto_count; k++){
+        const cfg_automation* au = &cfg_target->autos[k];
+        const cfg_param* p = cfg_param_find(au->key);
+        if(p == NULL) continue;
+        double start = auto_start_value(p);
+        bool active = k == auto_active;
+        HPEN pen = CreatePen(PS_SOLID, active ? 3 : 2, auto_colors[k]);
+        SelectObject(dc, pen);
+        for(int s2 = 0; s2 <= 160; s2++){
+            double epoch = 1.0 + (xmax - 1.0) * (double)s2 / 160.0;
+            int x = auto_px(plot, epoch);
+            int y = auto_py(plot, cfg_automation_value(au, start, (int)(epoch + 0.5)), auto_ref[k]);
+            if(s2 == 0) MoveToEx(dc, x, y, NULL); else LineTo(dc, x, y);
+        }
+        HBRUSH fill = CreateSolidBrush(auto_colors[k]);
+        SelectObject(dc, fill);
+        int ex = auto_px(plot, au->end_epoch), ey = auto_py(plot, au->max_value, auto_ref[k]);
+        double mid_epoch = 1.0 + (au->end_epoch - 1.0) / 2.0;
+        int mx = auto_px(plot, mid_epoch), my = auto_py(plot, start + (au->max_value - start) * au->bend, auto_ref[k]);
+        int r_end = active ? 7 : 5, r_mid = active ? 5 : 4;
+        Ellipse(dc, ex - r_end, ey - r_end, ex + r_end + 1, ey + r_end + 1);
+        SelectObject(dc, GetStockObject(WHITE_BRUSH));
+        Ellipse(dc, mx - r_mid, my - r_mid, mx + r_mid + 1, my + r_mid + 1);
+        wchar_t legend[200];
+        swprintf(legend, 200, L"%ls:  %g \u2192 %g  bis Epoche %d", p->label, start, au->max_value, au->end_epoch);
+        SetTextColor(dc, auto_colors[k]);
+        SelectObject(dc, active ? font_bold : font_small);
+        TextOutW(dc, plot.left + 10, plot.top + 8 + k * 18, legend, (int)wcslen(legend));
+        SelectObject(dc, font_small);
+        SelectObject(dc, old_pen);
+        DeleteObject(pen);
+        DeleteObject(fill);
+    }
+    if(cfg_target->auto_count == 0){
+        SetTextColor(dc, RGB(130, 130, 130));
+        const wchar_t* t = L"Noch keine Automatisierung: Parameter oben auswaehlen und \"Auswaehlen\" klicken.";
+        TextOutW(dc, plot.left + 20, (plot.top + plot.bottom) / 2, t, (int)wcslen(t));
+    }
+
+    SelectObject(dc, old_font);
+    SelectObject(dc, old_pen);
+    DeleteObject(grid);
+    DeleteObject(frame);
+    SetViewportOrgEx(dc, 0, 0, NULL);
+    BitBlt(target, area.left, area.top, w, h, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, old_bmp);
+    DeleteObject(bmp);
+    DeleteDC(dc);
+}
+
+static void auto_invalidate(HWND hwnd){
+    RECT plot = auto_plot_rect();
+    RECT area = {plot.left - 70, plot.top - 4, plot.right + 40, plot.bottom + 34};
+    InvalidateRect(hwnd, &area, FALSE);
+}
+
+// Trifft (x, y) einen Punkt? kind: 1 Endpunkt, 2 Mittelpunkt. Die aktive Linie zuerst.
+static int auto_hit(int x, int y, int* kind){
+    RECT plot = auto_plot_rect();
+    for(int pass = 0; pass < 2; pass++){
+        for(int k = 0; k < cfg_target->auto_count; k++){
+            if((pass == 0) != (k == auto_active)) continue;
+            const cfg_automation* au = &cfg_target->autos[k];
+            const cfg_param* p = cfg_param_find(au->key);
+            if(p == NULL) continue;
+            double start = auto_start_value(p);
+            int ex = auto_px(plot, au->end_epoch), ey = auto_py(plot, au->max_value, auto_ref[k]);
+            int mx = auto_px(plot, 1.0 + (au->end_epoch - 1.0) / 2.0), my = auto_py(plot, start + (au->max_value - start) * au->bend, auto_ref[k]);
+            if((x - ex) * (x - ex) + (y - ey) * (y - ey) <= 81){ *kind = 1; return k; }
+            if((x - mx) * (x - mx) + (y - my) * (y - my) <= 64){ *kind = 2; return k; }
+        }
+    }
+    return -1;
+}
+
+static void auto_drag_to(int x, int y){
+    if(drag_index < 0 || drag_index >= cfg_target->auto_count) return;
+    RECT plot = auto_plot_rect();
+    cfg_automation* au = &cfg_target->autos[drag_index];
+    const cfg_param* p = cfg_param_find(au->key);
+    if(p == NULL) return;
+    double u = (double)(plot.bottom - y) / (double)(plot.bottom - plot.top) * AUTO_Y_RANGE;
+    if(u < 0.0) u = 0.0;
+    if(u > AUTO_Y_RANGE) u = AUTO_Y_RANGE;
+    double value = u * auto_ref[drag_index];
+    if(drag_kind == 1){
+        double epoch = 1.0 + (double)(x - plot.left) / (double)(plot.right - plot.left) * (auto_xmax() - 1.0);
+        int e = (int)(epoch + 0.5);
+        au->end_epoch = e < 2 ? 2 : (e > (int)auto_xmax() ? (int)auto_xmax() : e);
+        if(p->type == CFG_T_INT) value = floor(value + 0.5);
+        else value = round(value / auto_ref[drag_index] * 1000.0) / 1000.0 * auto_ref[drag_index];   // 3 Stellen relativ
+        au->max_value = value;
+        auto_sync_controls();
+    } else if(drag_kind == 2){
+        double start = auto_start_value(p);
+        double span = au->max_value - start;
+        if(fabs(span) > 1e-12){
+            double b = (value - start) / span;
+            au->bend = b < 0.02 ? 0.02 : (b > 0.98 ? 0.98 : b);
+        }
+    }
+}
+
+static void auto_on_select(HWND hwnd){
+    int sel = (int)SendMessageW(auto_combo, CB_GETCURSEL, 0, 0);
+    if(sel < 0 || sel >= auto_cand_count) return;
+    const cfg_param* p = auto_cands[sel];
+    for(int k = 0; k < cfg_target->auto_count; k++){
+        if(strcmp(cfg_target->autos[k].key, p->key) == 0){
+            auto_active = k;
+            auto_sync_controls();
+            SetFocus(auto_max_edit);
+            auto_invalidate(hwnd);
+            return;
+        }
+    }
+    if(cfg_target->auto_count >= CFG_AUTO_MAX){
+        cfg_set_status(L"Hoechstens 8 Automatisierungen");
+        return;
+    }
+    cfg_automation* au = &cfg_target->autos[cfg_target->auto_count];
+    memset(au, 0, sizeof(*au));
+    snprintf(au->key, sizeof(au->key), "%s", p->key);
+    double start = auto_start_value(p);
+    au->max_value = start != 0.0 ? start * 2.0 : 1.0;
+    if(p->type == CFG_T_INT) au->max_value = floor(au->max_value + 0.5);
+    double epochs = auto_start_value(cfg_param_find("epochs"));
+    au->end_epoch = epochs >= 4 ? (int)(epochs / 2) : 100;
+    au->bend = 0.5;
+    auto_active = cfg_target->auto_count++;
+    auto_update_ref(auto_active);
+    auto_sync_controls();
+    SetFocus(auto_max_edit);
+    SendMessageW(auto_max_edit, EM_SETSEL, 0, -1);
+    auto_invalidate(hwnd);
+}
+
+static void auto_on_max_changed(HWND hwnd){
+    if(auto_edit_guard || auto_active < 0 || auto_active >= cfg_target->auto_count) return;
+    wchar_t wide[64];
+    char narrow[64];
+    GetWindowTextW(auto_max_edit, wide, 64);
+    WideCharToMultiByte(CP_UTF8, 0, wide, -1, narrow, sizeof(narrow), NULL, NULL);
+    char* end;
+    double v = strtod(narrow, &end);
+    if(end == narrow) return;
+    cfg_target->autos[auto_active].max_value = v;
+    if(fabs(v) > auto_ref[auto_active] * AUTO_Y_RANGE * 0.95) auto_update_ref(auto_active);
+    auto_invalidate(hwnd);
+}
+
+static void auto_remove(int k){
+    for(int j = k; j + 1 < cfg_target->auto_count; j++){
+        cfg_target->autos[j] = cfg_target->autos[j + 1];
+        auto_ref[j] = auto_ref[j + 1];
+    }
+    cfg_target->auto_count--;
+    if(auto_active == k) auto_active = cfg_target->auto_count - 1;
+    else if(auto_active > k) auto_active--;
+    auto_sync_controls();
+}
+
+static void auto_set_mode(HWND hwnd, bool on){
+    auto_mode = on;
+    for(int i = 0; i < cfg_edit_count; i++){
+        ShowWindow(cfg_labels[i], on ? SW_HIDE : SW_SHOW);
+        ShowWindow(cfg_edits[i], on ? SW_HIDE : SW_SHOW);
+    }
+    HWND autos[] = {auto_combo, auto_select, auto_max_label, auto_max_edit, auto_hint};
+    for(int i = 0; i < 5; i++) ShowWindow(autos[i], on ? SW_SHOW : SW_HIDE);
+    SetWindowTextW(auto_toggle, on ? L"\u25C2 Parameter" : L"Automatisierung \u25B8");
+    if(on){
+        auto_refresh_all();
+        if(auto_active < 0 && cfg_target->auto_count > 0) auto_active = 0;
+        auto_sync_controls();
+    }
+    InvalidateRect(hwnd, NULL, TRUE);
+}
+
 static BOOL CALLBACK set_child_font(HWND child, LPARAM lparam){
     SendMessageW(child, WM_SETFONT, (WPARAM)lparam, TRUE);
     return TRUE;
@@ -208,7 +546,9 @@ static void cfg_create_controls(HWND hwnd){
     CreateWindowExW(0, L"BUTTON", L"Preset speichern", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
         606, 14, 130, 25, hwnd, (HMENU)(INT_PTR)IDC_PRESET_SAVE, inst, NULL);
     cfg_status = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP,
-        750, 19, 460, 18, hwnd, (HMENU)(INT_PTR)IDC_CFG_STATUS, inst, NULL);
+        750, 19, CFG_WIN_W - 750 - 230, 18, hwnd, (HMENU)(INT_PTR)IDC_CFG_STATUS, inst, NULL);
+    auto_toggle = CreateWindowExW(0, L"BUTTON", L"Automatisierung \u25B8", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+        CFG_WIN_W - 46 - 160, 14, 160, 25, hwnd, (HMENU)(INT_PTR)IDC_AUTO_TOGGLE, inst, NULL);
 
     CreateWindowExW(0, L"STATIC", L"Netze laden:", WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP,
         16, 55, 84, 18, hwnd, NULL, inst, NULL);
@@ -219,7 +559,7 @@ static void cfg_create_controls(HWND hwnd){
     if(n > CFG_EDIT_MAX) n = CFG_EDIT_MAX;
     cfg_edit_count = n;
     int rows = (n + CFG_COLS - 1) / CFG_COLS;
-    int col_w = 300;
+    int col_w = CFG_COL_W;
     for(int i = 0; i < n; i++){
         const cfg_param* p = cfg_param_at(i);
         int col = i / rows;
@@ -228,6 +568,7 @@ static void cfg_create_controls(HWND hwnd){
         int y = CFG_GRID_TOP + row * CFG_ROW_H;
         HWND label = CreateWindowExW(0, L"STATIC", p->label, WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP,
             x, y + 4, col_w - 92, 20, hwnd, NULL, inst, NULL);
+        cfg_labels[i] = label;
         if(p->type == CFG_T_BOOL){
             cfg_edits[i] = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
                 x + col_w - 60, y + 2, 18, 20, hwnd, (HMENU)(INT_PTR)(IDC_CFG_EDIT_BASE + i), inst, NULL);
@@ -240,6 +581,23 @@ static void cfg_create_controls(HWND hwnd){
     }
 
     int btn_y = CFG_GRID_TOP + rows * CFG_ROW_H + 14;
+    cfg_btn_y = btn_y;
+
+    // Automatisierungs-Ansicht (anfangs versteckt): Auswahlliste, die wichtigsten Parameter oben
+    auto_combo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_VSCROLL,
+        16, CFG_GRID_TOP, 380, 400, hwnd, (HMENU)(INT_PTR)IDC_AUTO_COMBO, inst, NULL);
+    auto_cand_count = cfg_automation_candidates(auto_cands, CFG_EDIT_MAX);
+    for(int c = 0; c < auto_cand_count; c++) SendMessageW(auto_combo, CB_ADDSTRING, 0, (LPARAM)auto_cands[c]->label);
+    if(auto_cand_count > 0) SendMessageW(auto_combo, CB_SETCURSEL, 0, 0);
+    auto_select = CreateWindowExW(0, L"BUTTON", L"Auswaehlen", WS_CHILD | BS_PUSHBUTTON,
+        404, CFG_GRID_TOP - 1, 110, 25, hwnd, (HMENU)(INT_PTR)IDC_AUTO_SELECT, inst, NULL);
+    auto_max_label = CreateWindowExW(0, L"STATIC", L"Max:", WS_CHILD | SS_LEFTNOWORDWRAP,
+        526, CFG_GRID_TOP + 4, 36, 18, hwnd, NULL, inst, NULL);
+    auto_max_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
+        566, CFG_GRID_TOP, 110, 24, hwnd, (HMENU)(INT_PTR)IDC_AUTO_MAX, inst, NULL);
+    auto_hint = CreateWindowExW(0, L"STATIC",
+        L"Endpunkt ziehen: Max und Ziel-Epoche  \u00b7  Mittelpunkt ziehen: Kurve biegen  \u00b7  Rechtsklick auf Endpunkt: entfernen",
+        WS_CHILD | SS_LEFTNOWORDWRAP, 692, CFG_GRID_TOP + 4, CFG_WIN_W - 692 - 40, 18, hwnd, NULL, inst, NULL);
     HWND train = CreateWindowExW(0, L"BUTTON", L"Training starten", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
         16, btn_y, 160, 32, hwnd, (HMENU)(INT_PTR)IDC_CFG_TRAIN, inst, NULL);
     CreateWindowExW(0, L"BUTTON", L"Beenden", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
@@ -271,6 +629,9 @@ static LRESULT CALLBACK config_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         if(id == IDC_PRESET_SAVE && HIWORD(wparam) == BN_CLICKED){ cfg_on_save_preset(); return 0; }
         if(id == IDC_CFG_TRAIN && HIWORD(wparam) == BN_CLICKED){ cfg_on_train(hwnd); return 0; }
         if(id == IDC_CFG_QUIT && HIWORD(wparam) == BN_CLICKED){ DestroyWindow(hwnd); return 0; }
+        if(id == IDC_AUTO_TOGGLE && HIWORD(wparam) == BN_CLICKED){ auto_set_mode(hwnd, !auto_mode); return 0; }
+        if(id == IDC_AUTO_SELECT && HIWORD(wparam) == BN_CLICKED){ auto_on_select(hwnd); return 0; }
+        if(id == IDC_AUTO_MAX && HIWORD(wparam) == EN_CHANGE){ auto_on_max_changed(hwnd); return 0; }
         // Netzform-Felder: Checkpoint-Liste live aktualisieren. Alle vier form-relevanten Felder
         // werden aktuell eingelesen (cfg_target selbst wird erst bei Train/Save beschrieben).
         if(id >= IDC_CFG_EDIT_BASE && id < IDC_CFG_EDIT_BASE + cfg_edit_count
@@ -316,6 +677,51 @@ static LRESULT CALLBACK config_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         }
         return 0;
     }
+    if(msg == WM_PAINT){
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        FillRect(hdc, &ps.rcPaint, GetSysColorBrush(COLOR_3DFACE));
+        if(auto_mode) auto_paint(hdc);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    if(msg == WM_ERASEBKGND) return 1;   // Hintergrund malt WM_PAINT
+    if(auto_mode && msg == WM_LBUTTONDOWN){
+        int kind = 0;
+        int k = auto_hit((short)LOWORD(lparam), (short)HIWORD(lparam), &kind);
+        if(k >= 0){
+            auto_active = k;
+            drag_xmax = auto_xmax();
+            drag_kind = kind;
+            drag_index = k;
+            SetCapture(hwnd);
+            auto_sync_controls();
+            auto_invalidate(hwnd);
+        }
+        return 0;
+    }
+    if(auto_mode && msg == WM_MOUSEMOVE && drag_kind != 0){
+        auto_drag_to((short)LOWORD(lparam), (short)HIWORD(lparam));
+        auto_invalidate(hwnd);
+        return 0;
+    }
+    if(msg == WM_LBUTTONUP && drag_kind != 0){
+        drag_kind = 0;
+        drag_index = -1;
+        ReleaseCapture();
+        auto_refresh_all();
+        auto_invalidate(hwnd);
+        return 0;
+    }
+    if(auto_mode && msg == WM_RBUTTONDOWN){
+        int kind = 0;
+        int k = auto_hit((short)LOWORD(lparam), (short)HIWORD(lparam), &kind);
+        if(k >= 0 && kind == 1){
+            auto_remove(k);
+            auto_invalidate(hwnd);
+        }
+        return 0;
+    }
     if(msg == WM_CLOSE){
         DestroyWindow(hwnd);
         return 0;
@@ -334,6 +740,9 @@ bool view_config_run(sim_config* cfg, char* checkpoint_out, size_t checkpoint_si
     ckpt_out[0] = '\0';
     cfg_accepted = false;
     session_count = 0;
+    auto_mode = false;
+    auto_active = -1;
+    drag_kind = 0;
 
     if(!register_window_class(L"HunterPreyConfig", config_proc)) return false;
     init_fonts();
@@ -348,7 +757,7 @@ bool view_config_run(sim_config* cfg, char* checkpoint_out, size_t checkpoint_si
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
-        1230,
+        CFG_WIN_W,
         win_h,
         NULL,
         NULL,

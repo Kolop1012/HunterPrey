@@ -854,11 +854,20 @@ static void arena_alloc_nets_and_io(arena* a){
     arena_alloc_memory_state(a);
 }
 
+// Startwerte der automatisierten Parameter merken (= eingestellte Werte bei Trainingsbeginn).
+void sim_capture_auto_start(arena* a){
+    for(int k = 0; k < a->cfg.auto_count; k++){
+        const cfg_param* p = cfg_param_find(a->cfg.autos[k].key);
+        a->auto_start[k] = p != NULL ? cfg_get(&a->cfg, p) : 0.0;
+    }
+}
+
 arena* arena_create(const sim_config* cfg){
     arena* a = calloc(1, sizeof(arena));
     if(a == NULL) return NULL;
     a->cfg = *cfg;
     cfg_validate(&a->cfg);
+    sim_capture_auto_start(a);
     a->layout = nn_make_layout(cfg_nn_input(&a->cfg), a->cfg.nn_hidden, a->cfg.nn_layers, a->cfg.nn_memory);
     a->max_live_agents = sim_buffer_limit(a);
     a->prey_in_hunter_sight_prev = malloc(sizeof(bool) * MAX_COUNT_AGENTS * MAX_COUNT_AGENTS);
@@ -911,6 +920,7 @@ void arena_destroy(arena* a){
 
 // Nach CFG_RESTART-Parametern (Netzform): alles zurueck auf Anfang, als waere die Arena neu erstellt.
 void arena_reset_all(arena* a){
+    sim_capture_auto_start(a);
     for(int s = 0; s < 2 * SIPPEN_MAX; s++){
         adam_free(&a->actor_adam[s]);
         adam_free(&a->critic_adam[s]);

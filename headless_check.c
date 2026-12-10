@@ -71,6 +71,12 @@ int main(int argc, char** argv){
         }
         if(strncmp(argv[i], "epochs=", 7) == 0) cfg.epochs = atoi(argv[i] + 7);
         if(strncmp(argv[i], "split=", 6) == 0) cfg.prey_split_steps = atoi(argv[i] + 6);
+        // Automatisierung: auto=<key>,<max>,<end_epoch>,<bend>
+        if(strncmp(argv[i], "auto=", 5) == 0 && cfg.auto_count < CFG_AUTO_MAX){
+            cfg_automation* au = &cfg.autos[cfg.auto_count];
+            if(sscanf(argv[i] + 5, "%39[^,],%lf,%d,%lf", au->key, &au->max_value, &au->end_epoch, &au->bend) == 4) cfg.auto_count++;
+            continue;
+        }
         // Jeder andere Registry-Schluessel als key=value, z. B. anchor_eval_every=2
         const char* eq = strchr(argv[i], '=');
         if(eq != NULL){
@@ -109,6 +115,12 @@ int main(int argc, char** argv){
             while(arena_epoch_running(a)) arena_epoch_step(a);
         }
         arena_epoch_end(a, e + 1);
+        if(getenv("AUTO_DIAG") != NULL){
+            for(int k = 0; k < a->cfg.auto_count; k++){
+                const cfg_param* p = cfg_param_find(a->cfg.autos[k].key);
+                if(p != NULL) printf("E%3d %s = %g\n", e + 1, p->key, cfg_get(&a->cfg, p));
+            }
+        }
         if(getenv("CRITIC_DIAG") != NULL){
             // je Gruppe: Explained Variance, mittleres V, Mittel/Streuung der Ziele, mittlerer |Advantage|
             for(int g = 0; g < 2; g++){

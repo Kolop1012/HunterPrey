@@ -39,6 +39,7 @@ typedef struct arena{
     int born_prey;          // in dieser Epoche durch Teilung entstandene Preys
     // Hunter haben feste Plaetze 0..hunter_slots-1 (Start-Hunter + Platz fuer Nachwuchs); tote/leere Plaetze sind tot.
     int hunter_slots;
+    double auto_start[CFG_AUTO_MAX];   // Startwerte der automatisierten Parameter (Wert bei Trainingsbeginn)
     int starve_limit;       // Steps ohne Fang bis zum Verhungern in dieser Epoche (0 = aus), siehe begin_training_epoch
     int alive_hunters;
     int born_hunters, starved_hunters;      // in dieser Epoche
@@ -250,6 +251,7 @@ bool sim_can_see(const arena* a, const agent state[], int i, int j, double d);
 // Faktor auf die Maximalgeschwindigkeit an einer Position (Hoehenkarte), 1 ohne Regel.
 double sim_terrain_speed(const arena* a, double x, double y);
 
+void sim_capture_auto_start(arena* a);
 arena* arena_create(const sim_config* cfg);
 void arena_destroy(arena* a);
 void arena_reset_all(arena* a);   // Netze + Training neu (nach CFG_RESTART-Parametern)
