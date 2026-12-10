@@ -306,7 +306,17 @@ static void train_chunk(arena* a, int i, int count){
             grad_alloc(&a->critic_grad[i], critic->L.param_count);
         }
         const double* ch0 = a->hist_ch + hist_row(a, i, t0) * (size_t)a->critic_layout.memory;
-        nn_bptt(critic, &a->critic_grad[i], count, critic_in, ch0, critic_d, targets, 1.0, hp->grad_clip);
+        // PopArt: der Critic lernt normierte Ziele; die Statistik wird erst beim Sammeln (seriell je Sippe) bewegt.
+        double mu = a->critic_mu[slot], sigma = sim_critic_sigma(a, slot);
+        for(int k = 0; k < count; k++){
+            stats->norm_sum += targets[k];
+            stats->norm_sq += targets[k] * targets[k];
+            stats->norm_n += 1.0;
+            targets[k] = (targets[k] - mu) / sigma;
+        }
+        // Fehler werden bei critic_huber Standardabweichungen abgeschnitten (Huber): einzelne Fang-Spitzen zaehlen,
+        // dominieren das Lernen aber nicht.
+        nn_bptt(critic, &a->critic_grad[i], count, critic_in, ch0, critic_d, targets, 1.0, a->cfg.critic_huber);
     }
     a->hist_first[i] += count;
 }
@@ -321,6 +331,28 @@ static void train_remaining(arena* a, int i){
 
 // Traegt die Gradienten aller Agenten in die Netze ihrer Sippen ein und macht dort einen Adam-Schritt, sobald
 // die Batch-Groesse der Sippe erreicht ist (flush_all: immer, damit am Epochenende nichts liegen bleibt).
+// PopArt: Ziel-Statistik der Sippe nachfuehren und die Ausgabeschicht des Critics so umrechnen, dass seine
+// Schaetzungen in Return-Einheiten gleich bleiben. Ohne Normierung (Rate 0) bleiben mu = 0, sigma = 1.
+static void update_critic_norm(arena* a, int s){
+    double sum = 0.0, sq = 0.0, n = 0.0;
+    for(int i = 0; i < a->count_agents; i++){
+        if(sim_brain_slot(a, i) != s || a->train_stats[i].norm_n <= 0.0) continue;
+        sum += a->train_stats[i].norm_sum;
+        sq += a->train_stats[i].norm_sq;
+        n += a->train_stats[i].norm_n;
+        a->train_stats[i].norm_sum = a->train_stats[i].norm_sq = a->train_stats[i].norm_n = 0.0;
+    }
+    if(n <= 0.0 || a->cfg.critic_norm_rate <= 0.0) return;
+    double w = 1.0 - pow(1.0 - a->cfg.critic_norm_rate, n);
+    double mu_old = a->critic_mu[s], sigma_old = sim_critic_sigma(a, s);
+    a->critic_mu[s] = (1.0 - w) * a->critic_mu[s] + w * (sum / n);
+    a->critic_nu[s] = (1.0 - w) * a->critic_nu[s] + w * (sq / n);
+    double sigma_new = sim_critic_sigma(a, s);
+    neural_net* c = &a->critics[s];
+    for(int m = 0; m < c->L.memory; m++) NN_W_OUT(&c->L, c, NN_VALUE, m) *= sigma_old / sigma_new;
+    NN_B_OUT(&c->L, c, NN_VALUE) = (sigma_old * NN_B_OUT(&c->L, c, NN_VALUE) + mu_old - a->critic_mu[s]) / sigma_new;
+}
+
 // Nur hier aendern sich die Gewichte. Parallel je Sippe: jede Sippe sammelt die Gradienten ihrer Agenten
 // (jeder Agent gehoert zu genau einer Sippe, es gibt also keine gemeinsamen Schreibzugriffe).
 static void apply_gradients(arena* a, bool flush_all){
@@ -331,6 +363,7 @@ static void apply_gradients(arena* a, bool flush_all){
             if(a->actor_grad[i].g != NULL && a->actor_grad[i].count > 0) adam_collect(&a->actor_adam[s], &a->actor_grad[i]);
             if(a->critic_grad[i].g != NULL && a->critic_grad[i].count > 0) adam_collect(&a->critic_adam[s], &a->critic_grad[i]);
         }
+        update_critic_norm(a, s);
         const tribe_hparams* hp = &a->tribe_hp[s];
         if(flush_all || a->actor_adam[s].batch_count >= hp->adam_batch){
             adam_flush(&a->brains[s], &a->actor_adam[s], hp->actor_lr, hp->adam_beta1, hp->adam_beta2, a->cfg.adam_eps);
@@ -550,7 +583,7 @@ static bool evolve_group(arena* a, char group, int agent_first, int count, int s
         int r = rand() % (sippen - replace_count);   // Quelle: eine der nicht ersetzten (besseren) Sippen
         int target = slot_base + order[sippen - 1 - k];
         int source = slot_base + order[r];
-        bool mutate = (k % 2) == 1;
+        bool mutate = true;   // jede Kopie bekommt Gewichtsrauschen: identische Sippen bringen der Suche nichts
         // Sexuelle Fortpflanzung: ein zweiter Elter aus den besseren Sippen, Kind = Mischung beider Netze
         // (bei gleicher Netzform) und der Hyperparameter.
         bool crossed = false;
@@ -568,6 +601,8 @@ static bool evolve_group(arena* a, char group, int agent_first, int count, int s
         adam_copy(&a->actor_adam[target], &a->actor_adam[source]);
         copy_brain(&a->critics[target], &a->critics[source]);   // der Critic gehoert zur Sippe des ersten Elters
         adam_copy(&a->critic_adam[target], &a->critic_adam[source]);
+        a->critic_mu[target] = a->critic_mu[source];
+        a->critic_nu[target] = a->critic_nu[source];
         a->critic_ev[target] = a->critic_ev[source];
         hp_perturb(&a->tribe_hp[target], a->cfg.pbt_perturb);
         if(mutate) mutate_brain(&a->brains[target], a->tribe_hp[target].mutation_strength);
@@ -810,6 +845,8 @@ void arena_init_training(arena* a){
     for(int s = 0; s < 2 * SIPPEN_MAX; s++){
         adam_alloc(&a->actor_adam[s], a->brains[s].L.param_count);
         adam_alloc(&a->critic_adam[s], a->critics[s].L.param_count);
+        a->critic_mu[s] = 0.0;
+        a->critic_nu[s] = 1.0;
         hp_init_tribe(&a->tribe_hp[s], &a->cfg);
         a->critic_ev[s] = 0.0;
     }

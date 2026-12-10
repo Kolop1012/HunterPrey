@@ -65,7 +65,10 @@ typedef struct agent_train_stats{
     double target_sq;      // Summe Ziel^2
     double value_sum;      // Summe V (Diagnose)
     double adv_abs;        // Summe |Advantage| vor Normierung (Diagnose)
-    char padding[8];
+    double norm_sum;       // PopArt: Summe/Quadrate/Anzahl der Ziele seit dem letzten Gradienten-Sammeln
+    double norm_sq;
+    double norm_n;
+    char padding[40];
 } agent_train_stats;
 
 struct arena;

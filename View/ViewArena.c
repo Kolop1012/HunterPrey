@@ -235,10 +235,10 @@ static void draw_agent_pov(HDC hdc, const arena* a){
             DeleteObject(dot);
         }
     } else {
-    int idx[5];
-    double dist[5];
+    int idx[NN_NEIGHBOURS];
+    double dist[NN_NEIGHBOURS];
     sim_visible_neighbours(a, a->agents, i, idx, dist);
-    for(int k = 0; k < 5; k++){
+    for(int k = 0; k < NN_NEIGHBOURS; k++){
         int o = idx[k];
         if(o < 0) continue;
         int ox = cx + (int)((a->agents[o].pos[0] - a->agents[i].pos[0]) * scale + 0.5);

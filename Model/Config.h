@@ -6,7 +6,9 @@
 
 // ===== Compile-Zeit Grenzen (Array-Groessen, Fenster) =====
 #define MAX_COUNT_AGENTS 1900
-#define NN_INPUT       26
+#define NN_NEIGHBOURS  32   // Nachbar-Slots je Agent (je 4 Werte)
+#define NN_SLOT_HUNTERS 5   // davon fuer Hunter: Hunter sehen 27 Preys + 5 Kollegen, Preys 5 Hunter + 27 Teammates
+#define NN_INPUT       (NN_NEIGHBOURS * 4 + NN_INPUT_TAIL)
 #define NN_OUTPUT       2   // Aktion: Wunschgeschwindigkeit x/y (das Gedaechtnis steckt im GRU)
 #define NN_VALUE        2   // Index des Wert-Ausgangs im Critic-Netz (linear)
 #define NN_NET_OUTPUT   3   // Ausgaenge des Critic-Netzes (die ersten NN_OUTPUT bleiben ungenutzt)
@@ -66,6 +68,7 @@
 #define DEF_HOF_EPOCH_PROBABILITY   0.25
 #define DEF_STEP_REWARD             0.001
 #define DEF_CATCH_REWARD            1.0
+#define DEF_CATCH_TEAM_SHARE        0.5    // Anteil des Fang-Grundwerts fuer jeden anderen Hunter, der das Prey sieht
 #define DEF_RARITY_BONUS            1.0
 #define DEF_FIRST_CONTACT_BONUS     1.0
 #define DEF_ASSIST_BONUS            0.25
@@ -94,6 +97,8 @@
 #define DEF_GAE_LAMBDA              0.95   // GAE: 1 = nur echte Rewards, 0 = voll dem Critic vertrauen
 #define DEF_CRITIC_HIDDEN           32     // eigener Critic: Encoder-Breite (1 Schicht)
 #define DEF_CRITIC_MEMORY           8      // eigener Critic: GRU-Breite
+#define DEF_CRITIC_NORM_RATE        3e-4   // PopArt: Anpassungsrate der Ziel-Statistik je Sample (0 = keine Normierung)
+#define DEF_CRITIC_HUBER            3.0    // Critic-Fehler (in Standardabweichungen) wird hier abgeschnitten
 #define DEF_HUNTER_SIPPEN_MIN       1
 #define DEF_BPTT_STEPS              8
 #define DEF_RL_GAMMA                0.99
@@ -161,6 +166,7 @@ typedef struct sim_config{
     // Rewards
     double step_reward;
     double catch_reward;
+    double catch_team_share;
     double rarity_bonus;
     double first_contact_bonus;
     double assist_bonus;
@@ -190,6 +196,8 @@ typedef struct sim_config{
     double gae_lambda;         // (PBT)
     int    critic_hidden;
     int    critic_memory;
+    double critic_norm_rate;
+    double critic_huber;
     bool   use_critic;
     bool   sticky_slots;
     int    bptt_steps;         // (PBT)

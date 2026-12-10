@@ -2,6 +2,7 @@
 #define SIMULATION_H
 
 #include <stdbool.h>
+#include <math.h>
 #include <stdint.h>
 #include "Config.h"
 #include "NeuralLogic.h"
@@ -47,7 +48,7 @@ typedef struct arena{
     int terrain_version;    // zaehlt bei jedem neuen Gelaende hoch (die Ansicht baut ihr Bild dann neu)
 
     agent agents[MAX_COUNT_AGENTS];
-    int slot_agent[MAX_COUNT_AGENTS][5];  // feste Nachbar-Slots: wer im Slot steht, bleibt dort, solange er sichtbar ist
+    int slot_agent[MAX_COUNT_AGENTS][NN_NEIGHBOURS];  // Nachbar-Slots (nach Abstand, oder fest mit sticky_slots)
     int agent_tribe[MAX_COUNT_AGENTS];      // kompakter Sippen-Index (siehe unten)
     int agent_lineage[MAX_COUNT_AGENTS];    // Index des urspruenglichen Preys
     int lineage_offspring[MAX_COUNT_AGENTS];// Nachkommen je urspruenglichem Prey
@@ -57,6 +58,9 @@ typedef struct arena{
     // Eigener Critic je Sippe (eigene Gewichte, eigener GRU). Input = Beobachtung + GRU-Zustand des Actors
     // (die ersten critic_mem_in Werte), Ausgang NN_VALUE = geschaetzter Return. Kein Gradient fliesst in den Actor.
     neural_net critics[2 * SIPPEN_MAX];
+    // PopArt je Sippe: der Critic lernt (Return - mu) / sigma; V = mu + sigma * Ausgang. nu = gleitendes Mittel der
+    // Quadrate. Aendern sich mu/sigma, wird die Ausgabeschicht so umgerechnet, dass V gleich bleibt.
+    double critic_mu[2 * SIPPEN_MAX], critic_nu[2 * SIPPEN_MAX];
     nn_layout critic_layout;
     int critic_mem_in;
     tribe_hparams tribe_hp[2 * SIPPEN_MAX];   // PBT: Hyperparameter je Sippe
@@ -164,6 +168,11 @@ static inline int sim_sippen_count(const sim_config* cfg, int count){
     return sippen < 1 ? 1 : sippen;
 }
 
+static inline double sim_critic_sigma(const arena* a, int slot){
+    double var = a->critic_nu[slot] - a->critic_mu[slot] * a->critic_mu[slot];
+    return var > 1e-4 ? sqrt(var) : 1e-2;
+}
+
 // Hive-Mind: alle Hunter teilen ein Netz (eine Sippe).
 // Hunter haben eine eigene Mindestgroesse (wenige Hunter sollen trotzdem mehrere Sippen bilden koennen).
 static inline int sim_hunter_sippen(const sim_config* cfg){
@@ -233,6 +242,6 @@ void fill_input_for_agent_from_state(const arena* a, const agent state[], int in
 // (gleiche Auswahl wie fill_input); gibt die Anzahl gefuellter Slots zurueck.
 // Feste Nachbar-Slots aus dem Zustand vor dem Step neu zuordnen (am Anfang von simulation_step).
 void sim_update_slots(arena* a);
-int sim_visible_neighbours(const arena* a, const agent state[], int index, int idx[5], double dist[5]);
+int sim_visible_neighbours(const arena* a, const agent state[], int index, int idx[NN_NEIGHBOURS], double dist[NN_NEIGHBOURS]);
 
 #endif
