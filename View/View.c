@@ -4,7 +4,7 @@
 #include <string.h>
 #include <wchar.h>
 #include <windows.h>
-#include "Config.h"
+#include "../Model/Config.h"
 #include "View.h"
 
 HFONT font_small = NULL;

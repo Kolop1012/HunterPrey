@@ -10,10 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#include "Config.h"
-#include "NeuralLogic.h"
-#include "Simulation.h"
-#include "Training.h"
+#include "Model/Config.h"
+#include "Model/NeuralLogic.h"
+#include "Model/Simulation.h"
+#include "Model/Training.h"
 
 // Benchmark gegen feste Gegner (keine Lernschritte, keine Teilung): mittlerer Anteil lebender Preys ueber
 // max_steps_per_epoch Steps, gemittelt ueber episodes Durchlaeufe mit festen Seeds.

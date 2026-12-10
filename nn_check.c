@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#include "NeuralLogic.h"
+#include "Model/NeuralLogic.h"
 
 #define T_STEPS 6
 

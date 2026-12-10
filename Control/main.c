@@ -2,10 +2,10 @@
 #include <stdlib.h>
 #include <stdbool.h>
 #include <time.h>
-#include "Config.h"
-#include "Simulation.h"
-#include "Persistence.h"
-#include "View.h"
+#include "../Model/Config.h"
+#include "../Model/Simulation.h"
+#include "../Model/Persistence.h"
+#include "../View/View.h"
 #include "App.h"
 
 int main(void){

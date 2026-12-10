@@ -2,11 +2,14 @@
 
 Build (MSYS2 gcc, Windows only):
 
-    gcc -O3 -march=native -fopenmp main.c App.c Simulation.c Training.c NeuralLogic.c Config.c Persistence.c View.c ViewArena.c ViewDashboard.c ViewConfig.c -o SIMPLY_RL.exe -lgdi32
+    gcc -O3 -march=native -fopenmp Control/main.c Control/App.c Model/Simulation.c Model/Training.c Model/NeuralLogic.c Model/Config.c Model/Persistence.c View/View.c View/ViewArena.c View/ViewDashboard.c View/ViewConfig.c -o SIMPLY_RL.exe -lgdi32
 
 `-march=native` ties the exe to this CPU family; use `-mavx2 -mfma` or drop it for a portable build. Do not compile `RL.c` (old single-file version, kept only as reference, no longer matches the headers).
 
 ## Architecture (MVC)
+
+Sources live in three folders: `Model/` (simulation, training, network math, config, persistence; no Windows GUI code), `View/` (all drawing and windows), `Control/` (`main.c`, `App.c`: epoch loop and input handling). Includes use relative paths (`../Model/Simulation.h`), so no `-I` flags are needed. `headless_check.c`, `nn_check.c` and the old `RL.c` stay in the root.
+
 
 - **Model**: `Config.c/.h` (`sim_config` + parameter registry), `NeuralLogic.c/.h` (network math: residual encoder -> GRU -> action head + linear critic head (`NN_VALUE`), BPTT, `nn_reshape` grow/shrink), `Simulation.c/.h` (game logic), `Training.c/.h` (actor-critic with GAE on a shared net, critic warm-up, PBT incl. architecture, anchor tests + plateau detection, growth, hall of fame), `Persistence.c/.h` (checkpoints + CSV logs in `network_persistent/`).
 - **Controller**: `App.c/.h` (owns `app_state`, the epoch loop, pending config edits); `main.c` is a thin entry that runs the config dialog then `app_run()`.
@@ -32,8 +35,8 @@ Build (MSYS2 gcc, Windows only):
 
 `training.md` describes the training algorithm and its known weak points; keep it in sync when changing `Training.c` or the rewards in `Simulation.c`.
 
-Network self-test: `gcc -O2 -fopenmp nn_check.c NeuralLogic.c -o nn_check.exe` checks the BPTT gradients numerically and that growing with `nn_reshape` keeps outputs unchanged. Run it after every change to `NeuralLogic.c`.
+Network self-test: `gcc -O2 -fopenmp nn_check.c Model/NeuralLogic.c -o nn_check.exe` checks the BPTT gradients numerically and that growing with `nn_reshape` keeps outputs unchanged. Run it after every change to `NeuralLogic.c`.
 
-Headless check of learning: `headless_check.c` links `Simulation.c Training.c NeuralLogic.c Config.c Persistence.c` (no windows), builds an `arena` via `arena_create()` and loops `arena_epoch_begin/step/end`. It measures the cosine between agent movement and the direction to the nearest opponent; the catch rate alone says little. Args: `everything` (everything_mode + cap 100), `epochs=N`, `grow=N` (growth every N epochs, 0 = off), `split=N` (prey splitting, 0 = off; with splitting on, populations reach ~1900 agents and epochs get slow), `arch` (pbt_architecture with tribes of 4), and any registry key as `key=value` (e.g. `anchor_eval_every=2`). At the end it runs a fixed benchmark (`arena.scripted[]`: trained hunters vs. scripted fleeing preys and trained preys vs. scripted chasing hunters, no splitting, 5 seeded episodes) plus a scripted-vs-scripted reference, and prints averages over the last 50 epochs; `seed=N` sets the seed. A link error `ld returned 5` means the target exe is still running — build to another name.
+Headless check of learning: `headless_check.c` links `Model/Simulation.c Model/Training.c Model/NeuralLogic.c Model/Config.c Model/Persistence.c` (no windows), builds an `arena` via `arena_create()` and loops `arena_epoch_begin/step/end`. It measures the cosine between agent movement and the direction to the nearest opponent; the catch rate alone says little. Args: `everything` (everything_mode + cap 100), `epochs=N`, `grow=N` (growth every N epochs, 0 = off), `split=N` (prey splitting, 0 = off; with splitting on, populations reach ~1900 agents and epochs get slow), `arch` (pbt_architecture with tribes of 4), and any registry key as `key=value` (e.g. `anchor_eval_every=2`). At the end it runs a fixed benchmark (`arena.scripted[]`: trained hunters vs. scripted fleeing preys and trained preys vs. scripted chasing hunters, no splitting, 5 seeded episodes) plus a scripted-vs-scripted reference, and prints averages over the last 50 epochs; `seed=N` sets the seed. A link error `ld returned 5` means the target exe is still running — build to another name.
 
 Source files use CRLF line endings; comments and prompts are German.

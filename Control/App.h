@@ -3,8 +3,8 @@
 
 #include <stdbool.h>
 #include <windows.h>
-#include "Config.h"
-#include "Simulation.h"
+#include "../Model/Config.h"
+#include "../Model/Simulation.h"
 
 typedef enum { DASH_METRICS, DASH_PARAMS } dashboard_mode;
 
