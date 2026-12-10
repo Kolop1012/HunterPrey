@@ -177,8 +177,12 @@ static void draw_panel(HDC dc, const evo_world* w, int epoch){
                  st->mean[0], st->mean[1], st->mean[2], st->mean[3], st->mean[4]);
         put_text(dc, x, y, font_small, RGB(50, 50, 50), ALIGN_LEFT, t);
         y += 20;
-        swprintf(t, 256, L"Fruchtbar nach %.0f  ·  Mutation %.3f  ·  sexuell %.0f %%  ·  Netz %.1f x %.1f  ·  Energie %.0f %%",
-                 st->mean[5], st->mean[6], 100.0 * st->mean[7], st->mean_hidden, st->mean_memory, 100.0 * st->mean_energy);
+        swprintf(t, 256, L"Fruchtbar nach %.0f  ·  Mutation %.3f  ·  sexuell %.0f %%  ·  Energie %.0f %%",
+                 st->mean[5], st->mean[6], 100.0 * st->mean[7], 100.0 * st->mean_energy);
+        put_text(dc, x, y, font_small, RGB(50, 50, 50), ALIGN_LEFT, t);
+        y += 20;
+        swprintf(t, 256, L"Netz %.1f x %.1f  ·  Verbindungen %.0f %%  ·  Verdrahtung %.2f  ·  Hebb %.4f (A %.2f B %.2f C %.2f D %.2f)",
+                 st->mean_hidden, st->mean_memory, 100.0 * st->mean_density, st->mean[8], st->mean[9], st->mean[10], st->mean[11], st->mean[12], st->mean[13]);
         put_text(dc, x, y, font_small, RGB(50, 50, 50), ALIGN_LEFT, t);
         y += 32;
     }

@@ -312,6 +312,14 @@ typedef struct sim_config{
     double evo_threshold_start, evo_invest_start;
     int    evo_fertility_prey, evo_fertility_hunter;   // Startwert des Fruchtbarkeits-Gens (Steps bis fruchtbar)
     double evo_init_scale;         // Ausgangsschicht der Zufallsnetze
+    double evo_connect_start;      // Anteil der moeglichen Verbindungen, die ein Zufallsnetz hat
+    double evo_wiring_start;       // Startwert des Verdrahtungs-Gens (Anteil "hinzufuegen" bei Verbindungs-Mutationen)
+    double evo_weight_mutations;   // erwartete Gewichts-Mutationen je Geburt = Mutations-Gen x dieser Wert
+    double evo_struct_mutations;   // erwartete Verbindungs-Mutationen (hinzu/weg) je Geburt = Mutations-Gen x dieser Wert
+    double evo_cost_synapse;       // Energie je Verbindung und Step
+    double evo_hebb_start;         // Startwert des Hebb-Staerke-Gens (0 = keine Plastizitaet)
+    double evo_hebb_mut;           // Schrittweite der Hebb-Staerke bei Mutation (x Mutations-Gen / 0.05)
+    double evo_hebb_clip;          // Hebb-Lernen haelt Gewichte in +-dieser Grenze
     double evo_action_noise;
     int    evo_baseline_steps;     // so lange wird die Zufalls-Ueberlebensdauer gemessen
     double evo_easy_target;        // leichter Modus endet bei Ueberlebensdauer >= x * Zufalls-Basislinie (beide Arten)

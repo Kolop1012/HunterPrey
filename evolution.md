@@ -45,6 +45,30 @@ hat ein eigenes Netz; gelernt wird nur ueber Geburt, Mutation und Tod.
 Grundwerte fuer Geschwindigkeit, Wendigkeit und Sicht sind die normalen Parameter (`max_speed_*`, `*_agility`,
 `sight_radius`, `hunter_sight_factor`).
 
+## Verbindungen und Mutation des Netzes
+
+- Eine **Verbindung** ist ein Gewicht ungleich 0; fehlende Verbindungen sind genau 0 (Biases zaehlen nicht, jedes
+  Neuron hat einen). Zufallsnetze haben `evo_connect_start` der moeglichen Verbindungen.
+- **Gewichts-Mutation:** je Geburt ~ Poisson(Mutations-Gen x `evo_weight_mutations`) zufaellige *vorhandene*
+  Verbindungen bzw. Biases bekommen einen Schritt N(0, `evo_weight_sigma`). Alle anderen bleiben unveraendert
+  (frueher: Rauschen auf alle Gewichte).
+- **Verbindungs-Mutation:** ~ Poisson(Mutations-Gen x `evo_struct_mutations`) Mal: mit Wahrscheinlichkeit =
+  **Verdrahtungs-Gen** eine fehlende Verbindung anlegen (Zufallsgewicht), sonst eine vorhandene entfernen.
+  Das Gen bestimmt also die Neigung zu dichter oder duenner Verdrahtung und mutiert selbst mit.
+- **Kosten:** `evo_cost_synapse` je Verbindung und Step (zusaetzlich `evo_cost_neuron` je Neuron).
+- Formmutationen (+-1 Neuron/Schicht, Net2Net) wie bisher; fehlende Verbindungen bleiben dabei fehlend.
+
+## Hebb-Lernen (Plastizitaet im Leben)
+
+- Gene: **Hebb-Staerke** (rate, Start `evo_hebb_start` = 0, Mutationsschritt `evo_hebb_mut`) und die **Regel**
+  A, B, C, D (Start 1, 0, 0, 0 = reine Hebb-Regel).
+- Je Step aendert sich jede vorhandene Verbindung um rate x (A x pre x post + B x pre + C x post + D), begrenzt auf
+  +-`evo_hebb_clip`. pre/post: Aktivitaet des sendenden/empfangenden Neurons (Input -> Encoder, Encoder ->
+  Encoder (Beitrag der residualen Schicht), Encoder/Gedaechtnis -> GRU-Tore, Gedaechtnis -> Ausgang).
+- Gelerntes gilt nur fuer dieses Leben: jeder Agent hat `brain` (handelt, lernt) und `born` (geerbt). Kinder
+  erben `born` (darwinsch, nicht lamarcksch). Mit rate 0 sind beide gleich.
+- Spaeter moeglich: eine eigene Hebb-Staerke je Verbindung (ein zweites Gen-Array neben den Gewichten).
+
 ## Fortpflanzung
 
 - **Fruchtbar:** Steps seit der letzten Fortpflanzung >= Fruchtbarkeits-Gen und Energie >= Schwelle x Kapazitaet.
@@ -97,3 +121,8 @@ Aufruf `evo_check epochs=N seed=N log key=value ...`.
   erfolgreiche Strategie. Der Uebergang kam ueber `evo_easy_max_steps`.
 - Im normalen Modus finden die Hunter an den kleinen Preys kaum genug Energie und halten sich nahe der
   Mindestpopulation. Stellschrauben: `evo_body_value` (Fleischwert), `evo_catch_efficiency`, `evo_cost_move`.
+
+Mit Verbindungen und Hebb-Genen (Standardwerte, 240 000 Steps, ein Seed): die Preys entwickelten aus Staerke 0 eine
+deutliche Plastizitaet (rate ~0.03) mit eigener Regel (A 0.73, C -0.86: Verbindungen zu sehr aktiven Neuronen
+werden schwaecher, ein selbststabilisierendes Hebb-Lernen), mehr Verbindungen (Verdrahtungs-Gen ~0.95, Dichte
+30 % -> ~40 %) und groessere Netze (11 x 10). Die Hunter blieben nahe an der reinen Hebb-Regel mit kleiner rate.

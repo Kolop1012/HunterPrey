@@ -322,6 +322,12 @@ static void step_forward(const neural_net* brain, const double* input, const dou
     }
 }
 
+int nn_step_stride(const nn_layout* L){ return step_stride(L); }
+
+void nn_step_activations(const neural_net* brain, const double* input, const double* h_prev, double* act){
+    step_forward(brain, input, h_prev, act);
+}
+
 void nn_step(const neural_net* brain, const double* input, const double* h_prev, double* h_out, double* output){
     const nn_layout* L = &brain->L;
     double* act = nn_scratch(0, (size_t)step_stride(L));

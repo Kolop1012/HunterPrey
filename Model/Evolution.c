@@ -128,6 +128,25 @@ double evo_sight(const evo_world* w, const evo_agent* a){
 double evo_capacity(const evo_world* w, const evo_agent* a){ return w->cfg.evo_capacity * a->g.size; }
 static int brain_neurons(const evo_agent* a){ return a->brain.L.hidden * a->brain.L.layers + a->brain.L.memory; }
 
+const char* evo_gene_names[EVO_GENES] = {"size", "muscle", "sight", "threshold", "invest", "fertility", "mutation", "sexual",
+                                         "wiring", "hebb_rate", "hebb_a", "hebb_b", "hebb_c", "hebb_d"};
+
+static void genome_values(const evo_genome* g, double* v){
+    v[0] = g->size; v[1] = g->muscle; v[2] = g->sight; v[3] = g->threshold; v[4] = g->invest; v[5] = g->fertility;
+    v[6] = g->mutation; v[7] = g->sexual ? 1.0 : 0.0; v[8] = g->wiring; v[9] = g->hebb_rate;
+    for(int k = 0; k < 4; k++) v[10 + k] = g->hebb[k];
+}
+
+// Verbindungen = Gewichte ungleich 0. Biases zaehlen nicht als Verbindung (jedes Neuron hat einen).
+static int count_synapses(const neural_net* n){
+    int c = 0;
+    for(int k = 0; k < n->L.param_count; k++) if(nn_is_weight(&n->L, k) && n->p[k] != 0.0) c++;
+    return c;
+}
+static int count_weights(const nn_layout* L){
+    return L->param_count - L->layers * L->hidden - 3 * L->memory - L->output;
+}
+
 static void clamp_genome(evo_genome* g){
     g->size = clampd(g->size, 0.2, 5.0);
     g->muscle = clampd(g->muscle, 0.0, 1.0);
@@ -136,6 +155,9 @@ static void clamp_genome(evo_genome* g){
     g->invest = clampd(g->invest, 0.02, 0.95);
     g->fertility = clampd(g->fertility, 10.0, 1e7);
     g->mutation = clampd(g->mutation, 1e-4, 0.5);
+    g->wiring = clampd(g->wiring, 0.0, 1.0);
+    g->hebb_rate = clampd(g->hebb_rate, 0.0, 1.0);
+    for(int k = 0; k < 4; k++) g->hebb[k] = clampd(g->hebb[k], -2.0, 2.0);
 }
 
 static evo_genome default_genome(const evo_world* w, int species, uint64_t* rng){
@@ -149,6 +171,10 @@ static evo_genome default_genome(const evo_world* w, int species, uint64_t* rng)
     g.fertility = species == EVO_HUNTER ? c->evo_fertility_hunter : c->evo_fertility_prey;
     g.mutation = c->evo_mutation_start;
     g.sexual = urand(rng) < c->evo_sexual_start;
+    g.wiring = c->evo_wiring_start;
+    g.hebb_rate = c->evo_hebb_start;
+    g.hebb[0] = 1.0;   // Start: reine Hebb-Regel "was zusammen feuert, verstaerkt sich"
+    g.hebb[1] = g.hebb[2] = g.hebb[3] = 0.0;
     return g;
 }
 
@@ -162,13 +188,64 @@ static void mutate_genome(evo_genome* g, double sigma, uint64_t* rng){
     g->threshold += sigma * grand(rng);
     g->invest += sigma * grand(rng);
     if(urand(rng) < sigma) g->sexual = !g->sexual;
+    g->wiring += sigma * grand(rng);
+    for(int k = 0; k < 4; k++) g->hebb[k] += sigma * grand(rng);
     clamp_genome(g);
 }
 
-static void mutate_brain_evo(evo_world* w, neural_net* net, double mutation){
-    double s = mutation * w->cfg.evo_weight_sigma;
-    if(s > 0.0){
-        for(int i = 0; i < net->L.param_count; i++) net->p[i] += s * grand(&w->rng);
+static void mutate_hebb_rate(evo_genome* g, double sigma, double step, uint64_t* rng){
+    g->hebb_rate += step * (sigma / 0.05) * grand(rng);
+    clamp_genome(g);
+}
+
+static int poisson(double lambda, uint64_t* rng){
+    if(lambda <= 0.0) return 0;
+    if(lambda > 50.0){
+        int v = (int)floor(lambda + sqrt(lambda) * grand(rng) + 0.5);
+        return v < 0 ? 0 : v;
+    }
+    double l = exp(-lambda), p = 1.0;
+    int k = 0;
+    do { k++; p *= urand(rng); } while(p > l);
+    return k - 1;
+}
+
+// Mutation des geerbten Netzes:
+//  - Gewichts-Mutationen (Anzahl ~ Poisson(Mutations-Gen x evo_weight_mutations)): nur vorhandene Verbindungen und
+//    Biases bekommen einen Schritt N(0, evo_weight_sigma); fehlende Verbindungen bleiben fehlend.
+//  - Verbindungs-Mutationen (~ Poisson(Mutations-Gen x evo_struct_mutations)): mit Wahrscheinlichkeit = Verdrahtungs-
+//    Gen eine fehlende Verbindung anlegen (Zufallsgewicht), sonst eine vorhandene entfernen (Gewicht 0).
+//  - Formmutation: mit evo_arch_mutation +-1 Neuron/Schicht.
+#define EVO_PICK_TRIES 32
+static void mutate_brain_evo(evo_world* w, neural_net* net, double mutation, double wiring){
+    const nn_layout* L = &net->L;
+    int P = L->param_count;
+    int n_w = poisson(mutation * w->cfg.evo_weight_mutations, &w->rng);
+    for(int m = 0; m < n_w; m++){
+        for(int t = 0; t < EVO_PICK_TRIES; t++){
+            int k = (int)(urand(&w->rng) * P);
+            if(k >= P) k = P - 1;
+            if(nn_is_weight(L, k) && net->p[k] == 0.0) continue;
+            double v = net->p[k] + w->cfg.evo_weight_sigma * grand(&w->rng);
+            net->p[k] = (v == 0.0 && nn_is_weight(L, k)) ? 1e-9 : v;
+            break;
+        }
+    }
+    int n_s = poisson(mutation * w->cfg.evo_struct_mutations, &w->rng);
+    for(int m = 0; m < n_s; m++){
+        bool add = urand(&w->rng) < wiring;
+        for(int t = 0; t < EVO_PICK_TRIES; t++){
+            int k = (int)(urand(&w->rng) * P);
+            if(k >= P) k = P - 1;
+            if(!nn_is_weight(L, k) || (net->p[k] != 0.0) == add) continue;
+            if(add){
+                double v = w->cfg.evo_weight_sigma * grand(&w->rng);
+                net->p[k] = v != 0.0 ? v : 1e-9;
+            } else {
+                net->p[k] = 0.0;
+            }
+            break;
+        }
     }
     if(urand(&w->rng) < w->cfg.evo_arch_mutation){
         int H = net->L.hidden, LY = net->L.layers, M = net->L.memory;
@@ -178,6 +255,13 @@ static void mutate_brain_evo(evo_world* w, neural_net* net, double mutation){
         else if(kind == 1) M = M + dir < 1 ? 1 : M + dir;
         else LY = LY + dir < 1 ? 1 : LY + dir;
         if(H != net->L.hidden || M != net->L.memory || LY != net->L.layers) nn_reshape(net, NULL, H, LY, M);
+    }
+}
+
+// Zufallsnetz mit nur evo_connect_start der moeglichen Verbindungen.
+static void prune_brain(evo_world* w, neural_net* net){
+    for(int k = 0; k < net->L.param_count; k++){
+        if(nn_is_weight(&net->L, k) && urand(&w->rng) >= w->cfg.evo_connect_start) net->p[k] = 0.0;
     }
 }
 
@@ -225,12 +309,15 @@ static evo_agent* spawn(evo_world* w, int species, const evo_genome* g, const ne
     a->id = w->next_id++;
     a->rng = xs_next(&w->rng) | 1ull;
     if(brain != NULL){
-        copy_brain(&a->brain, brain);
+        copy_brain(&a->born, brain);
     } else {
         nn_layout L = nn_make_layout(EVO_INPUT, w->cfg.nn_hidden, w->cfg.nn_layers, w->cfg.nn_memory);
-        nn_alloc(&a->brain, &L);
-        randomize_brain(&a->brain, w->cfg.evo_init_scale);
+        nn_alloc(&a->born, &L);
+        randomize_brain(&a->born, w->cfg.evo_init_scale);
+        prune_brain(w, &a->born);
     }
+    copy_brain(&a->brain, &a->born);
+    a->synapses = count_synapses(&a->born);
     ensure_h(a);
     double cap = evo_capacity(w, a);
     a->energy = energy < cap ? energy : cap;
@@ -371,6 +458,7 @@ void evo_destroy(evo_world* w){
     if(w->agents){
         for(int i = 0; i < w->slots; i++){
             nn_free(&w->agents[i].brain);
+            nn_free(&w->agents[i].born);
             free(w->agents[i].h);
             free(w->agents[i].h_next);
         }
@@ -532,7 +620,7 @@ static void give_birth(evo_world* w, int ia, int ib){
     if(b == NULL){
         g = a->g;
         sigma = a->g.mutation;
-        copy_brain(&child_brain, &a->brain);
+        copy_brain(&child_brain, &a->born);
     } else {
         // wie in der Natur: jedes Gen zufaellig von einem Elternteil, Mutation mit dem Mittel beider Mutationsstaerken
         g.size      = urand(&w->rng) < 0.5 ? a->g.size : b->g.size;
@@ -543,9 +631,14 @@ static void give_birth(evo_world* w, int ia, int ib){
         g.fertility = urand(&w->rng) < 0.5 ? a->g.fertility : b->g.fertility;
         g.mutation  = urand(&w->rng) < 0.5 ? a->g.mutation : b->g.mutation;
         g.sexual    = urand(&w->rng) < 0.5 ? a->g.sexual : b->g.sexual;
+        g.wiring    = urand(&w->rng) < 0.5 ? a->g.wiring : b->g.wiring;
+        g.hebb_rate = urand(&w->rng) < 0.5 ? a->g.hebb_rate : b->g.hebb_rate;
+        for(int k = 0; k < 4; k++) g.hebb[k] = urand(&w->rng) < 0.5 ? a->g.hebb[k] : b->g.hebb[k];
         sigma = 0.5 * (a->g.mutation + b->g.mutation);
-        const neural_net* first = urand(&w->rng) < 0.5 ? &a->brain : &b->brain;
-        const neural_net* second = first == &a->brain ? &b->brain : &a->brain;
+        // Netze: das geerbte, nicht das im Leben Gelernte. Gleiche Form: jedes Gewicht (und damit jede Verbindung)
+        // zufaellig von einem Elternteil.
+        const neural_net* first = urand(&w->rng) < 0.5 ? &a->born : &b->born;
+        const neural_net* second = first == &a->born ? &b->born : &a->born;
         copy_brain(&child_brain, first);
         if(first->L.param_count == second->L.param_count && first->L.hidden == second->L.hidden
            && first->L.layers == second->L.layers && first->L.memory == second->L.memory){
@@ -553,6 +646,7 @@ static void give_birth(evo_world* w, int ia, int ib){
         }
     }
     mutate_genome(&g, sigma, &w->rng);
+    mutate_hebb_rate(&g, sigma, w->cfg.evo_hebb_mut, &w->rng);
     // Lebensfaehigkeit: bekommt das Kind weniger als evo_min_birth_energy seiner Kapazitaet, findet keine Geburt
     // statt (die Eltern zahlen nichts). Sonst gewinnen winzige Kinder im Sekundentakt.
     double offer = a->g.invest * a->energy + (b != NULL ? b->g.invest * b->energy : 0.0);
@@ -560,7 +654,7 @@ static void give_birth(evo_world* w, int ia, int ib){
         nn_free(&child_brain);
         return;
     }
-    mutate_brain_evo(w, &child_brain, sigma);
+    mutate_brain_evo(w, &child_brain, sigma, g.wiring);
     double give = a->g.invest * a->energy;
     a->energy -= give;
     if(b != NULL){
@@ -704,8 +798,9 @@ static void immigrate(evo_world* w){
             if(pick >= 0){
                 g = w->agents[pick].g;
                 mutate_genome(&g, g.mutation, &w->rng);
-                copy_brain(&brain, &w->agents[pick].brain);
-                mutate_brain_evo(w, &brain, g.mutation);
+                mutate_hebb_rate(&g, g.mutation, w->cfg.evo_hebb_mut, &w->rng);
+                copy_brain(&brain, &w->agents[pick].born);
+                mutate_brain_evo(w, &brain, g.mutation, g.wiring);
                 gen = w->agents[pick].generation;
             } else {
                 g = default_genome(w, s, &w->rng);
@@ -718,6 +813,62 @@ static void immigrate(evo_world* w){
             alive++;
         }
     }
+}
+
+// ===== Hebb-Lernen =====
+// Jede vorhandene Verbindung aendert sich je Step um rate * (A*pre*post + B*pre + C*post + D), begrenzt auf
+// +-evo_hebb_clip. pre = Aktivitaet des sendenden, post = des empfangenden Neurons. Fehlende Verbindungen (0)
+// bleiben fehlend. Das Gelernte gilt nur fuer dieses Leben (Kinder erben born).
+
+static inline void hebb_one(double* wgt, double pre, double post, const double* r, double rate, double clip){
+    if(*wgt == 0.0) return;
+    double v = *wgt + rate * (r[0] * pre * post + r[1] * pre + r[2] * post + r[3]);
+    v = v > clip ? clip : (v < -clip ? -clip : v);
+    *wgt = v != 0.0 ? v : 1e-9;
+}
+
+static void hebb_update(neural_net* net, const evo_genome* g, double clip, const double* in, const double* h_prev, const double* act){
+    const nn_layout* L = &net->L;
+    int I = L->input, H = L->hidden, LY = L->layers, M = L->memory, O = L->output;
+    const double* enc = act;
+    const double* gate[3] = {enc + LY * H, enc + LY * H + M, enc + LY * H + 2 * M};   // z, r, n
+    const double* hn = enc + LY * H + 4 * M;
+    const double* out = hn + M;
+    const double* x = enc + (LY - 1) * H;
+    double rate = g->hebb_rate;
+    const double* r = g->hebb;
+    for(int k = 0; k < H; k++){
+        for(int i = 0; i < I; i++) hebb_one(&NN_W_IN(L, net, k, i), in[i], enc[k], r, rate, clip);
+    }
+    for(int l = 1; l < LY; l++){
+        const double* below = enc + (l - 1) * H;
+        const double* here = enc + l * H;
+        for(int k = 0; k < H; k++){
+            double post = here[k] - below[k];   // Beitrag dieser residualen Schicht
+            for(int p = 0; p < H; p++) hebb_one(&NN_W_H(L, net, l - 1, k, p), below[p], post, r, rate, clip);
+        }
+    }
+    for(int gi = 0; gi < 3; gi++){
+        for(int m = 0; m < M; m++){
+            double post = gate[gi][m];
+            for(int k = 0; k < H; k++) hebb_one(&NN_GRU_W(L, net, gi, m, k), x[k], post, r, rate, clip);
+            for(int k = 0; k < M; k++) hebb_one(&NN_GRU_U(L, net, gi, m, k), h_prev[k], post, r, rate, clip);
+        }
+    }
+    for(int o = 0; o < O; o++){
+        for(int m = 0; m < M; m++) hebb_one(&NN_W_OUT(L, net, o, m), hn[m], out[o], r, rate, clip);
+    }
+}
+
+static double* act_buffer(size_t n){
+    static _Thread_local double* buf = NULL;
+    static _Thread_local size_t cap = 0;
+    if(cap < n){
+        free(buf);
+        buf = malloc(sizeof(double) * n);
+        cap = n;
+    }
+    return buf;
 }
 
 // ===== Ein Step =====
@@ -735,11 +886,16 @@ void evo_step(evo_world* w){
         if(!a->alive) continue;
         double* in = w->inputs + (size_t)i * EVO_INPUT;
         sense(w, i, in);
-        double out[NN_OUTPUT];
-        nn_step(&a->brain, in, a->h, a->h_next, out);
-        double* t = a->h; a->h = a->h_next; a->h_next = t;
+        const nn_layout* L = &a->brain.L;
+        double* act = act_buffer((size_t)nn_step_stride(L));
+        nn_step_activations(&a->brain, in, a->h, act);
+        const double* hn = act + L->layers * L->hidden + 4 * L->memory;
+        const double* out = hn + L->memory;
+        memcpy(a->h_next, hn, sizeof(double) * (size_t)L->memory);
         a->wish[0] = out[0] + c->evo_action_noise * grand(&a->rng);
         a->wish[1] = out[1] + c->evo_action_noise * grand(&a->rng);
+        if(a->g.hebb_rate > 0.0) hebb_update(&a->brain, &a->g, c->evo_hebb_clip, in, a->h, act);
+        double* t = a->h; a->h = a->h_next; a->h_next = t;
     }
 
     // Bewegung + Kosten
@@ -773,7 +929,8 @@ void evo_step(evo_world* w){
                     + c->evo_cost_move * m * v2
                     + c->evo_cost_turn * m * dv / vref
                     + c->evo_cost_sight * a->g.sight * a->g.sight
-                    + c->evo_cost_neuron * (double)brain_neurons(a);
+                    + c->evo_cost_neuron * (double)brain_neurons(a)
+                    + c->evo_cost_synapse * (double)a->synapses;
         a->energy -= cf * cost;
         a->age++;
         a->since_birth_given++;
@@ -868,21 +1025,25 @@ void evo_epoch_begin(evo_world* w, int epoch){
 void evo_update_stats(evo_world* w){
     for(int s = 0; s < 2; s++){
         evo_species_stats* st = &w->st[s];
-        double sum[8] = {0};
-        double hid = 0, mem = 0, en = 0, age = 0;
+        double sum[EVO_GENES] = {0};
+        double hid = 0, mem = 0, en = 0, age = 0, dens = 0;
         int n = 0;
         for(int i = 0; i < w->count; i++){
             const evo_agent* a = &w->agents[i];
             if(!a->alive || a->species != s) continue;
-            sum[0] += a->g.size; sum[1] += a->g.muscle; sum[2] += a->g.sight; sum[3] += a->g.threshold;
-            sum[4] += a->g.invest; sum[5] += a->g.fertility; sum[6] += a->g.mutation; sum[7] += a->g.sexual ? 1.0 : 0.0;
+            double v[EVO_GENES];
+            genome_values(&a->g, v);
+            for(int k = 0; k < EVO_GENES; k++) sum[k] += v[k];
+            int nw = count_weights(&a->born.L);
+            dens += nw > 0 ? (double)a->synapses / (double)nw : 0.0;
             hid += a->brain.L.hidden; mem += a->brain.L.memory;
             en += a->energy / evo_capacity(w, a);
             age += (double)a->age;
             n++;
         }
         st->alive = n;
-        for(int k = 0; k < 8; k++) st->mean[k] = n > 0 ? sum[k] / n : 0.0;
+        for(int k = 0; k < EVO_GENES; k++) st->mean[k] = n > 0 ? sum[k] / n : 0.0;
+        st->mean_density = n > 0 ? dens / n : 0.0;
         st->mean_hidden = n > 0 ? hid / n : 0.0;
         st->mean_memory = n > 0 ? mem / n : 0.0;
         st->mean_energy = n > 0 ? en / n : 0.0;
@@ -890,7 +1051,6 @@ void evo_update_stats(evo_world* w){
     }
 }
 
-static const char* gene_names[8] = {"size", "muscle", "sight", "threshold", "invest", "fertility", "mutation", "sexual"};
 
 void evo_open_log(evo_world* w, const char* root_dir, unsigned seed){
     time_t now = time(NULL);
@@ -912,8 +1072,8 @@ void evo_open_log(evo_world* w, const char* root_dir, unsigned seed){
     for(int s = 0; s < 2; s++){
         const char* p = s == EVO_HUNTER ? "hunter" : "prey";
         fprintf(w->log, ",%s_alive,%s_births,%s_eaten,%s_starved,%s_old,%s_immigrants,%s_survival,%s_baseline", p, p, p, p, p, p, p, p);
-        for(int k = 0; k < 8; k++) fprintf(w->log, ",%s_%s", p, gene_names[k]);
-        fprintf(w->log, ",%s_hidden,%s_memory,%s_energy,%s_age,%s_generation", p, p, p, p, p);
+        for(int k = 0; k < EVO_GENES; k++) fprintf(w->log, ",%s_%s", p, evo_gene_names[k]);
+        fprintf(w->log, ",%s_hidden,%s_memory,%s_density,%s_energy,%s_age,%s_generation", p, p, p, p, p, p);
     }
     fprintf(w->log, "\n");
     (void)seed;
@@ -936,8 +1096,8 @@ void evo_epoch_end(evo_world* w, int epoch, double seconds){
         const evo_species_stats* st = &w->st[s];
         fprintf(w->log, ",%d,%lld,%lld,%lld,%lld,%lld,%.6g,%.6g", st->alive, st->births, st->deaths_eaten, st->deaths_starved,
                 st->deaths_age, st->immigrants, evo_survival(w, s), evo_baseline_survival(w, s));
-        for(int k = 0; k < 8; k++) fprintf(w->log, ",%.6g", st->mean[k]);
-        fprintf(w->log, ",%.4g,%.4g,%.4g,%.6g,%d", st->mean_hidden, st->mean_memory, st->mean_energy, st->mean_age, st->max_generation);
+        for(int k = 0; k < EVO_GENES; k++) fprintf(w->log, ",%.6g", st->mean[k]);
+        fprintf(w->log, ",%.4g,%.4g,%.4g,%.4g,%.6g,%d", st->mean_hidden, st->mean_memory, st->mean_density, st->mean_energy, st->mean_age, st->max_generation);
     }
     fprintf(w->log, "\n");
     fflush(w->log);

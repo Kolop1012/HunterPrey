@@ -32,7 +32,13 @@ typedef struct evo_genome{
     double fertility;   // Steps seit Geburt bzw. letzter Fortpflanzung, bis man wieder fruchtbar ist
     double mutation;    // eigene Mutationsstaerke (vererbt und selbst mutiert)
     bool   sexual;      // true: nur mit Partner (beide sexuell, fruchtbar, in Fressreichweite); false: Teilung
+    double wiring;      // 0..1: Anteil "Verbindung hinzufuegen" (Rest: entfernen) bei Verbindungs-Mutationen
+    double hebb_rate;   // Staerke des Hebb-Lernens (0 = Gewichte bleiben wie geerbt)
+    double hebb[4];     // Regel dw = rate * (A*pre*post + B*pre + C*post + D), nur fuer vorhandene Verbindungen
 } evo_genome;
+
+#define EVO_GENES 14   // Anzahl Gen-Werte in der Statistik (siehe evo_gene_names)
+extern const char* evo_gene_names[EVO_GENES];
 
 typedef struct evo_agent{
     bool       alive;
@@ -42,10 +48,12 @@ typedef struct evo_agent{
     long long  age;
     long long  since_birth_given;  // Steps seit der letzten eigenen Fortpflanzung (bzw. seit Geburt)
     evo_genome g;
-    neural_net brain;
+    neural_net brain;            // das Netz, mit dem der Agent handelt (aendert sich durch Hebb-Lernen)
+    neural_net born;             // das geerbte Netz; Kinder erben dieses, nicht das Gelernte (Darwin, nicht Lamarck)
     double*    h;                // GRU-Zustand (brain.L.memory Werte)
     double*    h_next;
     int        h_cap;
+    int        synapses;         // vorhandene Verbindungen (Gewichte != 0) im geerbten Netz
     double     wish[2];          // Netz-Ausgabe dieses Steps
     uint64_t   rng;
     int        generation;
@@ -61,8 +69,9 @@ typedef struct evo_species_stats{
     // Ueberlebensdauer = Lebens-Steps / Todesfaelle (Sterberate-Schaetzung, zaehlt Lebende mit)
     double base_exposure, base_deaths;     // Zufalls-Basislinie (erste evo_baseline_steps)
     double ema_exposure, ema_deaths;       // gleitend ueber evo_survival_window
-    double mean[8];                        // Gen-Mittel: size, muscle, sight, threshold, invest, fertility, mutation, sexual
+    double mean[EVO_GENES];                // Gen-Mittel, Reihenfolge wie evo_gene_names
     double mean_hidden, mean_memory, mean_energy, mean_age;
+    double mean_density;                   // Anteil vorhandener Verbindungen
     int    max_generation;
 } evo_species_stats;
 
