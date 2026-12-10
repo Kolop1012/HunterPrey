@@ -4,12 +4,12 @@
 #include <math.h>
 #include <omp.h>
 #include <windows.h>
-#include "Config.h"
-#include "NeuralLogic.h"
-#include "Simulation.h"
-#include "Training.h"
-#include "Persistence.h"
-#include "View.h"
+#include "../Model/Config.h"
+#include "../Model/NeuralLogic.h"
+#include "../Model/Simulation.h"
+#include "../Model/Training.h"
+#include "../Model/Persistence.h"
+#include "../View/View.h"
 #include "App.h"
 
 app_state app;

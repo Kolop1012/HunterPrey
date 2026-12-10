@@ -11,7 +11,7 @@ nn_layout nn_make_layout(int input, int hidden, int layers, int memory){
     L.hidden = hidden;
     L.layers = layers;
     L.memory = memory;
-    L.output = NN_OUTPUT;
+    L.output = NN_OUTPUT;   // Critic-Netze setzen NN_NET_OUTPUT und rufen nn_update_layout
     nn_update_layout(&L);
     return L;
 }
@@ -142,7 +142,9 @@ void randomize_brain(neural_net* brain, double output_init_scale){
         }
     }
     for(int o = 0; o < L->output; o++){
-        for(int m = 0; m < M; m++) NN_W_OUT(L, brain, o, m) = rand_range(-limit_out, limit_out);
+        // Der Critic startet bei 0 (er lernt erst, was ein Zustand wert ist).
+        for(int m = 0; m < M; m++) NN_W_OUT(L, brain, o, m) = o == NN_VALUE ? 0.0 : rand_range(-limit_out, limit_out);
+        NN_B_OUT(L, brain, o) = 0.0;
     }
 }
 
@@ -315,7 +317,8 @@ static void step_forward(const neural_net* brain, const double* input, const dou
         h[m] = (1.0 - z[m]) * n[m] + z[m] * h_prev[m];
     }
     for(int o = 0; o < L->output; o++){
-        out[o] = tanh(dot_product(&NN_W_OUT(L, brain, o, 0), h, M, NN_B_OUT(L, brain, o)));
+        double v = dot_product(&NN_W_OUT(L, brain, o, 0), h, M, NN_B_OUT(L, brain, o));
+        out[o] = o == NN_VALUE ? v : tanh(v);   // Aktion begrenzt, Wert-Schaetzung linear
     }
 }
 
@@ -328,7 +331,8 @@ void nn_step(const neural_net* brain, const double* input, const double* h_prev,
     memcpy(output, h + L->memory, sizeof(double) * (size_t)L->output);
 }
 
-void nn_bptt(const neural_net* brain, grad_buffer* grad, int T, const double* inputs, const double* h0, const double* d_output, double grad_clip){
+void nn_bptt(const neural_net* brain, grad_buffer* grad, int T, const double* inputs, const double* h0, const double* d_output,
+             const double* value_target, double value_coef, double grad_clip){
     if(T <= 0) return;
     const nn_layout* L = &brain->L;
     int I = L->input, H = L->hidden, LY = L->layers, M = L->memory, O = L->output;
@@ -351,7 +355,7 @@ void nn_bptt(const neural_net* brain, grad_buffer* grad, int T, const double* in
     double* dun = da + 3 * M;
     double* enc_delta = dun + M;
     double* pre = enc_delta + LY * H;
-    double out_delta[NN_OUTPUT];
+    double out_delta[NN_NET_OUTPUT];
     memset(dh_next, 0, sizeof(double) * (size_t)M);
 
     for(int t = T - 1; t >= 0; t--){
@@ -369,7 +373,12 @@ void nn_bptt(const neural_net* brain, grad_buffer* grad, int T, const double* in
 
         memcpy(dh, dh_next, sizeof(double) * (size_t)M);
         for(int o = 0; o < O; o++){
-            out_delta[o] = clamp(d_output[(size_t)t * (size_t)O + o], -grad_clip, grad_clip) * (1.0 - out[o] * out[o]);
+            if(o == NN_VALUE){
+                // Critic: Regression auf das Ziel (Loss value_coef/2 * (V - Ziel)^2), mit dem aktuellen V.
+                out_delta[o] = value_target != NULL ? clamp(value_coef * (out[o] - value_target[t]), -grad_clip, grad_clip) : 0.0;
+            } else {
+                out_delta[o] = clamp(d_output[(size_t)t * (size_t)O + o], -grad_clip, grad_clip) * (1.0 - out[o] * out[o]);
+            }
             NN_B_OUT(L, g, o) += out_delta[o];
             add_scaled(&NN_W_OUT(L, g, o, 0), h, out_delta[o], M);
             add_scaled(dh, &NN_W_OUT(L, brain, o, 0), out_delta[o], M);

@@ -1,1 +1,1 @@
-gcc -O3 -march=native -fopenmp main.c App.c Simulation.c Training.c NeuralLogic.c Config.c Persistence.c View.c ViewArena.c ViewDashboard.c ViewConfig.c -o SIMPLY_RL.exe -lgdi32
+gcc -O3 -march=native -fopenmp Control/main.c Control/App.c Model/Simulation.c Model/Training.c Model/NeuralLogic.c Model/Config.c Model/Persistence.c View/View.c View/ViewArena.c View/ViewDashboard.c View/ViewConfig.c -o SIMPLY_RL.exe -lgdi32

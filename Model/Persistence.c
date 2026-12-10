@@ -12,7 +12,7 @@
 #include "Persistence.h"
 
 #define CHECKPOINT_MAGIC "HPNETCK1"
-#define CHECKPOINT_VERSION 4   // 4: residualer Encoder -> GRU -> Output, ohne Critic, mit PBT-Hyperparametern
+#define CHECKPOINT_VERSION 6   // 6: Actor ohne Critic-Ausgang (Critic ist ein eigenes Netz, wird nicht gespeichert), PBT inkl. GAE-Lambda
 #define PATH_LENGTH 512
 
 typedef struct checkpoint_header{

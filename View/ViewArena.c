@@ -3,12 +3,12 @@
 #include <math.h>
 #include <string.h>
 #include <windows.h>
-#include "Config.h"
-#include "NeuralLogic.h"
-#include "Simulation.h"
-#include "Training.h"
+#include "../Model/Config.h"
+#include "../Model/NeuralLogic.h"
+#include "../Model/Simulation.h"
+#include "../Model/Training.h"
 #include "View.h"
-#include "App.h"
+#include "../Control/App.h"
 
 static HWND render_window = NULL;
 static bool slider_dragging = false;

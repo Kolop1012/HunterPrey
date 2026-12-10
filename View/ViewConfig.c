@@ -3,11 +3,11 @@
 #include <string.h>
 #include <wchar.h>
 #include <windows.h>
-#include "Config.h"
-#include "NeuralLogic.h"
-#include "Persistence.h"
+#include "../Model/Config.h"
+#include "../Model/NeuralLogic.h"
+#include "../Model/Persistence.h"
 #include "View.h"
-#include "App.h"
+#include "../Control/App.h"
 
 // Startfenster (modal): Preset-Auswahl, Checkpoint-Auswahl und ein Eingabefeld
 // je Registry-Parameter. "Training starten" uebernimmt die Werte in cfg_target.

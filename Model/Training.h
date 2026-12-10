@@ -42,13 +42,14 @@ typedef struct tribe_hparams{
     double advantage_ema;
     double action_z_clip;
     double mutation_strength;
+    double gae_lambda;
     int adam_batch;
     int rl_n_step;
     int bptt_steps;
 } tribe_hparams;
 
-// Ohne Critic ist die Baseline ein gleitendes Mittel der Returns je Agent; der Actor lernt mit
-// (Return - Baseline) / RMS, seine Schrittweite haengt so nicht von der Groesse der Rewards ab.
+// Der Actor lernt mit Advantage / RMS (gleitend je Agent): seine Schrittweite haengt so nicht von der Groesse
+// der Rewards ab. Die Baseline ist der Critic (baseline ist nur noch ein Rest des alten Formats).
 typedef struct agent_advantage_scale{
     double baseline;
     double mean_square;
@@ -59,7 +60,12 @@ typedef struct agent_advantage_scale{
 typedef struct agent_train_stats{
     double actor_loss;
     long long updates;
-    char padding[48];
+    double value_err2;     // Summe (Ziel - V)^2
+    double target_sum;     // Summe Ziel
+    double target_sq;      // Summe Ziel^2
+    double value_sum;      // Summe V (Diagnose)
+    double adv_abs;        // Summe |Advantage| vor Normierung (Diagnose)
+    char padding[8];
 } agent_train_stats;
 
 struct arena;

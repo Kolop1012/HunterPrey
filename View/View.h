@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <windows.h>
-#include "Config.h"
+#include "../Model/Config.h"
 
 struct arena;
 typedef struct arena arena;

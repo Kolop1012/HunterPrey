@@ -43,16 +43,22 @@ typedef struct arena{
     double hill_pos[MAX_HILLS][2], hill_sigma[MAX_HILLS], hill_amp[MAX_HILLS];
     int cave_count;
     double cave_pos[MAX_CAVES][2], cave_radius[MAX_CAVES];
+    bool scripted[2];       // Benchmark: Gruppe (0 Hunter, 1 Preys) handelt nach fester Regel statt Netz
     int terrain_version;    // zaehlt bei jedem neuen Gelaende hoch (die Ansicht baut ihr Bild dann neu)
 
     agent agents[MAX_COUNT_AGENTS];
-    neural_net agent_own_brains[MAX_COUNT_AGENTS];  // private (mutierte) Gehirne von Teilungs-Klonen, lazy
+    int slot_agent[MAX_COUNT_AGENTS][5];  // feste Nachbar-Slots: wer im Slot steht, bleibt dort, solange er sichtbar ist
     int agent_tribe[MAX_COUNT_AGENTS];      // kompakter Sippen-Index (siehe unten)
     int agent_lineage[MAX_COUNT_AGENTS];    // Index des urspruenglichen Preys
     int lineage_offspring[MAX_COUNT_AGENTS];// Nachkommen je urspruenglichem Prey
 
     // Sippen-Netze, kompakt: Hunter-Sippen in [0, s_h), Prey-Sippen in [SIPPEN_MAX, SIPPEN_MAX+s_p).
     neural_net brains[2 * SIPPEN_MAX];
+    // Eigener Critic je Sippe (eigene Gewichte, eigener GRU). Input = Beobachtung + GRU-Zustand des Actors
+    // (die ersten critic_mem_in Werte), Ausgang NN_VALUE = geschaetzter Return. Kein Gradient fliesst in den Actor.
+    neural_net critics[2 * SIPPEN_MAX];
+    nn_layout critic_layout;
+    int critic_mem_in;
     tribe_hparams tribe_hp[2 * SIPPEN_MAX];   // PBT: Hyperparameter je Sippe
     sim_config hp_center;                     // Startwerte, auf die tribe_hp zuletzt gesetzt wurden
     // Anker: eingefrorene Gegner, an denen echter Fortschritt gemessen wird (0 = Hunter, 1 = Preys).
@@ -96,6 +102,12 @@ typedef struct arena{
     // Trainings-Zustand
     adam_state actor_adam[2 * SIPPEN_MAX];
     grad_buffer actor_grad[MAX_COUNT_AGENTS];
+    adam_state critic_adam[2 * SIPPEN_MAX];
+    grad_buffer critic_grad[MAX_COUNT_AGENTS];
+    double* critic_h;        // [max_live_agents * critic_layout.memory] GRU-Zustand des Critics je Agent
+    double* critic_h_prev;   // dito vor dem Step (fuer BPTT)
+    double* step_critic_input;   // [max_live_agents * critic_layout.input]
+    double step_value[MAX_COUNT_AGENTS];   // Critic-Schaetzung dieses Steps
     // Verlauf je Agent fuer N-Step-Returns und BPTT: Ring mit hist_capacity Steps, Step t liegt in Slot
     // t % hist_capacity. [hist_first, hist_next) = gespeicherte, noch nicht trainierte Steps.
     int hist_capacity;
@@ -103,6 +115,8 @@ typedef struct arena{
     double* hist_h;          // [max_live_agents * cap * SIM_H_STRIDE] GRU-Zustand vor dem Step
     double* hist_mean;       // [max_live_agents * cap * NN_OUTPUT]
     double* hist_action;     // [max_live_agents * cap * NN_OUTPUT]
+    double* hist_value;      // [max_live_agents * cap] Critic-Schaetzung beim Handeln
+    double* hist_ch;         // [max_live_agents * cap * critic_layout.memory] Critic-GRU-Zustand vor dem Step
     double* hist_reward;     // [max_live_agents * cap]
     unsigned char* hist_terminal; // [max_live_agents * cap]
     int hist_first[MAX_COUNT_AGENTS];
@@ -137,6 +151,9 @@ typedef struct arena{
     double current_action_std;   // Mittel der Sippen-Exploration (Anzeige)
     double mean_actor_lr;        // Mittel der Sippen-Lernraten (Anzeige)
     double mean_n_step;          // Mittel der Sippen-N-Steps (Anzeige)
+    double mean_gae_lambda;      // Mittel der Sippen-Lambdas (Anzeige)
+    double critic_ev[2 * SIPPEN_MAX];   // Explained Variance des Critics je Sippe (letzte Epoche mit Daten)
+    double mean_critic_ev;       // Mittel ueber die benutzten Sippen (Anzeige)
     double mean_hidden, mean_layers, mean_memory;   // Mittel der Sippen-Netzformen (Anzeige)
 } arena;
 
@@ -148,8 +165,12 @@ static inline int sim_sippen_count(const sim_config* cfg, int count){
 }
 
 // Hive-Mind: alle Hunter teilen ein Netz (eine Sippe).
+// Hunter haben eine eigene Mindestgroesse (wenige Hunter sollen trotzdem mehrere Sippen bilden koennen).
 static inline int sim_hunter_sippen(const sim_config* cfg){
-    return cfg->rule_hive_mind ? 1 : sim_sippen_count(cfg, cfg->hunter_count);
+    if(cfg->rule_hive_mind) return 1;
+    int sippen = cfg->hunter_count / (cfg->hunter_sippen_min > 0 ? cfg->hunter_sippen_min : 1);
+    if(sippen > SIPPEN_MAX) sippen = SIPPEN_MAX;
+    return sippen < 1 ? 1 : sippen;
 }
 
 static inline bool sim_is_hunter(const arena* a, int index){
@@ -210,6 +231,8 @@ double distance_agents(const arena* a, int i, int j);
 void fill_input_for_agent_from_state(const arena* a, const agent state[], int index, double input[]);
 // Die bis zu 5 Nachbarn, die das Netz des Agenten tatsaechlich als Input bekommt
 // (gleiche Auswahl wie fill_input); gibt die Anzahl gefuellter Slots zurueck.
+// Feste Nachbar-Slots aus dem Zustand vor dem Step neu zuordnen (am Anfang von simulation_step).
+void sim_update_slots(arena* a);
 int sim_visible_neighbours(const arena* a, const agent state[], int index, int idx[5], double dist[5]);
 
 #endif
