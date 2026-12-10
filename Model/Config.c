@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +19,11 @@ static const cfg_param cfg_params[] = {
     // Population
     CFG_I(count_agents,            "Anzahl Agenten",                  CFG_EPOCH,   2.0, MAX_COUNT_AGENTS, DEF_COUNT_AGENTS),
     CFG_I(hunter_count,            "Anzahl Jaeger",                   CFG_EPOCH,   1.0, MAX_COUNT_AGENTS - 1, DEF_HUNTER_COUNT),
+    CFG_D(hunter_starve_factor,    "Hunter verhungern nach x Teilungszeit (0 = aus)", CFG_LIVE, 0.0, 100.0, DEF_HUNTER_STARVE_FACTOR),
+    CFG_D(hunter_starve_penalty,   "Hunter: Strafe beim Verhungern",  CFG_LIVE,    0.0, 100.0, DEF_HUNTER_STARVE_PENALTY),
+    CFG_I(hunter_starve_ramp,      "Hunger: Einschleichen ueber x Epochen", CFG_EPOCH, 0.0, CFG_NO_MAX, DEF_HUNTER_STARVE_RAMP),
+    CFG_I(hunter_birth_catches,    "Hunter teilt sich nach x Faengen (0 = aus)", CFG_RESTART, 0.0, 10000.0, DEF_HUNTER_BIRTH_CATCHES),
+    CFG_I(hunter_max,              "Max. Hunter (inkl. Nachwuchs)",   CFG_RESTART, 1.0, MAX_HUNTER_SLOTS, DEF_HUNTER_MAX),
     CFG_B(everything_mode,         "Everything-Mode",                 CFG_RESTART, DEF_EVERYTHING_MODE),
     CFG_I(agent_input_cap,         "Max. Agenten (inkl. Teilung)",    CFG_RESTART, 2.0, MAX_COUNT_AGENTS, DEF_AGENT_INPUT_CAP),
     CFG_I(epochs,                  "Anzahl Epochen",                  CFG_LIVE,    1.0, CFG_NO_MAX, DEF_EPOCHS),
@@ -213,11 +219,62 @@ void cfg_validate(sim_config* cfg){
     if(cfg->grow_max_layers < cfg->nn_layers) cfg->grow_max_layers = cfg->nn_layers;
 }
 
+double cfg_automation_value(const cfg_automation* au, double start, int epoch){
+    if(au->end_epoch <= 1) return au->max_value;
+    double t = (double)(epoch - 1) / (double)(au->end_epoch - 1);
+    if(t <= 0.0) return start;
+    if(t >= 1.0) return au->max_value;
+    double bend = au->bend < 0.02 ? 0.02 : (au->bend > 0.98 ? 0.98 : au->bend);
+    double k = log(bend) / log(0.5);
+    return start + (au->max_value - start) * pow(t, k);
+}
+
+bool cfg_automatable(const cfg_param* p){
+    return p != NULL && p->type != CFG_T_BOOL && p->apply != CFG_RESTART;
+}
+
+int cfg_automation_candidates(const cfg_param** out, int max_count){
+    static const char* top[] = {
+        "hunter_starve_factor", "prey_split_steps", "max_speed_hunter", "max_speed_prey", "hunter_agility", "prey_agility",
+        "sight_radius", "hunter_sight_factor", "action_std", "actor_lr", "shaping_reward", "catch_reward", "step_reward",
+        "mutation_strength", "rl_gamma", "max_steps_per_epoch", "hof_epoch_probability", "wall_penalty"
+    };
+    int n = 0;
+    for(int k = 0; k < (int)(sizeof(top) / sizeof(top[0])) && n < max_count; k++){
+        const cfg_param* p = cfg_param_find(top[k]);
+        if(cfg_automatable(p)) out[n++] = p;
+    }
+    for(int i = 0; i < CFG_COUNT && n < max_count; i++){
+        const cfg_param* p = &cfg_params[i];
+        if(!cfg_automatable(p)) continue;
+        bool seen = false;
+        for(int j = 0; j < n; j++) seen = seen || out[j] == p;
+        if(!seen) out[n++] = p;
+    }
+    return n;
+}
+
 bool cfg_load_file(sim_config* cfg, const char* path){
     FILE* f = fopen(path, "r");
     if(f == NULL) return false;
     char line[256];
+    cfg->auto_count = 0;
     while(fgets(line, sizeof(line), f)){
+        // Automatisierung: auto=<key>,<max>,<end_epoch>,<bend>
+        if(strncmp(line, "auto=", 5) == 0){
+            char key[40];
+            double max_value, bend;
+            int end_epoch;
+            if(cfg->auto_count < CFG_AUTO_MAX && sscanf(line + 5, "%39[^,],%lf,%d,%lf", key, &max_value, &end_epoch, &bend) == 4
+               && cfg_automatable(cfg_param_find(key))){
+                cfg_automation* au = &cfg->autos[cfg->auto_count++];
+                snprintf(au->key, sizeof(au->key), "%s", key);
+                au->max_value = max_value;
+                au->end_epoch = end_epoch < 2 ? 2 : end_epoch;
+                au->bend = bend;
+            }
+            continue;
+        }
         char* eq = strchr(line, '=');
         if(line[0] == '#' || eq == NULL) continue;
         *eq = '\0';
@@ -243,6 +300,10 @@ bool cfg_save_file(const sim_config* cfg, const char* path){
         if(p->type == CFG_T_DOUBLE) fprintf(f, "%g", v);
         else fprintf(f, "%d", (int)v);
         fprintf(f, "\n");
+    }
+    for(int k = 0; k < cfg->auto_count; k++){
+        const cfg_automation* au = &cfg->autos[k];
+        fprintf(f, "auto=%s,%g,%d,%g\n", au->key, au->max_value, au->end_epoch, au->bend);
     }
     fclose(f);
     return true;

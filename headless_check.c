@@ -71,6 +71,12 @@ int main(int argc, char** argv){
         }
         if(strncmp(argv[i], "epochs=", 7) == 0) cfg.epochs = atoi(argv[i] + 7);
         if(strncmp(argv[i], "split=", 6) == 0) cfg.prey_split_steps = atoi(argv[i] + 6);
+        // Automatisierung: auto=<key>,<max>,<end_epoch>,<bend>
+        if(strncmp(argv[i], "auto=", 5) == 0 && cfg.auto_count < CFG_AUTO_MAX){
+            cfg_automation* au = &cfg.autos[cfg.auto_count];
+            if(sscanf(argv[i] + 5, "%39[^,],%lf,%d,%lf", au->key, &au->max_value, &au->end_epoch, &au->bend) == 4) cfg.auto_count++;
+            continue;
+        }
         // Jeder andere Registry-Schluessel als key=value, z. B. anchor_eval_every=2
         const char* eq = strchr(argv[i], '=');
         if(eq != NULL){
@@ -94,7 +100,7 @@ int main(int argc, char** argv){
     srand(seed);
     if(cfg.pop_size > 1) return run_population(&cfg);
     double t_start = omp_get_wtime();
-    double last_catch = 0.0, last_born = 0.0, last_steps = 0.0, last_hunter = 0.0;
+    double last_catch = 0.0, last_born = 0.0, last_steps = 0.0, last_hunter = 0.0, last_hborn = 0.0, last_hstarved = 0.0;
     int last_n = 0;
     arena* a = arena_create(&cfg);
     if(a == NULL){
@@ -109,6 +115,12 @@ int main(int argc, char** argv){
             while(arena_epoch_running(a)) arena_epoch_step(a);
         }
         arena_epoch_end(a, e + 1);
+        if(getenv("AUTO_DIAG") != NULL){
+            for(int k = 0; k < a->cfg.auto_count; k++){
+                const cfg_param* p = cfg_param_find(a->cfg.autos[k].key);
+                if(p != NULL) printf("E%3d %s = %g\n", e + 1, p->key, cfg_get(&a->cfg, p));
+            }
+        }
         if(getenv("CRITIC_DIAG") != NULL){
             // je Gruppe: Explained Variance, mittleres V, Mittel/Streuung der Ziele, mittlerer |Advantage|
             for(int g = 0; g < 2; g++){
@@ -129,6 +141,8 @@ int main(int argc, char** argv){
             last_born += a->last_epoch_born_prey;
             last_steps += a->last_epoch_steps;
             last_hunter += a->last_epoch_hunter_avg;
+            last_hborn += a->last_epoch_born_hunters;
+            last_hstarved += a->last_epoch_starved_hunters;
             last_n++;
         }
         for(int k = 0; k < a->evolution_event_count; k++){
@@ -141,12 +155,15 @@ int main(int argc, char** argv){
             printf("Epoche %d | Fangquote %.1f%% | Hunter-AVG %.3f | Prey-AVG %.3f | Updates %d | Netz %dx%d GRU %d | LR %.2g | N-Step %.1f | STD %.3f\n",
                    e + 1, 100.0 * a->last_epoch_catch_fraction, a->last_epoch_hunter_avg, a->last_epoch_prey_avg, a->last_epoch_rl_updates,
                    (int)a->mean_hidden, (int)(a->mean_layers + 0.5), (int)a->mean_memory, a->mean_actor_lr, a->mean_n_step, a->current_action_std);
+            printf("           Steps %d | Hunger-Grenze %d | Hunter geboren %d, verhungert %d | Preys geboren %d\n",
+                   a->last_epoch_steps, a->starve_limit, a->last_epoch_born_hunters, a->last_epoch_starved_hunters, a->last_epoch_born_prey);
         }
     }
 
     if(last_n > 0){
         printf("Letzte 50 Epochen (normale, n=%d): Fangquote %.1f%% | Geborene Preys %.1f | Steps %.0f | Hunter-Score %.3f\n",
                last_n, 100.0 * last_catch / last_n, last_born / last_n, last_steps / last_n, last_hunter / last_n);
+        printf("Letzte 50 Epochen: Hunter geboren %.1f, verhungert %.1f je Epoche\n", last_hborn / last_n, last_hstarved / last_n);
     }
     double hunter_bench = 1.0 - benchmark(a, 1, 5);
     double prey_bench = benchmark(a, 0, 5);
@@ -196,6 +213,7 @@ int main(int argc, char** argv){
            hunter_n > 0 ? hunter_cos / hunter_n : 0.0, hunter_n,
            prey_n > 0 ? prey_cos / prey_n : 0.0, prey_n);
     printf("Crossover-Kinder (Sippen): %d | Hunter-Sippen: %d\n", crossovers, sim_hunter_sippen(&a->cfg));
+    printf("Hunter letzte Epoche: %d geboren, %d verhungert (Plaetze %d)\n", a->last_epoch_born_hunters, a->last_epoch_starved_hunters, a->hunter_slots);
     printf("Geborene Preys letzte Epoche: %d | Critic: Expl. Var. %.3f, Lambda %.3f\n",
            a->last_epoch_born_prey, a->mean_critic_ev, a->mean_gae_lambda);
     for(int s = 0; s < 2 * SIPPEN_MAX; s++){

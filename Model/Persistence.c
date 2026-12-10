@@ -157,7 +157,7 @@ void persistence_log_epoch(arena* a, int epoch, double seconds, bool rendered){
     if(pbt_log != NULL && (a->last_epoch_culled || a->last_epoch_prey_culled)){
         for(int group = 0; group < 2; group++){
             if(group == 0 ? !a->last_epoch_culled : !a->last_epoch_prey_culled) continue;
-            int sippen = group == 0 ? sim_hunter_sippen(&a->cfg) : sim_sippen_count(&a->cfg, a->count_agents_base - a->cfg.hunter_count);
+            int sippen = group == 0 ? sim_hunter_sippen(&a->cfg) : sim_sippen_count(&a->cfg, a->count_agents_base - a->hunter_slots);
             for(int s = 0; s < sippen; s++){
                 int slot = group * SIPPEN_MAX + s;
                 const tribe_hparams* hp = &a->tribe_hp[slot];
@@ -301,7 +301,7 @@ static bool load_checkpoint(arena* a, const char* path){
     int saved_hunters = header.hunter_count;
     int saved_preys = header.count_agents - header.hunter_count;
     int hunter_tribes = sim_hunter_sippen(&a->cfg);
-    int prey_tribes = sim_sippen_count(&a->cfg, a->count_agents_base - a->cfg.hunter_count);
+    int prey_tribes = sim_sippen_count(&a->cfg, a->count_agents_base - a->hunter_slots);
     checkpoint_net_info info;
     double* saved = malloc(sizeof(double) * (size_t)header.count_agents * (size_t)a->layout.param_count);
     tribe_hparams* saved_hp = malloc(sizeof(tribe_hparams) * (size_t)header.count_agents);

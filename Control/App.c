@@ -47,6 +47,7 @@ void app_apply_pending(HWND parent){
     }
     // Die Input-Groesse kann sich auch ueber andere Parameter aendern (Hive-Mind: Anzahl Jaeger).
     if(cfg_nn_input(&app.pending_cfg) != cfg_nn_input(&app.a->cfg)) needs_restart = true;
+    if(cfg_hunter_slots(&app.pending_cfg) != app.a->hunter_slots) needs_restart = true;   // Hunter-Plaetze
     if(needs_restart){
         int answer = MessageBoxW(parent,
             L"Die Netzform wurde geaendert. Alle Netze und der Trainingsstand werden zurueckgesetzt. Fortfahren?",

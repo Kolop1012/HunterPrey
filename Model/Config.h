@@ -40,6 +40,12 @@
 // ===== Standardwerte der Laufzeit-Parameter (Registry-Defaults) =====
 #define DEF_COUNT_AGENTS            10
 #define DEF_HUNTER_COUNT            1
+#define DEF_HUNTER_STARVE_FACTOR    2.0    // Hunter verhungert nach Faktor x prey_split_steps Steps ohne Fang (0 = aus)
+#define DEF_HUNTER_STARVE_RAMP      150    // Epochen, in denen die Hunger-Grenze von der Epochenlaenge auf das Ziel faellt
+#define DEF_HUNTER_STARVE_PENALTY   1.0    // Reward beim Verhungern (negativ; sonst waere Sterben billiger als Weiterleben)
+#define DEF_HUNTER_BIRTH_CATCHES    15     // Hunter teilt sich nach so vielen Faengen (0 = aus)
+#define DEF_HUNTER_MAX              8      // Hunter-Plaetze (Start + Nachwuchs), hoechstens MAX_HUNTER_SLOTS
+#define MAX_HUNTER_SLOTS           32
 #define DEF_PREYS_ARE_TEAM          0
 #define DEF_EVERYTHING_MODE         0
 #define DEF_AGENT_INPUT_CAP         200
@@ -139,6 +145,18 @@
 // Alle zur Laufzeit einstellbaren Parameter einer Arena. Die Registry (cfg_params[]) beschreibt
 // jeden Eintrag (Schluessel, Beschriftung, Typ, Offset, Grenzen, Apply-Zeitpunkt) und liefert so
 // kostenlos die GUI-Felder, das key=value Dateiformat und Presets.
+// Automatisierung (Startfenster, Ansicht "Automatisierung"): ein Parameter laeuft ueber die Epochen von seinem
+// eingestellten Wert (Start, Epoche 1) zu max_value (erreicht in end_epoch, danach konstant).
+// Verlauf: start + (max - start) * t^k mit t = (Epoche - 1) / (end_epoch - 1); bend = Wert der Kurve bei t = 0.5
+// (0.5 = gerade), daraus k = ln(bend) / ln(0.5).
+#define CFG_AUTO_MAX 8
+typedef struct cfg_automation{
+    char key[40];
+    double max_value;
+    int end_epoch;
+    double bend;
+} cfg_automation;
+
 typedef struct sim_config{
     // Population
     int    count_agents;
@@ -168,6 +186,11 @@ typedef struct sim_config{
     double prey_offspring_bonus;
     int    sippen_min_agents;
     int    hunter_sippen_min;
+    double hunter_starve_factor;
+    double hunter_starve_penalty;
+    int    hunter_starve_ramp;
+    int    hunter_birth_catches;
+    int    hunter_max;
     int    stichproben_groesse;
     double merz_faktor;
     double mutation_strength;  // (PBT)
@@ -253,6 +276,8 @@ typedef struct sim_config{
     double crossover_mix;
     // Sonstiges
     int    save_every_epochs;
+    int    auto_count;
+    cfg_automation autos[CFG_AUTO_MAX];
 } sim_config;
 
 typedef enum { CFG_T_INT, CFG_T_DOUBLE, CFG_T_BOOL } cfg_type;
@@ -274,6 +299,13 @@ typedef struct cfg_param{
 #define CFG_NO_MIN (-1e30)
 #define CFG_NO_MAX ( 1e30)
 
+// Hunter-Plaetze: Start-Hunter + Platz fuer Nachwuchs (nur wenn Hunter sich teilen koennen; nicht im Everything-Mode).
+static inline int cfg_hunter_slots(const sim_config* cfg){
+    int slots = cfg->hunter_count;
+    if(cfg->hunter_birth_catches > 0 && !cfg->everything_mode && cfg->hunter_max > slots) slots = cfg->hunter_max;
+    return slots > MAX_HUNTER_SLOTS ? MAX_HUNTER_SLOTS : slots;
+}
+
 // Zusatz-Inputs der Regeln (hinter dem Tail, in dieser Reihenfolge):
 // Energie 1 (eigene Energie), Hoehenkarte 3 (Hoehe, Steigung x/y), Hoehle 3 (in Hoehle, Naehe-Vektor zur naechsten).
 #define RULE_INPUT_ENERGY 1
@@ -293,7 +325,7 @@ static inline int cfg_agent_obs(const sim_config* cfg){
 // (eigene zuerst, dann die der anderen mit ihrer relativen Position); Preys bekommen ihre Beobachtung, Rest 0.
 static inline int cfg_nn_input(const sim_config* cfg){
     int obs = cfg_agent_obs(cfg);
-    return cfg->rule_hive_mind ? obs + (cfg->hunter_count - 1) * (obs + HIVE_INPUT_EXTRA) : obs;
+    return cfg->rule_hive_mind ? obs + (cfg_hunter_slots(cfg) - 1) * (obs + HIVE_INPUT_EXTRA) : obs;
 }
 
 // Regeln, die die Bedeutung der Inputs aendern (Checkpoints passen nur bei gleicher Maske).
@@ -310,6 +342,12 @@ void             cfg_format(const sim_config* cfg, const cfg_param* p, wchar_t* 
 bool             cfg_parse(const cfg_param* p, const char* text, double* out);
 void             cfg_defaults(sim_config* cfg);
 void             cfg_validate(sim_config* cfg);
+// Automatisierung: Wert des Parameters in einer Epoche (start = eingestellter Wert); Kurvenform aus bend.
+double cfg_automation_value(const cfg_automation* au, double start, int epoch);
+// Kann ein Parameter automatisiert werden (Zahl, kein Neustart noetig)?
+bool cfg_automatable(const cfg_param* p);
+// Parameter fuer die Auswahlliste: die wichtigsten zuerst, dann alle uebrigen automatisierbaren (Registry-Reihenfolge).
+int cfg_automation_candidates(const cfg_param** out, int max_count);
 bool             cfg_load_file(sim_config* cfg, const char* path);
 bool             cfg_save_file(const sim_config* cfg, const char* path);
 

@@ -115,7 +115,7 @@ static void hp_apply_center_edits(arena* a){
 
 static void update_hp_metrics(arena* a){
     int hunter_tribes = sim_hunter_sippen(&a->cfg);
-    int prey_tribes = sim_sippen_count(&a->cfg, a->count_agents_base - a->cfg.hunter_count);
+    int prey_tribes = sim_sippen_count(&a->cfg, a->count_agents_base - a->hunter_slots);
     double std_sum = 0.0, lr_sum = 0.0, n_sum = 0.0, h_sum = 0.0, l_sum = 0.0, m_sum = 0.0, lambda_sum = 0.0, ev_sum = 0.0;
     int count = 0;
     for(int s = 0; s < 2 * SIPPEN_MAX; s++){
@@ -436,7 +436,21 @@ static void select_epoch_opponents(arena* a, int epoch){
     }
 }
 
+// Automatisierte Parameter fuer diese Epoche setzen (Startwert = Wert bei Trainingsbeginn, auto_start).
+static void apply_automations(arena* a, int epoch){
+    for(int k = 0; k < a->cfg.auto_count; k++){
+        const cfg_automation* au = &a->cfg.autos[k];
+        const cfg_param* p = cfg_param_find(au->key);
+        if(!cfg_automatable(p)) continue;
+        double v = cfg_automation_value(au, a->auto_start[k], epoch);
+        if(v < p->min) v = p->min;
+        if(v > p->max) v = p->max;
+        cfg_set(&a->cfg, p, p->type == CFG_T_INT ? floor(v + 0.5) : v);
+    }
+}
+
 static bool begin_training_epoch(arena* a, int epoch){
+    apply_automations(a, epoch);
     hp_apply_center_edits(a);
     update_hp_metrics(a);
     int start_steps = a->cfg.start_steps_per_epoch < a->cfg.max_steps_per_epoch ? a->cfg.start_steps_per_epoch : a->cfg.max_steps_per_epoch;
@@ -448,6 +462,17 @@ static bool begin_training_epoch(arena* a, int epoch){
         a->current_step_limit = start_steps + (int)((double)(a->cfg.max_steps_per_epoch - start_steps) * (double)(epoch - 1) / (double)(a->cfg.step_ramp_epochs - 1));
     } else {
         a->current_step_limit = a->cfg.max_steps_per_epoch;
+    }
+    // Hunger-Curriculum: die Grenze faellt ueber hunter_starve_ramp Epochen linear von der Epochenlaenge (praktisch
+    // aus) auf hunter_starve_factor x prey_split_steps. Ohne Anlauf verhungern untrainierte Hunter, bevor sie lernen.
+    int target = (int)(a->cfg.hunter_starve_factor * (double)a->cfg.prey_split_steps);
+    if(target <= 0 || anchor_epoch){
+        a->starve_limit = 0;
+    } else if(a->cfg.hunter_starve_ramp > 0 && epoch <= a->cfg.hunter_starve_ramp && a->current_step_limit > target){
+        double f = (double)(epoch - 1) / (double)a->cfg.hunter_starve_ramp;
+        a->starve_limit = a->current_step_limit + (int)((double)(target - a->current_step_limit) * f);
+    } else {
+        a->starve_limit = target;
     }
 
     a->last_epoch_actor_loss = 0.0;
@@ -603,7 +628,7 @@ static void ppo_role_update(arena* a, int group, bool final){
         if((group == 0) != sim_is_hunter(a, i) || a->agent_frozen[i]) continue;
         int rows = a->hist_next[i] - a->hist_first[i];
         if(rows <= 0) continue;
-        bool done = final || a->hist_terminal[hist_row(a, i, a->hist_next[i] - 1)] || (sim_is_prey(a, i) && a->agents[i].tot);
+        bool done = final || a->hist_terminal[hist_row(a, i, a->hist_next[i] - 1)] || a->agents[i].tot;
         int R = done ? rows : rows - 1;
         if(R <= 0) continue;
         a->ppo_len[i] = R;
@@ -672,7 +697,7 @@ static void record_training_step(arena* a){
     for(int i = 0; i < a->count_agents; i++){
         if(!a->step_active[i] || a->agent_frozen[i] || !a->has_decision[i] || i >= a->hist_agents) continue;
         a->acc_reward[i] += a->step_reward[i] + a->step_shaping[i];
-        bool terminal = (sim_is_prey(a, i) && a->agents[i].tot) || a->alive_prey <= 0;
+        bool terminal = a->agents[i].tot || a->alive_prey <= 0 || a->alive_hunters <= 0;
         if(a->act_timer[i] > 0 && !terminal) continue;
         size_t row = hist_row(a, i, a->hist_next[i]);
         memcpy(a->hist_input + row * (size_t)I, a->step_input + (size_t)i * (size_t)I, sizeof(double) * (size_t)I);
@@ -723,20 +748,30 @@ static double score_group(arena* a, int first, int count, bool learned, bool wit
     double raw_sum = 0.0;
     double value[MAX_COUNT_AGENTS];
     double sum = 0.0;
+    // Nur Agenten, die in dieser Epoche gelebt haben (leere Hunter-Plaetze bekommen z = 0).
+    int lived = 0;
     for(int i = first; i < first + count; i++){
+        if(a->life_steps[i] <= 0) continue;
         raw_sum += a->agents[i].score;
         value[i] = a->agents[i].score + (with_offspring ? a->cfg.prey_offspring_bonus * (double)a->lineage_offspring[i] : 0.0);
         sum += value[i];
+        lived++;
     }
-    double mean = sum / (double)count;
+    if(lived == 0){
+        for(int i = first; i < first + count; i++) a->agent_fitness[i] = 0.0;
+        return 0.0;
+    }
+    double mean = sum / (double)lived;
     double variance = 0.0;
-    for(int i = first; i < first + count; i++) variance += (value[i] - mean) * (value[i] - mean);
-    double deviation = sqrt(variance / (double)count);
     for(int i = first; i < first + count; i++){
-        a->agent_fitness[i] = (learned && deviation > 1e-9) ? (value[i] - mean) / deviation : 0.0;
+        if(a->life_steps[i] > 0) variance += (value[i] - mean) * (value[i] - mean);
+    }
+    double deviation = sqrt(variance / (double)lived);
+    for(int i = first; i < first + count; i++){
+        a->agent_fitness[i] = (learned && deviation > 1e-9 && a->life_steps[i] > 0) ? (value[i] - mean) / deviation : 0.0;
         if(learned) a->fitness_sum[i] += a->agent_fitness[i];
     }
-    return raw_sum / (double)count;
+    return raw_sum / (double)lived;
 }
 
 static void add_evolution_event(arena* a, char group, char type, int target, int source, double target_fitness, double source_fitness){
@@ -1040,25 +1075,27 @@ static void end_training_epoch(arena* a, int epoch){
     if(a->last_epoch_rl_updates > 0) a->last_epoch_actor_loss /= (double)a->last_epoch_rl_updates;
     update_critic_stats(a);
 
-    int prey_count = a->count_agents_base - a->cfg.hunter_count;
+    int prey_count = a->count_agents_base - a->hunter_slots;
     bool hunters_learned = a->last_epoch_steps > 0 && a->last_epoch_kind != EPOCH_HOF_HUNTERS && a->last_epoch_kind != EPOCH_ANCHOR_HUNTERS;
     bool preys_learned = a->last_epoch_steps > 0 && a->last_epoch_kind != EPOCH_HOF_PREYS && a->last_epoch_kind != EPOCH_ANCHOR_PREYS;
     a->last_epoch_catch_fraction = (double)a->caught_prey / (double)(a->initial_prey_count + a->born_prey);
-    a->last_epoch_hunter_avg = score_group(a, 0, a->cfg.hunter_count, hunters_learned, false);
-    a->last_epoch_prey_avg = score_group(a, a->cfg.hunter_count, prey_count, preys_learned, true);
+    a->last_epoch_hunter_avg = score_group(a, 0, a->hunter_slots, hunters_learned, false);
+    a->last_epoch_prey_avg = score_group(a, a->hunter_slots, prey_count, preys_learned, true);
 
     if(hunters_learned){
         a->best_hunter_score = a->agents[0].score;
-        for(int h = 1; h < a->cfg.hunter_count; h++){
+        for(int h = 1; h < a->hunter_slots; h++){
             if(a->agents[h].score > a->best_hunter_score) a->best_hunter_score = a->agents[h].score;
         }
         if(a->best_hunter_score > a->record_hunter_score) a->record_hunter_score = a->best_hunter_score;
-        a->last_epoch_culled = evolve_group(a, 'H', 0, a->cfg.hunter_count, 0, &a->hunter_hof, &a->hunter_generation_epochs, &a->hunter_generation, epoch);
+        a->last_epoch_culled = evolve_group(a, 'H', 0, a->hunter_slots, 0, &a->hunter_hof, &a->hunter_generation_epochs, &a->hunter_generation, epoch);
     }
     if(preys_learned){
-        a->last_epoch_prey_culled = evolve_group(a, 'P', a->cfg.hunter_count, prey_count, SIPPEN_MAX, &a->prey_hof, &a->prey_generation_epochs, &a->prey_generation, epoch);
+        a->last_epoch_prey_culled = evolve_group(a, 'P', a->hunter_slots, prey_count, SIPPEN_MAX, &a->prey_hof, &a->prey_generation_epochs, &a->prey_generation, epoch);
     }
     a->last_epoch_born_prey = a->born_prey;
+    a->last_epoch_born_hunters = a->born_hunters;
+    a->last_epoch_starved_hunters = a->starved_hunters;
     a->count_agents = a->count_agents_base;
 
     // Anker-Test auswerten: mittlerer Anteil lebender Preys ueber die festen anchor_eval_steps
@@ -1120,7 +1157,7 @@ int arena_epoch_step(arena* a){
 }
 
 bool arena_epoch_running(const arena* a){
-    return a->alive_prey > 0 && a->epoch_step < a->current_step_limit;
+    return a->alive_prey > 0 && a->alive_hunters > 0 && a->epoch_step < a->current_step_limit;
 }
 
 void arena_epoch_end(arena* a, int epoch){
@@ -1134,8 +1171,13 @@ void arena_epoch_end(arena* a, int epoch){
 // lebender Preys ueber max_steps_per_epoch Steps, gemittelt ueber episodes Durchlaeufe mit festen Seeds.
 // scripted_group: 0 = Hunter nach Regel (misst die Preys), 1 = Preys nach Regel (misst die Hunter).
 double arena_benchmark(arena* a, int scripted_group, int episodes){
-    int split = a->cfg.prey_split_steps;
-    a->cfg.prey_split_steps = 0;
+    int split = a->cfg.prey_split_steps, birth = a->cfg.hunter_birth_catches;
+    double starve = a->cfg.hunter_starve_factor;
+    a->cfg.prey_split_steps = 0;       // Benchmark: keine Teilung, kein Verhungern, kein Hunter-Nachwuchs
+    a->cfg.hunter_birth_catches = 0;
+    a->cfg.hunter_starve_factor = 0.0;
+    int starve_limit = a->starve_limit;
+    a->starve_limit = 0;
     a->scripted[scripted_group] = true;
     double total = 0.0;
     for(int ep = 0; ep < episodes; ep++){
@@ -1156,6 +1198,9 @@ double arena_benchmark(arena* a, int scripted_group, int episodes){
     for(int i = 0; i < MAX_COUNT_AGENTS; i++) a->agent_frozen[i] = false;
     a->scripted[scripted_group] = false;
     a->cfg.prey_split_steps = split;
+    a->cfg.hunter_birth_catches = birth;
+    a->cfg.hunter_starve_factor = starve;
+    a->starve_limit = starve_limit;
     a->count_agents = a->count_agents_base;
     return total / (double)episodes;
 }

@@ -15,7 +15,8 @@ static inline int pair_index(int hunter, int prey){
 
 static void reset_agent_positions(arena* a){
     for(int i = 0; i < a->count_agents; i++){
-        a->agents[i].tot = sim_is_hunter(a, i);
+        // Hunter-Plaetze ueber der Start-Anzahl bleiben leer (tot), bis ein Hunter sich teilt.
+        a->agents[i].tot = sim_is_hunter(a, i) && i >= a->cfg.hunter_count;
         a->agents[i].pos[0] = rand_range(0.0, a->cfg.border_length);
         a->agents[i].pos[1] = rand_range(0.0, a->cfg.border_length);
         a->agents[i].normed_direction[0] = rand_range(-1.0, 1.0);
@@ -157,14 +158,14 @@ static void nearest_visible(const arena* a, const agent state[], int index, int 
     bool hunter = sim_is_hunter(a, index);
     // Hunter in ihren Bereich (bei Huntern: Bereich 1, bei Preys: Bereich 0)
     int hr = hunter ? 1 : 0;
-    for(int h = 0; h < a->cfg.hunter_count; h++){
-        if(h == index) continue;
+    for(int h = 0; h < a->hunter_slots; h++){
+        if(h == index || state[h].tot) continue;
         double d = distance_agents_in_state(state, index, h);
         if(d <= sight && !cave_hidden(a, state, index, h)) insert_nearest(idx, dist, r[hr][0], r[hr][1], h, d);
     }
     // Preys in den anderen Bereich
     int pr = 1 - hr;
-    for(int i = a->cfg.hunter_count; i < a->count_agents; i++){
+    for(int i = a->hunter_slots; i < a->count_agents; i++){
         if(i == index || state[i].tot) continue;
         double d = distance_agents_in_state(state, index, i);
         if(d <= sight && !cave_hidden(a, state, index, i)) insert_nearest(idx, dist, r[pr][0], r[pr][1], i, d);
@@ -215,7 +216,7 @@ void sim_update_slots(arena* a){
     if(a->cfg.everything_mode) return;
     #pragma omp parallel for schedule(dynamic, OMP_CHUNK) if(a->count_agents >= OMP_MIN_AGENTS)
     for(int i = 0; i < a->count_agents; i++){
-        if(sim_is_prey(a, i) && a->previous_agents[i].tot) continue;
+        if(a->previous_agents[i].tot) continue;
         update_slots(a, a->previous_agents, i);
     }
 }
@@ -224,7 +225,7 @@ int sim_visible_neighbours(const arena* a, const agent state[], int index, int i
     int count = 0;
     for(int k = 0; k < NN_NEIGHBOURS; k++){
         int o = a->slot_agent[index][k];
-        if(o >= 0 && o < a->count_agents && !(sim_is_prey(a, o) && state[o].tot)){
+        if(o >= 0 && o < a->count_agents && !state[o].tot){
             idx[k] = o;
             dist[k] = distance_agents_in_state(state, index, o);
             count++;
@@ -249,7 +250,7 @@ static void fill_obs(const arena* a, const agent state[], int index, double inpu
         // normiert, tote/eigene/noch nicht geborene Slots bleiben 0.
         double range = a->cfg.border_length * 1.4142135623730951;
         for(int o = 0; o < a->count_agents && o < a->cfg.agent_input_cap; o++){
-            if(o == index || (sim_is_prey(a, o) && state[o].tot) || cave_hidden(a, state, index, o)) continue;
+            if(o == index || state[o].tot || cave_hidden(a, state, index, o)) continue;
             double dx = state[o].pos[0] - state[index].pos[0];
             double dy = state[o].pos[1] - state[index].pos[1];
             double d = sqrt(dx * dx + dy * dy);
@@ -334,9 +335,13 @@ void fill_input_for_agent_from_state(const arena* a, const agent state[], int in
     if(a->cfg.rule_hive_mind && sim_is_hunter(a, index)){
         int obs = cfg_agent_obs(&a->cfg);
         int offset = obs;
-        for(int h = 0; h < a->cfg.hunter_count; h++){
+        for(int h = 0; h < a->hunter_slots; h++){
             if(h == index) continue;
             if(offset + obs + HIVE_INPUT_EXTRA > a->layout.input) break;
+            if(state[h].tot){   // toter Platz: Eingaenge bleiben 0
+                offset += obs + HIVE_INPUT_EXTRA;
+                continue;
+            }
             fill_obs(a, state, h, input + offset);
             input[offset + obs]     = (state[h].pos[0] - state[index].pos[0]) / a->cfg.border_length;
             input[offset + obs + 1] = (state[h].pos[1] - state[index].pos[1]) / a->cfg.border_length;
@@ -347,17 +352,20 @@ void fill_input_for_agent_from_state(const arena* a, const agent state[], int in
 
 
 static void assign_tribes(arena* a){
-    int prey_tribes = sim_sippen_count(&a->cfg, a->count_agents_base - a->cfg.hunter_count);
+    int prey_tribes = sim_sippen_count(&a->cfg, a->count_agents_base - a->hunter_slots);
     for(int i = 0; i < a->count_agents_base; i++){
         a->agent_tribe[i] = sim_is_hunter(a, i)
             ? i % sim_hunter_sippen(&a->cfg)
-            : SIPPEN_MAX + (i - a->cfg.hunter_count) % prey_tribes;
+            : SIPPEN_MAX + (i - a->hunter_slots) % prey_tribes;
     }
 }
 
 void arena_init_agents(arena* a){
-    a->count_agents = a->cfg.count_agents;
-    a->count_agents_base = a->cfg.count_agents;
+    // Feste Hunter-Plaetze, danach die Preys (count_agents - hunter_count Stueck)
+    a->hunter_slots = cfg_hunter_slots(&a->cfg);
+    a->count_agents_base = a->hunter_slots + (a->cfg.count_agents - a->cfg.hunter_count);
+    if(a->count_agents_base > a->max_live_agents) a->count_agents_base = a->max_live_agents;
+    a->count_agents = a->count_agents_base;
     assign_tribes(a);
     for(int i = 0; i < MAX_COUNT_AGENTS; i++) a->agent_rng[i] = rng_seed_from_rand();
     for(int s = 0; s < 2 * SIPPEN_MAX; s++){
@@ -377,7 +385,12 @@ void reset_simulation(arena* a){
     for(int i = 0; i < MAX_COUNT_AGENTS; i++) a->agent_lineage[i] = i;
     generate_terrain(a);
     reset_agent_positions(a);
-    a->initial_prey_count = a->count_agents - a->cfg.hunter_count;
+    a->initial_prey_count = a->count_agents - a->hunter_slots;
+    a->alive_hunters = a->cfg.hunter_count < a->hunter_slots ? a->cfg.hunter_count : a->hunter_slots;
+    a->born_hunters = a->starved_hunters = 0;
+    memset(a->hunger, 0, sizeof(a->hunger));
+    memset(a->hunter_catches, 0, sizeof(a->hunter_catches));
+    memset(a->life_steps, 0, sizeof(a->life_steps));
     a->alive_prey = a->initial_prey_count;
     memset(a->prey_in_hunter_sight_prev, 0, sizeof(bool) * MAX_COUNT_AGENTS * MAX_COUNT_AGENTS);
     memset(a->hunter_prey_entry_count, 0, sizeof(int) * MAX_COUNT_AGENTS * MAX_COUNT_AGENTS);
@@ -399,12 +412,12 @@ void reset_simulation(arena* a){
 static void scripted_action(const arena* a, int i, double mean[], double action[]){
     const agent* s = a->previous_agents;
     bool hunter = sim_is_hunter(a, i);
-    int first = hunter ? a->cfg.hunter_count : 0;
-    int last = hunter ? a->count_agents : a->cfg.hunter_count;
+    int first = hunter ? a->hunter_slots : 0;
+    int last = hunter ? a->count_agents : a->hunter_slots;
     int best = -1;
     double bd = 1e30;
     for(int j = first; j < last; j++){
-        if(hunter && s[j].tot) continue;
+        if(s[j].tot) continue;
         double d = distance_agents_in_state(s, i, j);
         if(d < bd && sim_can_see(a, s, i, j, d)){ bd = d; best = j; }
     }
@@ -427,6 +440,87 @@ static void scripted_action(const arena* a, int i, double mean[], double action[
     mean[1] = action[1] = wy;
 }
 
+// Hunter: wer hunter_starve_factor x prey_split_steps Steps nichts gefangen hat, verhungert (Strafe, terminal).
+// Wer hunter_birth_catches mal gefangen hat, teilt sich in einen freien Hunter-Platz (dessen Verlauf trainiert ist).
+// Der Platz gehoert zu einer festen Sippe: lebt dort sonst niemand, bekommt die Sippe eine mutierte Kopie des
+// Eltern-Netzes (samt Adam, Critic und Hyperparametern) - das Kind lernt so on-policy mit seinem eigenen Gehirn.
+// Lebt dort noch ein Hunter, teilt das Kind dessen Netz (ohne Mutation, sonst aenderte es den anderen mit).
+static void hunters_starve_and_breed(arena* a){
+    int limit = a->starve_limit;
+    for(int h = 0; h < a->hunter_slots; h++){
+        if(a->agents[h].tot) continue;
+        a->hunger[h]++;
+        if(limit > 0 && a->hunger[h] > limit){
+            a->agents[h].tot = true;
+            a->step_reward[h] -= a->cfg.hunter_starve_penalty;
+            a->alive_hunters--;
+            a->starved_hunters++;
+        }
+    }
+    if(a->cfg.hunter_birth_catches <= 0) return;
+    for(int h = 0; h < a->hunter_slots; h++){
+        if(a->agents[h].tot || a->hunter_catches[h] < a->cfg.hunter_birth_catches) continue;
+        int child = -1;
+        for(int c = 0; c < a->hunter_slots; c++){
+            if(a->agents[c].tot && (a->hist_capacity == 0 || a->hist_first[c] == a->hist_next[c])){
+                child = c;
+                break;
+            }
+        }
+        if(child < 0) continue;   // kein freier Platz: teilt sich, sobald einer frei wird
+        a->hunter_catches[h] = 0;
+        double angle = rand_range(0.0, 2.0 * M_PI);
+        a->agents[child] = a->agents[h];
+        a->agents[child].pos[0] = clamp(a->agents[h].pos[0] + 2.0 * a->cfg.body_radius * cos(angle), 0.0, a->cfg.border_length);
+        a->agents[child].pos[1] = clamp(a->agents[h].pos[1] + 2.0 * a->cfg.body_radius * sin(angle), 0.0, a->cfg.border_length);
+        a->agents[child].tot = false;
+        a->agents[child].score = 0.0;
+        int ps = sim_brain_slot(a, h), cs = a->agent_tribe[child];
+        if(a->agent_frozen[h]){
+            a->agent_frozen[child] = true;   // Gegner aus Hall of Fame / Anker: gleiches eingefrorenes Netz
+            a->agent_action_std[child] = a->agent_action_std[h];
+        } else {
+            bool tribe_used = false;
+            for(int o = 0; o < a->hunter_slots; o++){
+                if(o != child && !a->agents[o].tot && a->agent_tribe[o] == cs) tribe_used = true;
+            }
+            if(cs != ps && !tribe_used){
+                copy_brain(&a->brains[cs], &a->brains[ps]);
+                mutate_brain(&a->brains[cs], a->tribe_hp[ps].mutation_strength);
+                adam_copy(&a->actor_adam[cs], &a->actor_adam[ps]);
+                copy_brain(&a->critics[cs], &a->critics[ps]);
+                adam_copy(&a->critic_adam[cs], &a->critic_adam[ps]);
+                a->critic_mu[cs] = a->critic_mu[ps];
+                a->critic_nu[cs] = a->critic_nu[ps];
+                a->tribe_hp[cs] = a->tribe_hp[ps];
+            }
+            a->agents[child].brain = &a->brains[cs];
+            a->agent_frozen[child] = false;
+            a->agent_action_std[child] = a->tribe_hp[cs].action_std;
+        }
+        memcpy(a->agent_h + (size_t)child * SIM_H_STRIDE, a->agent_h + (size_t)h * SIM_H_STRIDE, sizeof(double) * SIM_H_STRIDE);
+        memcpy(a->critic_h + (size_t)child * a->critic_layout.memory, a->critic_h + (size_t)h * a->critic_layout.memory,
+               sizeof(double) * (size_t)a->critic_layout.memory);
+        a->advantage_scale[child] = a->advantage_scale[h];
+        a->hunger[child] = 0;
+        a->hunter_catches[child] = 0;
+        a->hist_first[child] = a->hist_next[child] = 0;
+        a->act_timer[child] = 0;
+        a->has_decision[child] = false;
+        a->acc_reward[child] = 0.0;
+        a->step_active[child] = false;
+        a->nearest_opponent[child] = sim_sight_radius(a, child);
+        a->potential[child] = a->potential[h];
+        for(int k = 0; k < NN_NEIGHBOURS; k++) a->slot_agent[child][k] = -1;
+        for(int p = a->hunter_slots; p < MAX_COUNT_AGENTS; p++){
+            a->prey_in_hunter_sight_prev[pair_index(child, p)] = false;
+            a->hunter_prey_entry_count[pair_index(child, p)] = 0;
+        }
+        a->alive_hunters++;
+        a->born_hunters++;
+    }
+}
+
 void simulation_step(arena* a){
     memset(a->eaten, 0, sizeof(a->eaten));
     memset(a->step_reward, 0, sizeof(a->step_reward));
@@ -441,7 +535,7 @@ void simulation_step(arena* a){
 
     #pragma omp parallel for schedule(dynamic, OMP_CHUNK) if(a->count_agents >= OMP_MIN_AGENTS)
     for(int i = 0; i < a->count_agents; i++){
-        if(sim_is_prey(a, i) && a->agents[i].tot) continue;
+        if(a->agents[i].tot) continue;
 
         double* step_in = a->step_input + (size_t)i * (size_t)a->layout.input;
         if(a->act_timer[i] <= 0){
@@ -542,9 +636,10 @@ void simulation_step(arena* a){
         }
     }
 
-    #pragma omp parallel for schedule(static) if(a->cfg.hunter_count * a->count_agents >= OMP_MIN_PAIRS)
-    for(int h = 0; h < a->cfg.hunter_count; h++){
-        for(int p = a->cfg.hunter_count; p < a->count_agents; p++){
+    #pragma omp parallel for schedule(static) if(a->hunter_slots * a->count_agents >= OMP_MIN_PAIRS)
+    for(int h = 0; h < a->hunter_slots; h++){
+        if(a->agents[h].tot) continue;
+        for(int p = a->hunter_slots; p < a->count_agents; p++){
             if(a->agents[p].tot) continue;
             double d = distance_agents(a, h, p);
             bool in_sight = sim_can_see(a, a->agents, h, p, d);
@@ -556,11 +651,12 @@ void simulation_step(arena* a){
         }
     }
 
-    #pragma omp parallel for schedule(static) if(a->cfg.hunter_count * a->count_agents >= OMP_MIN_PAIRS)
-    for(int i = a->cfg.hunter_count; i < a->count_agents; i++){
+    #pragma omp parallel for schedule(static) if(a->hunter_slots * a->count_agents >= OMP_MIN_PAIRS)
+    for(int i = a->hunter_slots; i < a->count_agents; i++){
         if(a->agents[i].tot) continue;
         double best_distance = a->cfg.eat_tolerance;
-        for(int h = 0; h < a->cfg.hunter_count; h++){
+        for(int h = 0; h < a->hunter_slots; h++){
+            if(a->agents[h].tot) continue;
             double end_distance = distance_agents(a, h, i);
             if(end_distance < a->nearest_opponent[i] && sim_can_see(a, a->agents, i, h, end_distance)) a->nearest_opponent[i] = end_distance;
             double d = closest_approach_in_step(a, h, i);
@@ -572,7 +668,7 @@ void simulation_step(arena* a){
         }
     }
 
-    for(int i = a->cfg.hunter_count; i < a->count_agents; i++){
+    for(int i = a->hunter_slots; i < a->count_agents; i++){
         if(!a->eaten[i] || a->agents[i].tot) continue;
         a->agents[i].tot = true;
         int h = a->eating_hunter[i];
@@ -580,7 +676,7 @@ void simulation_step(arena* a){
         double rarity = (double)a->caught_prey / (double)(a->initial_prey_count + a->born_prey);
         bool first_contact = a->hunter_prey_entry_count[pair_index(h, i)] <= 1;
         int contacts_others = -a->hunter_prey_entry_count[pair_index(h, i)];
-        for(int j = 0; j < a->cfg.hunter_count; j++) contacts_others += a->hunter_prey_entry_count[pair_index(j, i)];
+        for(int j = 0; j < a->hunter_slots; j++) contacts_others += a->hunter_prey_entry_count[pair_index(j, i)];
         if(contacts_others > a->cfg.assist_cap) contacts_others = a->cfg.assist_cap;
 
         // Hunter: Grundwert + Seltenheitsbonus + Sichtkontakte anderer Hunter + Direktfang beim ersten Sichtkontakt
@@ -589,12 +685,12 @@ void simulation_step(arena* a){
         // Teamreward: jeder Hunter bekommt den Grundwert, egal wer faengt (Abschneiden und Treiben lohnt sich
         // genauso wie selbst fangen). Sonst Teamanteil: nur Hunter, die das Prey im Moment des Fangs sehen.
         if(a->cfg.hunter_team_reward){
-            for(int j = 0; j < a->cfg.hunter_count; j++){
-                if(j != h) a->step_reward[j] += a->cfg.catch_reward;
+            for(int j = 0; j < a->hunter_slots; j++){
+                if(j != h && !a->agents[j].tot) a->step_reward[j] += a->cfg.catch_reward;
             }
         } else if(a->cfg.catch_team_share > 0.0){
-            for(int j = 0; j < a->cfg.hunter_count; j++){
-                if(j == h) continue;
+            for(int j = 0; j < a->hunter_slots; j++){
+                if(j == h || a->agents[j].tot) continue;
                 if(sim_can_see(a, a->agents, j, i, distance_agents(a, j, i))) a->step_reward[j] += a->cfg.catch_team_share * a->cfg.catch_reward;
             }
         }
@@ -603,7 +699,11 @@ void simulation_step(arena* a){
         a->step_reward[i] -= a->cfg.catch_reward + a->cfg.rarity_bonus * (1.0 - rarity) + (first_contact ? a->cfg.first_contact_bonus : 0.0);
         a->alive_prey--;
         a->caught_prey++;
+        a->hunger[h] = 0;
+        a->hunter_catches[h]++;
     }
+
+    hunters_starve_and_breed(a);
 
     // Prey, das PREY_SPLIT_STEPS Steps lang von keinem Hunter gesehen wurde, vermehrt sich, solange weniger als
     // sim_agent_limit Agenten leben. Das Kind nimmt den Platz eines toten Klons ein (dessen Verlauf schon trainiert
@@ -613,21 +713,21 @@ void simulation_step(arena* a){
     // Netz ist das der Sippe (kein privates, mutiertes): nur so passen seine Erfahrungen zum Netz, das sie lernt.
     if(a->cfg.prey_split_steps > 0){
         int count_before = a->count_agents;
-        #pragma omp parallel for schedule(static) if(a->cfg.hunter_count * a->count_agents >= OMP_MIN_PAIRS)
-        for(int p = a->cfg.hunter_count; p < count_before; p++){
+        #pragma omp parallel for schedule(static) if(a->hunter_slots * a->count_agents >= OMP_MIN_PAIRS)
+        for(int p = a->hunter_slots; p < count_before; p++){
             if(a->agents[p].tot) continue;
             bool seen = false;
-            for(int h = 0; h < a->cfg.hunter_count && !seen; h++) seen = sim_can_see(a, a->agents, h, p, distance_agents(a, h, p));
+            for(int h = 0; h < a->hunter_slots && !seen; h++) seen = !a->agents[h].tot && sim_can_see(a, a->agents, h, p, distance_agents(a, h, p));
             a->unseen_steps[p] = seen ? 0 : a->unseen_steps[p] + 1;
         }
-        for(int p = a->cfg.hunter_count; p < count_before && a->cfg.hunter_count + a->alive_prey < sim_agent_limit(a); p++){
+        for(int p = a->hunter_slots; p < count_before && a->alive_hunters + a->alive_prey < sim_agent_limit(a); p++){
             if(a->agents[p].tot || a->unseen_steps[p] < a->cfg.prey_split_steps) continue;
             // Sexuelle Fortpflanzung: es braucht einen Partner, das naechste lebende Prey in Sichtweite; das Kind
             // gehoert zufaellig zur Sippe eines der beiden. Ohne Partner wartet das Prey (bis einer da ist).
             int partner = -1;
             if(a->cfg.rule_sexual_reproduction){
                 double best = 1e30;
-                for(int q = a->cfg.hunter_count; q < a->count_agents; q++){
+                for(int q = a->hunter_slots; q < a->count_agents; q++){
                     if(q == p || a->agents[q].tot) continue;
                     double d = distance_agents(a, p, q);
                     if(d < best && sim_can_see(a, a->agents, p, q, d)){
@@ -677,7 +777,7 @@ void simulation_step(arena* a){
             a->potential[child] = a->potential[p];
             a->unseen_steps[child] = 0;
             a->unseen_steps[p] = 0;
-            for(int h = 0; h < a->cfg.hunter_count; h++){
+            for(int h = 0; h < a->hunter_slots; h++){
                 a->prey_in_hunter_sight_prev[pair_index(h, child)] = false;
                 a->hunter_prey_entry_count[pair_index(h, child)] = 0;
             }
@@ -700,7 +800,10 @@ void simulation_step(arena* a){
 
     for(int i = 0; i < a->count_agents; i++){
         a->agents[i].score += a->step_reward[i];
-        if(a->step_active[i]) a->act_timer[i]--;
+        if(a->step_active[i]){
+            a->act_timer[i]--;
+            a->life_steps[i]++;
+        }
     }
 }
 
@@ -751,11 +854,20 @@ static void arena_alloc_nets_and_io(arena* a){
     arena_alloc_memory_state(a);
 }
 
+// Startwerte der automatisierten Parameter merken (= eingestellte Werte bei Trainingsbeginn).
+void sim_capture_auto_start(arena* a){
+    for(int k = 0; k < a->cfg.auto_count; k++){
+        const cfg_param* p = cfg_param_find(a->cfg.autos[k].key);
+        a->auto_start[k] = p != NULL ? cfg_get(&a->cfg, p) : 0.0;
+    }
+}
+
 arena* arena_create(const sim_config* cfg){
     arena* a = calloc(1, sizeof(arena));
     if(a == NULL) return NULL;
     a->cfg = *cfg;
     cfg_validate(&a->cfg);
+    sim_capture_auto_start(a);
     a->layout = nn_make_layout(cfg_nn_input(&a->cfg), a->cfg.nn_hidden, a->cfg.nn_layers, a->cfg.nn_memory);
     a->max_live_agents = sim_buffer_limit(a);
     a->prey_in_hunter_sight_prev = malloc(sizeof(bool) * MAX_COUNT_AGENTS * MAX_COUNT_AGENTS);
@@ -808,6 +920,7 @@ void arena_destroy(arena* a){
 
 // Nach CFG_RESTART-Parametern (Netzform): alles zurueck auf Anfang, als waere die Arena neu erstellt.
 void arena_reset_all(arena* a){
+    sim_capture_auto_start(a);
     for(int s = 0; s < 2 * SIPPEN_MAX; s++){
         adam_free(&a->actor_adam[s]);
         adam_free(&a->critic_adam[s]);

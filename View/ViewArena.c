@@ -58,7 +58,8 @@ static COLORREF agent_color(const arena* a, int i){
     if(sim_is_hunter(a, i)) return RGB(0, 0, 0);
     bool seen_by_hunter = false;
     bool mutual_sight = false;
-    for(int h = 0; h < a->cfg.hunter_count; h++){
+    for(int h = 0; h < a->hunter_slots; h++){
+        if(a->agents[h].tot) continue;
         double d = distance_agents(a, h, i);
         if(!sim_can_see(a, a->agents, h, i, d)) continue;
         seen_by_hunter = true;
@@ -175,7 +176,7 @@ static void draw_arrow(HDC hdc, int cx, int cy, double dx, double dy, int length
 static void draw_agent_pov(HDC hdc, const arena* a){
     int i = app.selected_agent;
     if(i < 0 || i >= a->count_agents) return;
-    if(sim_is_prey(a, i) && a->agents[i].tot) return;
+    if(a->agents[i].tot) return;
 
     int cx = POV_X0 + POV_SIZE / 2;
     int cy = POV_Y0 + POV_SIZE / 2;
@@ -304,7 +305,7 @@ static void draw_arena(arena* a, int epoch, int step){
     DeleteObject(border_pen);
 
     for(int i = 0; i < a->count_agents; i++){
-        if(sim_is_prey(a, i) && a->agents[i].tot) continue;
+        if(a->agents[i].tot) continue;
 
         COLORREF color = agent_color(a, i);
         HBRUSH brush = CreateSolidBrush(color);
@@ -398,7 +399,7 @@ static LRESULT CALLBACK arena_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
             double best = a->cfg.border_length * 0.04; // Klickradius ~3% der Arena
             int pick = -1;
             for(int i = 0; i < a->count_agents; i++){
-                if(sim_is_prey(a, i) && a->agents[i].tot) continue;
+                if(a->agents[i].tot) continue;
                 double dx = a->agents[i].pos[0] - wx;
                 double dy = a->agents[i].pos[1] - wy;
                 double d = sqrt(dx * dx + dy * dy);
