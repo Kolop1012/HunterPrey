@@ -66,6 +66,17 @@ The **score** of an agent is the sum of these rewards over the epoch.
 
 The shared-net critic hurt the hunters most (hunter critic explained variance only ~0.2; its loss shares encoder and GRU with the actor). Sticky slots hurt without critic: "slot 0 = nearest prey" is a very useful simplification. Without the critic the advantage is the n-step return (no bootstrap) minus a running mean per agent, as before.
 
+Note: single-seed results vary a lot (the same configuration as "off / by distance" scored 0.132 on another run), so the table above is only a hint.
+
+Second test (separate critic with PopArt normalisation, 32 neighbour slots, 5 hunters as fast as the preys at 550 but more agile, team share 0.5, 2 seeds x 200 epochs; scripted vs. scripted: 0.50):
+
+| critic | hunter benchmark (seed 1 / 2) | prey benchmark | catch rate last 50 epochs |
+|---|---|---|---|
+| off | 0.066 / 0.135 | 0.203 / 0.456 | 69.7% / 43.1% |
+| on | 0.008 / 0.049 | 0.145 / 0.314 | 38.4% / 43.9% |
+
+The critic is still worse for both groups in both seeds and costs ~40% more time. PopArt raised the hunter critic's mean explained variance from 0.24 to 0.36, but it still cannot predict catch bursts; part of a catch's reward (rarity bonus, first-contact bonus) depends on things the hunter does not observe.
+
 ## Training step
 
 - **History:** every learning agent stores input, GRU state before the step, mean, action, reward and terminal flag in a ring buffer (`hist_*`, capacity = largest `rl_n_step + bptt_steps + 1` of all tribes).
