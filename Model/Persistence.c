@@ -133,7 +133,7 @@ void persistence_log_epoch(arena* a, int epoch, double seconds, bool rendered){
                 (int)a->last_epoch_culled, (int)a->last_epoch_prey_culled, a->hunter_generation, a->prey_generation,
                 a->hunter_hof.count, a->prey_hof.count, (int)rendered, a->layout.hidden, a->layout.layers, a->layout.param_count,
                 a->layout.memory, a->mean_actor_lr, a->mean_n_step, (int)a->last_epoch_grew);
-        fprintf(training_log, ",%.4g,%.4g,%.4g,%.6g,%.6g,%d,%d\n", a->mean_hidden, a->mean_layers, a->mean_memory,
+        fprintf(training_log, "%.4g,%.4g,%.4g,%.6g,%.6g,%d,%d\n", a->mean_hidden, a->mean_layers, a->mean_memory,
                 a->last_anchor_score[0], a->last_anchor_score[1], (int)a->last_epoch_plateau[0], (int)a->last_epoch_plateau[1]);
         fflush(training_log);
     }

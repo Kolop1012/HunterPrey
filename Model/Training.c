@@ -21,10 +21,12 @@ typedef struct hp_desc{
     bool is_int;
     hp_scale scale;
     double min, max;
+    double mutate_max;   // Obergrenze, ueber die Mutation/Start-Streuung nicht hinaustreiben (eigene Werte darueber bleiben)
 } hp_desc;
 
-#define HP_D(field, scale_, lo, hi) {offsetof(sim_config, field), offsetof(tribe_hparams, field), false, scale_, lo, hi}
-#define HP_I(field, lo, hi)         {offsetof(sim_config, field), offsetof(tribe_hparams, field), true, HP_LOG, lo, hi}
+#define HP_D(field, scale_, lo, hi) {offsetof(sim_config, field), offsetof(tribe_hparams, field), false, scale_, lo, hi, hi}
+#define HP_I(field, lo, hi)         {offsetof(sim_config, field), offsetof(tribe_hparams, field), true, HP_LOG, lo, hi, hi}
+#define HP_W(field, lo, hi, mut)    {offsetof(sim_config, field), offsetof(tribe_hparams, field), true, HP_LOG, lo, hi, mut}
 
 static const hp_desc hp_table[] = {
     HP_D(actor_lr,          HP_LOG,           1e-6,  0.1),
@@ -32,14 +34,16 @@ static const hp_desc hp_table[] = {
     HP_D(adam_beta2,        HP_LOG_ONE_MINUS, 0.9,   0.99999),
     HP_D(rl_gamma,          HP_LOG_ONE_MINUS, 0.5,   0.9999),
     HP_D(action_std,        HP_LOG,           0.01,  1.0),
-    HP_D(grad_clip,         HP_LOG,           0.1,   100.0),
-    HP_D(advantage_ema,     HP_LOG,           1e-5,  0.1),
-    HP_D(action_z_clip,     HP_LOG,           0.5,   10.0),
-    HP_D(mutation_strength, HP_LOG,           1e-5,  0.1),
+    HP_D(grad_clip,         HP_LOG,           0.1,   1e30),
+    HP_D(advantage_ema,     HP_LOG,           1e-5,  1.0),
+    HP_D(action_z_clip,     HP_LOG,           0.5,   1e30),
+    HP_D(mutation_strength, HP_LOG,           1e-5,  10.0),
     HP_D(gae_lambda,        HP_LOG_ONE_MINUS, 0.0,   0.999),
-    HP_I(adam_batch,        8,                512),
-    HP_I(rl_n_step,         1,                PBT_N_STEP_MAX),
-    HP_I(bptt_steps,        1,                PBT_BPTT_MAX),
+    HP_I(adam_batch,        8,                1000000000),
+    // Fenster: Speicher waechst mit der Laenge, daher treibt die Mutation sie nicht ueber 128 / 32 hinaus;
+    // ein groesserer eingestellter Wert wird aber genommen.
+    HP_W(rl_n_step,         1,                PBT_N_STEP_MAX, 128),
+    HP_W(bptt_steps,        1,                PBT_BPTT_MAX,   32),
 };
 #define HP_COUNT ((int)(sizeof(hp_table) / sizeof(hp_table[0])))
 
@@ -80,7 +84,9 @@ static void hp_init_tribe(tribe_hparams* hp, const sim_config* cfg){
         const hp_desc* d = &hp_table[k];
         double factor = exp(rand_range(-1.0, 1.0) * log_spread);
         double value = hp_from_cfg(cfg, d);
-        hp_set(hp, d, d->is_int ? round(value * factor) : hp_scaled(d, value, factor));
+        double v = d->is_int ? round(value * factor) : hp_scaled(d, value, factor);
+        double cap = value > d->mutate_max ? value : d->mutate_max;
+        hp_set(hp, d, v > cap ? cap : v);
     }
 }
 
@@ -89,7 +95,10 @@ static void hp_perturb(tribe_hparams* hp, double perturb){
     for(int k = 0; k < HP_COUNT; k++){
         const hp_desc* d = &hp_table[k];
         double factor = rand01() < 0.5 ? perturb : 1.0 / perturb;
-        hp_set(hp, d, hp_scaled(d, hp_get(hp, d), factor));
+        double value = hp_get(hp, d);
+        double v = hp_scaled(d, value, factor);
+        double cap = value > d->mutate_max ? value : d->mutate_max;
+        hp_set(hp, d, v > cap ? cap : v);
     }
 }
 
@@ -180,7 +189,7 @@ static bool alloc_history(arena* a){
     size_t rows = (size_t)agents * (size_t)capacity;
     a->hist_capacity = capacity;
     a->hist_input = malloc(sizeof(double) * rows * (size_t)a->layout.input);
-    a->hist_h = malloc(sizeof(double) * rows * SIM_H_STRIDE);
+    a->hist_h = malloc(sizeof(double) * rows * (size_t)a->h_stride);
     a->hist_mean = malloc(sizeof(double) * rows * NN_OUTPUT);
     a->hist_action = malloc(sizeof(double) * rows * NN_OUTPUT);
     a->hist_value = malloc(sizeof(double) * rows);
@@ -290,7 +299,7 @@ static void train_chunk(arena* a, int i, int count){
         // Critic-Input wie beim Handeln: Beobachtung + Actor-GRU vor dem Step
         double* cin = critic_in + (size_t)k * (size_t)CI;
         memcpy(cin, a->hist_input + row * (size_t)I, sizeof(double) * (size_t)I);
-        memcpy(cin + I, a->hist_h + row * SIM_H_STRIDE, sizeof(double) * (size_t)a->critic_mem_in);
+        memcpy(cin + I, a->hist_h + row * (size_t)a->h_stride, sizeof(double) * (size_t)a->critic_mem_in);
         for(int o = 0; o < NN_NET_OUTPUT; o++) critic_d[(size_t)k * NN_NET_OUTPUT + o] = 0.0;
         // Policy-Gradient eines Gauss-Aktors, mit std^2 skaliert: -A * z, z = normierte Exploration.
         double std = a->agent_action_std[i];
@@ -308,7 +317,7 @@ static void train_chunk(arena* a, int i, int count){
         a->train_stats[i].actor_loss += fabs(adv);
         a->train_stats[i].updates++;
     }
-    const double* h0 = a->hist_h + hist_row(a, i, t0) * SIM_H_STRIDE;
+    const double* h0 = a->hist_h + hist_row(a, i, t0) * (size_t)a->h_stride;
     nn_bptt(brain, &a->actor_grad[i], count, inputs, h0, d_output, NULL, 0.0, hp->grad_clip);
     if(a->cfg.use_critic){
         // Eigener Critic: Regression auf die Ziele, eigenes BPTT ab seinem gespeicherten GRU-Zustand.
@@ -510,13 +519,13 @@ static void ppo_prepare(arena* a, int i, int R){
     int rows = R + (t0 + R < a->hist_next[i] ? 1 : 0);
     double* cin = chunk_scratch((size_t)CI + (size_t)rows);
     double* value = cin + CI;
-    double h[NN_MAX_MEMORY], h_next[NN_MAX_MEMORY], out[NN_NET_OUTPUT];
+    double h[a->h_stride], h_next[a->h_stride], out[NN_NET_OUTPUT];
     memcpy(h, a->hist_ch + hist_row(a, i, t0) * (size_t)CM, sizeof(double) * (size_t)CM);
     double mu = a->critic_mu[slot], sigma = sim_critic_sigma(a, slot);
     for(int k = 0; k < rows; k++){
         size_t row = hist_row(a, i, t0 + k);
         memcpy(cin, a->hist_input + row * (size_t)I, sizeof(double) * (size_t)I);
-        memcpy(cin + I, a->hist_h + row * SIM_H_STRIDE, sizeof(double) * (size_t)a->critic_mem_in);
+        memcpy(cin + I, a->hist_h + row * (size_t)a->h_stride, sizeof(double) * (size_t)a->critic_mem_in);
         nn_step(critic, cin, h, h_next, out);
         memcpy(h, h_next, sizeof(double) * (size_t)CM);
         value[k] = mu + sigma * out[NN_VALUE];
@@ -574,8 +583,8 @@ static void ppo_pass_run(arena* a, int i){
         double* targets = d_output + (size_t)count * NN_OUTPUT;
         double* critic_in = targets + count;
         double* critic_d = critic_in + (size_t)count * (size_t)CI;
-        double h[NN_MAX_MEMORY], h_next[NN_MAX_MEMORY], mean_new[NN_OUTPUT];
-        const double* h0 = a->hist_h + hist_row(a, i, t0 + w0) * SIM_H_STRIDE;
+        double h[a->h_stride], h_next[a->h_stride], mean_new[NN_OUTPUT];
+        const double* h0 = a->hist_h + hist_row(a, i, t0 + w0) * (size_t)a->h_stride;
         memcpy(h, h0, sizeof(double) * (size_t)M);
         for(int k = 0; k < count; k++){
             size_t row = hist_row(a, i, t0 + w0 + k);
@@ -607,7 +616,7 @@ static void ppo_pass_run(arena* a, int i){
             a->train_stats[i].updates++;
             double* cin = critic_in + (size_t)k * (size_t)CI;
             memcpy(cin, in, sizeof(double) * (size_t)I);
-            memcpy(cin + I, a->hist_h + row * SIM_H_STRIDE, sizeof(double) * (size_t)a->critic_mem_in);
+            memcpy(cin + I, a->hist_h + row * (size_t)a->h_stride, sizeof(double) * (size_t)a->critic_mem_in);
             for(int o = 0; o < NN_NET_OUTPUT; o++) critic_d[(size_t)k * NN_NET_OUTPUT + o] = 0.0;
             targets[k] = (a->hist_ret[row] - mu) / sigma;
         }
@@ -701,7 +710,7 @@ static void record_training_step(arena* a){
         if(a->act_timer[i] > 0 && !terminal) continue;
         size_t row = hist_row(a, i, a->hist_next[i]);
         memcpy(a->hist_input + row * (size_t)I, a->step_input + (size_t)i * (size_t)I, sizeof(double) * (size_t)I);
-        memcpy(a->hist_h + row * SIM_H_STRIDE, a->step_h_prev + (size_t)i * SIM_H_STRIDE, sizeof(double) * SIM_H_STRIDE);
+        memcpy(a->hist_h + row * (size_t)a->h_stride, a->step_h_prev + (size_t)i * (size_t)a->h_stride, sizeof(double) * (size_t)a->h_stride);
         memcpy(a->hist_mean + row * NN_OUTPUT, a->step_mean[i], sizeof(double) * NN_OUTPUT);
         memcpy(a->hist_action + row * NN_OUTPUT, a->step_action[i], sizeof(double) * NN_OUTPUT);
         a->hist_value[row] = a->step_value[i];
@@ -925,6 +934,7 @@ void arena_set_net_shape(arena* a, int hidden, int layers, int memory, bool net2
     }
     arena_free_history(a);
     a->layout = to;
+    if(memory > a->h_stride) arena_alloc_memory_state(a);   // z. B. Checkpoint mit groesserem GRU
     update_hp_metrics(a);
 }
 

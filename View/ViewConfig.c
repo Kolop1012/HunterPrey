@@ -123,6 +123,9 @@ static void cfg_set_status(const wchar_t* text){
 }
 
 // Liest alle EDIT-Felder in cfg_target. Bei einem Fehler: Statusmeldung + Fokus, false.
+static wchar_t cfg_adjust_report[512];
+static int cfg_adjust_count = 0;
+
 static bool cfg_fields_to_config(void){
     wchar_t wide[64];
     char narrow[64];
@@ -144,7 +147,15 @@ static bool cfg_fields_to_config(void){
         }
         cfg_set(cfg_target, p, v);
     }
-    cfg_validate(cfg_target);
+    // Was angepasst werden musste, wird angezeigt (nichts wird stillschweigend geaendert) und ins Feld zurueckgeschrieben.
+    cfg_adjust_count = cfg_validate_report(cfg_target, cfg_adjust_report, 512);
+    if(cfg_adjust_count > 0){
+        wchar_t msg[560];
+        swprintf(msg, 560, L"Angepasst: %ls", cfg_adjust_report);
+        cfg_set_status(msg);
+        printf("Config angepasst: %ls\n", cfg_adjust_report);
+        cfg_populate_fields();
+    }
     return true;
 }
 
@@ -207,6 +218,11 @@ static void cfg_on_save_preset(void){
 
 static void cfg_on_train(HWND hwnd){
     if(!cfg_fields_to_config()) return;
+    if(cfg_adjust_count > 0){
+        wchar_t msg[640];
+        swprintf(msg, 640, L"Diese Eingaben passten nicht zusammen oder lagen ausserhalb des Moeglichen und wurden angepasst:\n\n%ls\n\nSo starten?", cfg_adjust_report);
+        if(MessageBoxW(hwnd, msg, L"Konfiguration angepasst", MB_OKCANCEL | MB_ICONINFORMATION) != IDOK) return;
+    }
     int sel = (int)SendMessageW(session_combo, CB_GETCURSEL, 0, 0);
     if(sel > 0 && sel - 1 < session_count){
         const session_option* o = &sessions[sel - 1];

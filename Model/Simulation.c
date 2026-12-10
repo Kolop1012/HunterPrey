@@ -394,7 +394,7 @@ void reset_simulation(arena* a){
     a->alive_prey = a->initial_prey_count;
     memset(a->prey_in_hunter_sight_prev, 0, sizeof(bool) * MAX_COUNT_AGENTS * MAX_COUNT_AGENTS);
     memset(a->hunter_prey_entry_count, 0, sizeof(int) * MAX_COUNT_AGENTS * MAX_COUNT_AGENTS);
-    memset(a->agent_h, 0, sizeof(double) * (size_t)a->max_live_agents * SIM_H_STRIDE);
+    memset(a->agent_h, 0, sizeof(double) * (size_t)a->max_live_agents * (size_t)a->h_stride);
     memset(a->critic_h, 0, sizeof(double) * (size_t)a->max_live_agents * (size_t)a->critic_layout.memory);
     memset(a->hist_first, 0, sizeof(a->hist_first));
     memset(a->hist_next, 0, sizeof(a->hist_next));
@@ -498,7 +498,7 @@ static void hunters_starve_and_breed(arena* a){
             a->agent_frozen[child] = false;
             a->agent_action_std[child] = a->tribe_hp[cs].action_std;
         }
-        memcpy(a->agent_h + (size_t)child * SIM_H_STRIDE, a->agent_h + (size_t)h * SIM_H_STRIDE, sizeof(double) * SIM_H_STRIDE);
+        memcpy(a->agent_h + (size_t)child * (size_t)a->h_stride, a->agent_h + (size_t)h * (size_t)a->h_stride, sizeof(double) * (size_t)a->h_stride);
         memcpy(a->critic_h + (size_t)child * a->critic_layout.memory, a->critic_h + (size_t)h * a->critic_layout.memory,
                sizeof(double) * (size_t)a->critic_layout.memory);
         a->advantage_scale[child] = a->advantage_scale[h];
@@ -543,9 +543,9 @@ void simulation_step(arena* a){
         a->has_decision[i] = true;
         fill_input_for_agent_from_state(a, a->previous_agents, i, step_in);
         // GRU: der Zustand vor dem Step wird fuer BPTT gemerkt, agent_h bekommt den neuen.
-        double* h = a->agent_h + (size_t)i * SIM_H_STRIDE;
-        double* h_prev = a->step_h_prev + (size_t)i * SIM_H_STRIDE;
-        memcpy(h_prev, h, sizeof(double) * SIM_H_STRIDE);
+        double* h = a->agent_h + (size_t)i * (size_t)a->h_stride;
+        double* h_prev = a->step_h_prev + (size_t)i * (size_t)a->h_stride;
+        memcpy(h_prev, h, sizeof(double) * (size_t)a->h_stride);
         nn_step(a->agents[i].brain, step_in, h_prev, h, a->step_mean[i]);
         a->step_value[i] = 0.0;
         if(a->cfg.use_critic && !a->agent_frozen[i]){
@@ -762,7 +762,7 @@ void simulation_step(arena* a){
             a->agent_action_std[child] = a->agent_action_std[parent];
             for(int k = 0; k < NN_NEIGHBOURS; k++) a->slot_agent[child][k] = -1;
             a->advantage_scale[child] = a->advantage_scale[p];
-            memcpy(a->agent_h + (size_t)child * SIM_H_STRIDE, a->agent_h + (size_t)p * SIM_H_STRIDE, sizeof(double) * SIM_H_STRIDE);
+            memcpy(a->agent_h + (size_t)child * (size_t)a->h_stride, a->agent_h + (size_t)p * (size_t)a->h_stride, sizeof(double) * (size_t)a->h_stride);
             memcpy(a->critic_h + (size_t)child * a->critic_layout.memory, a->critic_h + (size_t)p * a->critic_layout.memory,
                    sizeof(double) * (size_t)a->critic_layout.memory);
             a->hist_first[child] = 0;
@@ -807,14 +807,17 @@ void simulation_step(arena* a){
     }
 }
 
-// GRU-Zustaende je Agent, feste Zeilenlaenge SIM_H_STRIDE (jede Sippe nutzt davon die ersten memory Werte).
+// GRU-Zustaende je Agent, Zeilenlaenge h_stride = groesste moegliche GRU-Breite (jede Sippe nutzt die ersten memory Werte).
 bool arena_alloc_memory_state(arena* a){
+    int stride = sim_h_stride_cfg(&a->cfg);
+    if(a->layout.memory > stride) stride = a->layout.memory;
+    a->h_stride = stride;
     free(a->agent_h);
     free(a->step_h_prev);
     free(a->critic_h);
     free(a->critic_h_prev);
-    a->agent_h = calloc((size_t)a->max_live_agents * SIM_H_STRIDE, sizeof(double));
-    a->step_h_prev = calloc((size_t)a->max_live_agents * SIM_H_STRIDE, sizeof(double));
+    a->agent_h = calloc((size_t)a->max_live_agents * (size_t)a->h_stride, sizeof(double));
+    a->step_h_prev = calloc((size_t)a->max_live_agents * (size_t)a->h_stride, sizeof(double));
     a->critic_h = calloc((size_t)a->max_live_agents * (size_t)a->critic_layout.memory, sizeof(double));
     a->critic_h_prev = calloc((size_t)a->max_live_agents * (size_t)a->critic_layout.memory, sizeof(double));
     return a->agent_h != NULL && a->step_h_prev != NULL && a->critic_h != NULL && a->critic_h_prev != NULL;
@@ -824,7 +827,6 @@ bool arena_alloc_memory_state(arena* a){
 // (so viele, wie der Actor hoechstens haben kann; waechst er spaeter darueber, sieht der Critic den Rest nicht).
 static void arena_make_critic_layout(arena* a){
     int mem_in = a->cfg.nn_memory > a->cfg.grow_max_memory ? a->cfg.nn_memory : a->cfg.grow_max_memory;
-    if(mem_in > SIM_H_STRIDE) mem_in = SIM_H_STRIDE;
     a->critic_mem_in = mem_in;
     a->critic_layout = nn_make_layout(a->layout.input + mem_in, a->cfg.critic_hidden, 1, a->cfg.critic_memory);
     a->critic_layout.output = NN_NET_OUTPUT;

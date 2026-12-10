@@ -16,7 +16,6 @@ typedef struct hall_of_fame{
 // ANCHOR_HUNTERS: eingefrorene Anker-Hunter gegen die aktuellen Preys (misst die Preys), ANCHOR_PREYS umgekehrt.
 typedef enum { EPOCH_NORMAL, EPOCH_HOF_HUNTERS, EPOCH_HOF_PREYS, EPOCH_ANCHOR_HUNTERS, EPOCH_ANCHOR_PREYS } epoch_kind;
 
-#define PLATEAU_HISTORY_MAX 64
 #define ANCHOR_SATURATION 0.9   // ab hier ist der Anker zu schwach und wird durch den aktuellen Besten ersetzt
 
 typedef struct evolution_event{

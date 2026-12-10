@@ -15,6 +15,7 @@
 #include "Model/Simulation.h"
 #include "Model/Population.h"
 #include "Model/Training.h"
+#include "Model/Persistence.h"
 
 static double benchmark(arena* a, int scripted_group, int episodes){
     return arena_benchmark(a, scripted_group, episodes);
@@ -94,8 +95,10 @@ int main(int argc, char** argv){
         if(strncmp(argv[i], "grow=", 5) == 0) cfg.grow_every_epochs = atoi(argv[i] + 5);
     }
     unsigned seed = 7;
+    bool persist = false;   // persist: Session-Ordner + Logs in network_persistent/ wie die GUI (fuer tools/analyze_sessions.py)
     for(int i = 1; i < argc; i++){
         if(strncmp(argv[i], "seed=", 5) == 0) seed = (unsigned)atoi(argv[i] + 5);
+        if(strcmp(argv[i], "persist") == 0) persist = true;
     }
     srand(seed);
     if(cfg.pop_size > 1) return run_population(&cfg);
@@ -110,11 +113,14 @@ int main(int argc, char** argv){
     printf("Netz: %d -> Encoder %dx%d -> GRU %d -> %d (%d Parameter)\n",
            a->layout.input, a->layout.hidden, a->layout.layers, a->layout.memory, a->layout.output, a->layout.param_count);
     int crossovers = 0;
+    if(persist) persistence_begin_session(a, seed, NULL);
     for(int e = 0; e < cfg.epochs; e++){
+        double t_epoch = omp_get_wtime();
         if(arena_epoch_begin(a, e + 1)){
             while(arena_epoch_running(a)) arena_epoch_step(a);
         }
         arena_epoch_end(a, e + 1);
+        if(persist) persistence_log_epoch(a, e + 1, omp_get_wtime() - t_epoch, false);
         if(getenv("AUTO_DIAG") != NULL){
             for(int k = 0; k < a->cfg.auto_count; k++){
                 const cfg_param* p = cfg_param_find(a->cfg.autos[k].key);
@@ -172,6 +178,7 @@ int main(int argc, char** argv){
     a->scripted[0] = true;
     printf("Referenz Skript vs. Skript: Hunter %.3f | Preys %.3f\n", 1.0 - benchmark(a, 1, 5), benchmark(a, 1, 5));
     a->scripted[0] = false;
+    if(persist) persistence_end_session(a, cfg.epochs);
     printf("Laufzeit: %.0f s\n", omp_get_wtime() - t_start);
     double hunter_cos = 0.0, prey_cos = 0.0;
     int hunter_n = 0, prey_n = 0;
