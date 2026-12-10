@@ -12,10 +12,18 @@
     {#field, L##label_, CFG_T_INT,    apply_, offsetof(sim_config, field), def_, min_, max_}
 #define CFG_D(field, label_, apply_, min_, max_, def_) \
     {#field, L##label_, CFG_T_DOUBLE, apply_, offsetof(sim_config, field), def_, min_, max_}
+#define CFG_IE(field, label_, apply_, min_, max_, def_) \
+    {#field, L##label_, CFG_T_INT,    apply_, offsetof(sim_config, field), def_, min_, max_, CFG_SCOPE_EVO}
+#define CFG_DE(field, label_, apply_, min_, max_, def_) \
+    {#field, L##label_, CFG_T_DOUBLE, apply_, offsetof(sim_config, field), def_, min_, max_, CFG_SCOPE_EVO}
+#define CFG_BE(field, label_, apply_, def_) \
+    {#field, L##label_, CFG_T_BOOL,   apply_, offsetof(sim_config, field), def_, 0.0, 1.0, CFG_SCOPE_EVO}
 #define CFG_B(field, label_, apply_, def_) \
     {#field, L##label_, CFG_T_BOOL,   apply_, offsetof(sim_config, field), def_, 0.0, 1.0}
 
 static const cfg_param cfg_params[] = {
+    // Moduswahl zuerst (oben links im Startfenster)
+    CFG_B(evo_mode,                "EVOLUTIONS-MODUS (ohne Backprop)", CFG_RESTART, 0.0),
     // Population
     CFG_I(count_agents,            "Anzahl Agenten",                  CFG_EPOCH,   2.0, MAX_COUNT_AGENTS, DEF_COUNT_AGENTS),
     CFG_I(hunter_count,            "Anzahl Jaeger",                   CFG_EPOCH,   1.0, MAX_COUNT_AGENTS - 1, DEF_HUNTER_COUNT),
@@ -130,11 +138,73 @@ static const cfg_param cfg_params[] = {
     CFG_B(rule_height_map,         "Regel: Hoehenkarte",              CFG_RESTART, 0.0),
     CFG_I(hill_count,              "Hoehenkarte: Huegel",             CFG_EPOCH,   1.0, MAX_HILLS, DEF_HILL_COUNT),
     CFG_D(hill_slowdown,           "Hoehenkarte: Bremsung auf Gipfel",CFG_LIVE,    0.0, 0.95, DEF_HILL_SLOWDOWN),
+    // ===== Evolutions-Modus (nur sichtbar, wenn eingeschaltet) =====
+    CFG_IE(evo_epoch_steps,        "Evo: Steps je Epoche (Log)",      CFG_EPOCH,   10.0, CFG_NO_MAX, 2000),
+    CFG_BE(evo_reset_epochs,       "Evo: Welt jede Epoche neu",       CFG_EPOCH,   0.0),
+    CFG_IE(evo_start_prey,         "Evo: Start-Preys",                CFG_RESTART, 1.0, CFG_NO_MAX, 80),
+    CFG_IE(evo_start_hunters,      "Evo: Start-Hunter",               CFG_RESTART, 1.0, CFG_NO_MAX, 10),
+    CFG_IE(evo_min_prey,           "Evo: Mindest-Preys (Zuwanderung)",CFG_LIVE,    0.0, CFG_NO_MAX, 10),
+    CFG_IE(evo_min_hunters,        "Evo: Mindest-Hunter (Zuwanderung)",CFG_LIVE,   0.0, CFG_NO_MAX, 3),
+    CFG_IE(evo_max_agents,         "Evo: Max. Agenten gesamt",        CFG_RESTART, 2.0, CFG_NO_MAX, 1500),
+    CFG_DE(evo_hunter_share,       "Evo: Hunter hoechstens (Anteil)", CFG_LIVE,    0.0, 1.0, 0.4),
+    CFG_DE(evo_min_birth_energy,   "Evo: Kind braucht mind. (Anteil)",CFG_LIVE,    0.0, 1.0, 0.3),
+    CFG_IE(evo_grid,               "Evo: Gras-Raster (Zellen/Seite)", CFG_RESTART, 4.0, CFG_NO_MAX, 48),
+    CFG_DE(evo_grass_max,          "Evo: Gras-Energie je Zelle",      CFG_LIVE,    0.0, CFG_NO_MAX, 1.0),
+    CFG_DE(evo_grass_growth,       "Evo: Graswachstum je Step",       CFG_LIVE,    0.0, 1.0, 0.002),
+    CFG_DE(evo_grass_seed,         "Evo: Gras-Aussaat je Step",       CFG_LIVE,    0.0, 1.0, 0.00002),
+    CFG_DE(evo_noise_scale,        "Evo: Grasflecken je Seite",       CFG_EPOCH,   0.1, CFG_NO_MAX, 4.0),
+    CFG_IE(evo_noise_octaves,      "Evo: Rausch-Oktaven",             CFG_EPOCH,   1.0, 12.0, 4),
+    CFG_DE(evo_speck_amount,       "Evo: Kleine Flecken (Staerke)",   CFG_EPOCH,   0.0, 1.0, 0.35),
+    CFG_DE(evo_fertile_threshold,  "Evo: Fruchtbar ab Rauschwert",    CFG_EPOCH,   0.0, 0.99, 0.45),
+    CFG_DE(evo_shift_rate,         "Evo: Gras wandert beim Abgrasen", CFG_LIVE,    0.0, CFG_NO_MAX, 0.6),
+    CFG_DE(evo_shift_diffusion,    "Evo: Glaettung der Wanderung",    CFG_LIVE,    0.0, 1.0, 0.15),
+    CFG_DE(evo_cost_base,          "Evo: Kosten Grundumsatz",         CFG_LIVE,    0.0, CFG_NO_MAX, 0.0002),
+    CFG_DE(evo_cost_move,          "Evo: Kosten Bewegung (Vollgas)",  CFG_LIVE,    0.0, CFG_NO_MAX, 0.001),
+    CFG_DE(evo_cost_turn,          "Evo: Kosten Lenken/Beschleunigen",CFG_LIVE,    0.0, CFG_NO_MAX, 0.0005),
+    CFG_DE(evo_cost_sight,         "Evo: Kosten Sicht (Basis-Radius)",CFG_LIVE,    0.0, CFG_NO_MAX, 0.0001),
+    CFG_DE(evo_cost_neuron,        "Evo: Kosten je Neuron",           CFG_LIVE,    0.0, CFG_NO_MAX, 0.000002),
+    CFG_DE(evo_capacity,           "Evo: Energiespeicher (Groesse 1)",CFG_LIVE,    0.001, CFG_NO_MAX, 1.0),
+    CFG_DE(evo_start_energy,       "Evo: Startenergie (Anteil)",      CFG_LIVE,    0.0, 1.0, 0.7),
+    CFG_DE(evo_graze_rate,         "Evo: Grasen je Step",             CFG_LIVE,    0.0, CFG_NO_MAX, 0.01),
+    CFG_DE(evo_graze_efficiency,   "Evo: Gras -> Energie",            CFG_LIVE,    0.0, 1.0, 0.8),
+    CFG_DE(evo_catch_efficiency,   "Evo: Beute -> Energie",           CFG_LIVE,    0.0, 1.0, 0.6),
+    CFG_DE(evo_body_value,         "Evo: Koerperwert (Groesse 1)",    CFG_LIVE,    0.0, CFG_NO_MAX, 1.0),
+    CFG_DE(evo_birth_overhead,     "Evo: Verlust bei Geburt",         CFG_LIVE,    0.0, 1.0, 0.2),
+    CFG_IE(evo_max_age,            "Evo: Hoechstalter (Steps)",       CFG_LIVE,    1.0, CFG_NO_MAX, 50000),
+    CFG_DE(evo_predation_size_ratio,"Evo: Beute bis x eigene Masse (0=alle)", CFG_LIVE, 0.0, CFG_NO_MAX, 1.5),
+    CFG_DE(evo_mutation_start,     "Evo: Mutations-Gen (Start)",      CFG_RESTART, 0.0, CFG_NO_MAX, 0.05),
+    CFG_DE(evo_weight_sigma,       "Evo: Gewichtsrauschen x Mutation",CFG_LIVE,    0.0, CFG_NO_MAX, 0.5),
+    CFG_DE(evo_arch_mutation,      "Evo: Formmutation je Geburt",     CFG_LIVE,    0.0, 1.0, 0.03),
+    CFG_DE(evo_sexual_start,       "Evo: Anteil sexuell (Start)",     CFG_RESTART, 0.0, 1.0, 0.5),
+    CFG_DE(evo_threshold_start,    "Evo: Fortpfl.-Schwelle (Start)",  CFG_RESTART, 0.0, 1.0, 0.6),
+    CFG_DE(evo_invest_start,       "Evo: Investition (Start)",        CFG_RESTART, 0.0, 1.0, 0.4),
+    CFG_IE(evo_fertility_prey,     "Evo: Fruchtbar nach (Prey, Start)",CFG_RESTART,1.0, CFG_NO_MAX, 400),
+    CFG_IE(evo_fertility_hunter,   "Evo: Fruchtbar nach (Hunter, Start)",CFG_RESTART,1.0,CFG_NO_MAX, 1500),
+    CFG_DE(evo_init_scale,         "Evo: Ausgangsgewichte Zufallsnetz",CFG_RESTART,0.0, CFG_NO_MAX, 1.0),
+    CFG_DE(evo_action_noise,       "Evo: Bewegungsrauschen",          CFG_LIVE,    0.0, 1.0, 0.05),
+    CFG_IE(evo_baseline_steps,     "Evo: Zufalls-Basislinie (Steps)", CFG_RESTART, 1.0, CFG_NO_MAX, 2000),
+    CFG_DE(evo_easy_target,        "Evo: Leicht bis Ueberleben x Basis",CFG_LIVE,  0.0, CFG_NO_MAX, 1.2),
+    CFG_DE(evo_easy_cost_factor,   "Evo: Leicht: Kosten x",           CFG_LIVE,    0.0, CFG_NO_MAX, 0.4),
+    CFG_DE(evo_easy_grass_factor,  "Evo: Leicht: Graswachstum x",     CFG_LIVE,    0.0, CFG_NO_MAX, 2.0),
+    CFG_IE(evo_easy_max_steps,     "Evo: Leicht hoechstens (Steps)",  CFG_LIVE,    0.0, CFG_NO_MAX, 200000),
+    CFG_IE(evo_easy_ramp_steps,    "Evo: Uebergang leicht->normal",   CFG_LIVE,    0.0, CFG_NO_MAX, 20000),
+    CFG_IE(evo_survival_window,    "Evo: Fenster Ueberlebensdauer",   CFG_LIVE,    10.0, CFG_NO_MAX, 4000),
     // Sonstiges
     CFG_I(save_every_epochs,       "Checkpoint alle N Epochen",       CFG_LIVE,    1.0, CFG_NO_MAX, DEF_SAVE_EVERY_EPOCHS),
 };
 
 #define CFG_COUNT ((int)(sizeof(cfg_params) / sizeof(cfg_params[0])))
+
+// Parameter, die beide Modi benutzen (Welt, Koerper-Grundwerte, Startform der Netze, Laufzeit).
+int cfg_param_scope(const cfg_param* p){
+    static const char* shared[] = {
+        "evo_mode", "border_length", "body_radius", "dt", "eat_tolerance", "sight_radius", "hunter_sight_factor",
+        "max_speed_hunter", "max_speed_prey", "hunter_agility", "prey_agility", "nn_hidden", "nn_layers", "nn_memory",
+        "epochs", "render_start_epoch", "save_every_epochs"
+    };
+    for(size_t k = 0; k < sizeof(shared) / sizeof(shared[0]); k++) if(strcmp(p->key, shared[k]) == 0) return CFG_SCOPE_BOTH;
+    return p->scope;
+}
 
 int cfg_param_count(void){
     return CFG_COUNT;

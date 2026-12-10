@@ -13,7 +13,7 @@
 // Startfenster (modal): Preset-Auswahl, Checkpoint-Auswahl und ein Eingabefeld
 // je Registry-Parameter. "Training starten" uebernimmt die Werte in cfg_target.
 
-#define CFG_EDIT_MAX 160
+#define CFG_EDIT_MAX 256
 #define IDC_CFG_EDIT_BASE 4000
 #define IDC_PRESET_COMBO   4100
 #define IDC_PRESET_SELECT  4101
@@ -48,6 +48,61 @@ static HWND cfg_edits[CFG_EDIT_MAX];
 static HWND cfg_labels[CFG_EDIT_MAX];
 static int cfg_edit_count = 0;
 static int cfg_btn_y = 0;
+
+// Evolutions-Modus: der Schalter "EVOLUTIONS-MODUS" zeigt nur die Parameter dieses Modus (cfg_param_visible)
+// und faerbt das Fenster hellgruen.
+static bool evo_view = false;
+static bool auto_mode;   // (Definition weiter unten)
+static HWND cfg_train_btn = NULL, session_label = NULL;
+static HBRUSH evo_brush = NULL;
+#define EVO_BG RGB(214, 240, 208)
+
+static int cfg_rows_for(bool evo){
+    int n = 0;
+    for(int i = 0; i < cfg_edit_count; i++) if(cfg_param_visible(cfg_param_at(i), evo)) n++;
+    return (n + CFG_COLS - 1) / CFG_COLS;
+}
+
+static int cfg_max_rows(void){
+    int a = cfg_rows_for(false), b = cfg_rows_for(true);
+    return a > b ? a : b;
+}
+
+// Ordnet die sichtbaren Felder spaltenweise an und versteckt die des anderen Modus.
+static void cfg_layout_fields(void){
+    int rows = cfg_rows_for(evo_view);
+    if(rows < 1) rows = 1;
+    int k = 0;
+    for(int i = 0; i < cfg_edit_count; i++){
+        const cfg_param* p = cfg_param_at(i);
+        bool vis = cfg_param_visible(p, evo_view) && !auto_mode;
+        ShowWindow(cfg_labels[i], vis ? SW_SHOW : SW_HIDE);
+        ShowWindow(cfg_edits[i], vis ? SW_SHOW : SW_HIDE);
+        if(!cfg_param_visible(p, evo_view)) continue;
+        int col = k / rows, row = k % rows;
+        k++;
+        int x = 16 + col * CFG_COL_W;
+        int y = CFG_GRID_TOP + row * CFG_ROW_H;
+        SetWindowPos(cfg_labels[i], NULL, x, y + 4, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+        if(p->type == CFG_T_BOOL) SetWindowPos(cfg_edits[i], NULL, x + CFG_COL_W - 60, y + 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+        else SetWindowPos(cfg_edits[i], NULL, x + CFG_COL_W - 88, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+    }
+    if(session_combo) ShowWindow(session_combo, evo_view ? SW_HIDE : SW_SHOW);
+    if(session_label) ShowWindow(session_label, evo_view ? SW_HIDE : SW_SHOW);
+    if(cfg_train_btn) SetWindowTextW(cfg_train_btn, evo_view ? L"Evolution starten" : L"Training starten");
+}
+
+static void cfg_set_evo_view(HWND hwnd, bool on){
+    evo_view = on;
+    cfg_layout_fields();
+    InvalidateRect(hwnd, NULL, TRUE);
+}
+
+static HBRUSH cfg_bg_brush(void){
+    if(!evo_view) return GetSysColorBrush(COLOR_3DFACE);
+    if(evo_brush == NULL) evo_brush = CreateSolidBrush(EVO_BG);
+    return evo_brush;
+}
 
 // ===== Ansicht "Automatisierung" =====
 // Statt der Parameterfelder: Auswahlliste + "Auswaehlen" + Max-Feld, darunter ein Diagramm (x = Epoche,
@@ -173,6 +228,7 @@ static void cfg_on_select_preset(void){
     cfg_combo_text(preset_combo, sel, name, sizeof(name));
     if(cfg_load_preset(cfg_target, name)){
         cfg_populate_fields();
+        cfg_set_evo_view(GetParent(preset_combo), cfg_target->evo_mode);
         cfg_fill_sessions(cfg_target);   // Netzgroesse kann sich geaendert haben
         auto_active = cfg_target->auto_count > 0 ? 0 : -1;
         auto_refresh_all();
@@ -346,7 +402,7 @@ static void auto_paint(HDC target){
     HBITMAP bmp = CreateCompatibleBitmap(target, w, h);
     HGDIOBJ old_bmp = SelectObject(dc, bmp);
     SetViewportOrgEx(dc, -area.left, -area.top, NULL);
-    FillRect(dc, &area, GetSysColorBrush(COLOR_3DFACE));
+    FillRect(dc, &area, cfg_bg_brush());
     FillRect(dc, &plot, (HBRUSH)GetStockObject(WHITE_BRUSH));
     SetBkMode(dc, TRANSPARENT);
     HGDIOBJ old_font = SelectObject(dc, font_small);
@@ -572,10 +628,7 @@ static void auto_remove(int k){
 
 static void auto_set_mode(HWND hwnd, bool on){
     auto_mode = on;
-    for(int i = 0; i < cfg_edit_count; i++){
-        ShowWindow(cfg_labels[i], on ? SW_HIDE : SW_SHOW);
-        ShowWindow(cfg_edits[i], on ? SW_HIDE : SW_SHOW);
-    }
+    cfg_layout_fields();
     HWND autos[] = {auto_combo, auto_select, auto_start_label, auto_start_edit, auto_max_label, auto_max_edit, auto_hint};
     for(int i = 0; i < 7; i++) ShowWindow(autos[i], on ? SW_SHOW : SW_HIDE);
     SetWindowTextW(auto_toggle, on ? L"\u25C2 Parameter" : L"Automatisierung \u25B8");
@@ -611,7 +664,7 @@ static void cfg_create_controls(HWND hwnd){
     auto_toggle = CreateWindowExW(0, L"BUTTON", L"Automatisierung \u25B8", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
         CFG_WIN_W - 46 - 160, 14, 160, 25, hwnd, (HMENU)(INT_PTR)IDC_AUTO_TOGGLE, inst, NULL);
 
-    CreateWindowExW(0, L"STATIC", L"Netze laden:", WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP,
+    session_label = CreateWindowExW(0, L"STATIC", L"Netze laden:", WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP,
         16, 55, 84, 18, hwnd, NULL, inst, NULL);
     session_combo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL,
         104, 51, 720, 300, hwnd, (HMENU)(INT_PTR)IDC_SESSION_COMBO, inst, NULL);
@@ -641,8 +694,9 @@ static void cfg_create_controls(HWND hwnd){
         SendMessageW(cfg_edits[i], WM_SETFONT, (WPARAM)font_text, TRUE);
     }
 
-    int btn_y = CFG_GRID_TOP + rows * CFG_ROW_H + 14;
+    int btn_y = CFG_GRID_TOP + cfg_max_rows() * CFG_ROW_H + 14;
     cfg_btn_y = btn_y;
+    (void)rows;
 
     // Automatisierungs-Ansicht (anfangs versteckt): Auswahlliste, die wichtigsten Parameter oben
     auto_combo = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST | WS_VSCROLL,
@@ -663,7 +717,7 @@ static void cfg_create_controls(HWND hwnd){
     auto_hint = CreateWindowExW(0, L"STATIC",
         L"Startpunkt ziehen: Wert in Epoche 1  \u00b7  Endpunkt: Max und Ziel-Epoche  \u00b7  Mittelpunkt: Kurve biegen  \u00b7  Rechtsklick auf Endpunkt: entfernen",
         WS_CHILD | SS_LEFTNOWORDWRAP, 824, CFG_GRID_TOP + 4, CFG_WIN_W - 824 - 40, 18, hwnd, NULL, inst, NULL);
-    HWND train = CreateWindowExW(0, L"BUTTON", L"Training starten", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+    HWND train = cfg_train_btn = CreateWindowExW(0, L"BUTTON", L"Training starten", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
         16, btn_y, 160, 32, hwnd, (HMENU)(INT_PTR)IDC_CFG_TRAIN, inst, NULL);
     CreateWindowExW(0, L"BUTTON", L"Beenden", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
         184, btn_y, 110, 32, hwnd, (HMENU)(INT_PTR)IDC_CFG_QUIT, inst, NULL);
@@ -681,6 +735,7 @@ static LRESULT CALLBACK config_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         cfg_fill_presets(last_preset[0] != '\0' ? last_preset : NULL);
         cfg_fill_sessions(cfg_target);
         cfg_populate_fields();
+        cfg_set_evo_view(hwnd, cfg_target->evo_mode);
         if(last_preset[0] != '\0'){
             wchar_t w[64];
             MultiByteToWideChar(CP_UTF8, 0, last_preset, -1, w, 64);
@@ -704,6 +759,10 @@ static LRESULT CALLBACK config_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
            && (HIWORD(wparam) == EN_KILLFOCUS || HIWORD(wparam) == BN_CLICKED)){
             int pi = id - IDC_CFG_EDIT_BASE;
             const cfg_param* p = cfg_param_at(pi);
+            if(strcmp(p->key, "evo_mode") == 0 && HIWORD(wparam) == BN_CLICKED){
+                cfg_set_evo_view(hwnd, SendMessageW(cfg_edits[pi], BM_GETCHECK, 0, 0) == BST_CHECKED);
+                return 0;
+            }
             static const char* shape_keys[] = {"nn_hidden", "nn_layers", "everything_mode", "agent_input_cap"};
             bool is_shape = false;
             for(int k = 0; k < 4; k++) is_shape = is_shape || strcmp(p->key, shape_keys[k]) == 0;
@@ -746,12 +805,16 @@ static LRESULT CALLBACK config_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
     if(msg == WM_PAINT){
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
-        FillRect(hdc, &ps.rcPaint, GetSysColorBrush(COLOR_3DFACE));
+        FillRect(hdc, &ps.rcPaint, cfg_bg_brush());
         if(auto_mode) auto_paint(hdc);
         EndPaint(hwnd, &ps);
         return 0;
     }
     if(msg == WM_ERASEBKGND) return 1;   // Hintergrund malt WM_PAINT
+    if(msg == WM_CTLCOLORSTATIC && evo_view){
+        SetBkColor((HDC)wparam, EVO_BG);
+        return (LRESULT)cfg_bg_brush();
+    }
     if(auto_mode && msg == WM_LBUTTONDOWN){
         int kind = 0;
         int k = auto_hit((short)LOWORD(lparam), (short)HIWORD(lparam), &kind);
@@ -813,7 +876,13 @@ bool view_config_run(sim_config* cfg, char* checkpoint_out, size_t checkpoint_si
     if(!register_window_class(L"HunterPreyConfig", config_proc)) return false;
     init_fonts();
 
-    int n = cfg_param_count();
+    // Hoehe fuer den laengeren der beiden Modi (RL / Evolution); die Felder kennt das Fenster erst nach WM_CREATE.
+    int n_rl = 0, n_evo = 0;
+    for(int i = 0; i < cfg_param_count() && i < CFG_EDIT_MAX; i++){
+        if(cfg_param_visible(cfg_param_at(i), false)) n_rl++;
+        if(cfg_param_visible(cfg_param_at(i), true)) n_evo++;
+    }
+    int n = n_rl > n_evo ? n_rl : n_evo;
     int rows = (n + CFG_COLS - 1) / CFG_COLS;
     int win_h = CFG_GRID_TOP + rows * CFG_ROW_H + 14 + 32 + 60;
     HWND hwnd = CreateWindowExW(

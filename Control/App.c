@@ -10,6 +10,7 @@
 #include "../Model/Training.h"
 #include "../Model/Persistence.h"
 #include "../View/View.h"
+#include "../Model/Evolution.h"
 #include "App.h"
 
 app_state app;
@@ -118,6 +119,26 @@ void app_fix_selection(arena* a, bool always_new){
             app.selected_agent = i;
             return;
         }
+    }
+}
+
+void app_run_evo(void){
+    evo_world* w = app.evo;
+    for(int e = 1; e <= w->cfg.epochs; e++){
+        double t0 = omp_get_wtime();
+        evo_epoch_begin(w, e);
+        bool render = e >= w->cfg.render_start_epoch && app.render_running;
+        for(int s = 0; s < w->cfg.evo_epoch_steps; s++){
+            evo_step(w);
+            if(render){
+                if(s % 50 == 0) evo_update_stats(w);   // Kennzahlen fuer die Anzeige
+                view_evo_frame(w, e);
+            } else if(s % 256 == 0){
+                process_window_messages();
+            }
+        }
+        evo_epoch_end(w, e, omp_get_wtime() - t0);
+        app.last_epoch_done = e;
     }
 }
 

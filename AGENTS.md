@@ -2,7 +2,7 @@
 
 Build (MSYS2 gcc, Windows only):
 
-    gcc -O3 -march=native -fopenmp Control/main.c Control/App.c Model/Simulation.c Model/Training.c Model/NeuralLogic.c Model/Config.c Model/Persistence.c Model/Population.c View/View.c View/ViewArena.c View/ViewDashboard.c View/ViewConfig.c -o SIMPLY_RL.exe -lgdi32
+    gcc -O3 -march=native -fopenmp Control/main.c Control/App.c Model/Simulation.c Model/Training.c Model/NeuralLogic.c Model/Config.c Model/Persistence.c Model/Population.c Model/Evolution.c View/View.c View/ViewArena.c View/ViewDashboard.c View/ViewConfig.c View/ViewEvo.c -o SIMPLY_RL.exe -lgdi32
 
 `-march=native` ties the exe to this CPU family; use `-mavx2 -mfma` or drop it for a portable build. Do not compile `RL.c` (old single-file version, kept only as reference, no longer matches the headers).
 
@@ -46,3 +46,5 @@ Source files use CRLF line endings; comments and prompts are German.
 Config limits: `cfg_validate()` clamps to the registry min/max and fixes combinations; `cfg_validate_report()` lists every adjustment, and the startup window shows it (status line + a confirm box before training) so no input is changed silently. Keep registry maxima to real limits (array sizes, probabilities), not taste. PBT mutation does not push `rl_n_step` / `bptt_steps` above 128 / 32 (`mutate_max` in `hp_table`), but larger configured values are used as set.
 
 Session analysis: `python tools/analyze_sessions.py [network_persistent]` (stdlib only) writes `analysis_report.html` into that folder: Spearman correlation of every setting that differs between sessions with the outcome (mean of the last 25 % of epochs: anchor scores, catch rate, scores; permutation p, Benjamini-Hochberg q), PBT selection winners vs. replaced tribes per hyperparameter (Mann-Whitney U), and per-session curves.
+
+Evolution mode (`evolution.md`): `evo_mode` switch (first registry entry) selects a separate world without backprop: `Model/Evolution.c/.h` (`evo_world`, per-agent genome + own net, energy economy, noise grass that shifts when grazed, sexual/asexual reproduction, predation, immigration reserve, easy-start phases), `View/ViewEvo.c` (window), `app_run_evo()` in App.c, branch in main.c; no dashboard, no checkpoints. Registry entries have a `scope` (`CFG_SCOPE_RL` default, `CFG_SCOPE_EVO` via `CFG_IE/CFG_DE/CFG_BE`; shared keys in `cfg_param_scope()`); the startup window lays out only `cfg_param_visible()` fields and turns light green in evo mode, the RL dashboard shows only RL params. Headless: `evo_check.c` (links Evolution, NeuralLogic, Config). Views only read `evo_world`; App calls `evo_update_stats()` for the display.

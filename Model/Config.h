@@ -278,6 +278,48 @@ typedef struct sim_config{
     int    cave_count;
     double cave_radius;
     double crossover_mix;
+    // Evolutions-Modus (Model/Evolution.c): kein Backprop, nur Energie, Fortpflanzung, Mutation, Selektion
+    bool   evo_mode;
+    int    evo_epoch_steps;        // Steps je Epoche (Log-/Automatisierungs-Intervall)
+    bool   evo_reset_epochs;       // Welt (Gras, Positionen, Energie) jede Epoche neu; sonst laeuft sie durch
+    int    evo_start_prey, evo_start_hunters;
+    int    evo_min_prey, evo_min_hunters;   // darunter wandern Agenten zu (Kopien Lebender, sonst zufaellig)
+    int    evo_max_agents;
+    double evo_hunter_share;       // hoechstens dieser Anteil von evo_max_agents sind Hunter (Geburten)
+    double evo_min_birth_energy;   // Kind braucht mindestens diesen Anteil seiner Kapazitaet, sonst keine Geburt
+    int    evo_grid;               // Gras-Zellen je Seite
+    double evo_grass_max;          // Energie je Zelle bei voller Fruchtbarkeit
+    double evo_grass_growth;       // logistisches Wachstum je Step
+    double evo_grass_seed;         // Aussaat je Step (Anteil der Kapazitaet), damit kahle Zellen wieder wachsen
+    double evo_noise_scale;        // Flecken je Seite (Grundfrequenz des Rauschens)
+    int    evo_noise_octaves;
+    double evo_speck_amount;       // kleine, hochfrequente Flecken
+    double evo_fertile_threshold;  // Rauschwert, ab dem eine Zelle fruchtbar ist
+    double evo_shift_rate;         // Abgrasen verschiebt das Rauschen an der Stelle (je gefressene Kapazitaet)
+    double evo_shift_diffusion;    // Glaettung der Verschiebung zwischen Nachbarzellen
+    double evo_cost_base, evo_cost_move, evo_cost_turn, evo_cost_sight, evo_cost_neuron;
+    double evo_capacity;           // Energiespeicher bei Groesse 1
+    double evo_start_energy;       // Anteil der Kapazitaet beim Start / fuer Zuwanderer
+    double evo_graze_rate, evo_graze_efficiency;
+    double evo_catch_efficiency, evo_body_value;
+    double evo_birth_overhead;
+    int    evo_max_age;
+    double evo_predation_size_ratio;   // Hunter frisst nur Preys bis x eigene Masse (0 = jede Groesse)
+    double evo_mutation_start;     // Startwert des Mutations-Gens
+    double evo_weight_sigma;       // Gewichtsrauschen = Mutations-Gen x dieser Wert
+    double evo_arch_mutation;      // Wahrscheinlichkeit je Geburt fuer +-1 Neuron (Encoder oder GRU)
+    double evo_sexual_start;       // Anteil der Startagenten mit Gen "sexuell"
+    double evo_threshold_start, evo_invest_start;
+    int    evo_fertility_prey, evo_fertility_hunter;   // Startwert des Fruchtbarkeits-Gens (Steps bis fruchtbar)
+    double evo_init_scale;         // Ausgangsschicht der Zufallsnetze
+    double evo_action_noise;
+    int    evo_baseline_steps;     // so lange wird die Zufalls-Ueberlebensdauer gemessen
+    double evo_easy_target;        // leichter Modus endet bei Ueberlebensdauer >= x * Zufalls-Basislinie (beide Arten)
+    double evo_easy_cost_factor;   // Kosten im leichten Modus x
+    double evo_easy_grass_factor;  // Graswachstum im leichten Modus x
+    int    evo_easy_max_steps;     // spaetestens dann endet der leichte Modus
+    int    evo_easy_ramp_steps;    // Uebergang leicht -> normal
+    int    evo_survival_window;    // Steps im gleitenden Mittel der Ueberlebensdauer
     // Sonstiges
     int    save_every_epochs;
     int    auto_count;
@@ -298,7 +340,17 @@ typedef struct cfg_param{
     double         def;
     double         min;
     double         max;
+    int            scope;   // CFG_SCOPE_RL (0, Standard) oder CFG_SCOPE_EVO; gemeinsame siehe cfg_param_scope()
 } cfg_param;
+
+#define CFG_SCOPE_RL   0
+#define CFG_SCOPE_EVO  1
+#define CFG_SCOPE_BOTH 2
+int cfg_param_scope(const cfg_param* p);
+static inline bool cfg_param_visible(const cfg_param* p, bool evo_mode){
+    int s = cfg_param_scope(p);
+    return s == CFG_SCOPE_BOTH || (s == CFG_SCOPE_EVO) == evo_mode;
+}
 
 #define CFG_NO_MIN (-1e30)
 #define CFG_NO_MAX ( 1e30)

@@ -11,7 +11,8 @@ typedef enum { DASH_METRICS, DASH_PARAMS } dashboard_mode;
 // Controller-Zustand: Eingaben der Views landen hier, die Hauptschleife
 // (app_run) verarbeitet sie und steuert Model (arena) und View.
 typedef struct app_state{
-    arena* a;                 // aktuell genau eine Arena; spaeter Array fuer Multi-Arena
+    arena* a;                 // aktuell genau eine Arena; spaeter Array fuer Multi-Arena (NULL im Evolutions-Modus)
+    struct evo_world* evo;    // Evolutions-Modus (sonst NULL)
     sim_config pending_cfg;   // gewuenschte Config (param_adjust_view schreibt hier rein)
     bool pending_valid;       // CFG_EPOCH-Aenderungen uebernehmen beim naechsten Epochenbeginn
     bool render_running;      // Arena-Fenster offen
@@ -43,5 +44,7 @@ int app_auto_state(const char* key);
 void app_fix_selection(arena* a, bool always_new);
 
 void app_run(void);
+// Hauptschleife des Evolutions-Modus (app.evo)
+void app_run_evo(void);
 
 #endif

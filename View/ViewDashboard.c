@@ -360,6 +360,7 @@ static HWND param_apply = NULL;
 static HWND param_revert = NULL;
 static HWND param_status = NULL;
 static int param_control_count = 0;
+static int param_map[PARAM_CTRL_MAX];   // Feld -> Registry-Index (nur Parameter des RL-Modus)
 static int param_btn_y = 0;
 
 // Bypass-Symbol: unten neben den Knoepfen; auf ein Feld ziehen pausiert dessen Automatisierung, nochmal ziehen hebt es auf.
@@ -378,13 +379,15 @@ static RECT bypass_chip_rect(void){
 static void param_controls_create(HWND parent){
     if(param_apply != NULL) return;
     init_fonts();
-    int n = cfg_param_count();
-    if(n > PARAM_CTRL_MAX) n = PARAM_CTRL_MAX;
+    int n = 0;
+    for(int r = 0; r < cfg_param_count() && n < PARAM_CTRL_MAX; r++){
+        if(cfg_param_visible(cfg_param_at(r), false)) param_map[n++] = r;
+    }
     param_control_count = n;
     int col_w = (1440 - 32) / PARAM_COLS;
     int rows = (n + PARAM_COLS - 1) / PARAM_COLS;
     for(int i = 0; i < n; i++){
-        const cfg_param* p = cfg_param_at(i);
+        const cfg_param* p = cfg_param_at(param_map[i]);
         int col = i / rows;
         int row = i % rows;
         int x = 16 + col * col_w;
@@ -431,7 +434,7 @@ static void param_controls_show(bool show){
 static void param_controls_populate(void){
     wchar_t value[64];
     for(int i = 0; i < param_control_count; i++){
-        const cfg_param* p = cfg_param_at(i);
+        const cfg_param* p = cfg_param_at(param_map[i]);
         // Laufende Automatisierung: das Feld zeigt den aktuellen Wert der Kurve.
         if(app.a != NULL && app_auto_state(p->key) == 1) cfg_set(&app.pending_cfg, p, cfg_get(&app.a->cfg, p));
         if(p->type == CFG_T_BOOL){
@@ -448,7 +451,7 @@ static void param_controls_apply(HWND parent){
     char narrow[64];
     wchar_t overwritten[256] = L"";
     for(int i = 0; i < param_control_count; i++){
-        const cfg_param* p = cfg_param_at(i);
+        const cfg_param* p = cfg_param_at(param_map[i]);
         if(p->type == CFG_T_BOOL){
             cfg_set(&app.pending_cfg, p, SendMessageW(param_edits[i], BM_GETCHECK, 0, 0) == BST_CHECKED ? 1.0 : 0.0);
             continue;
@@ -509,7 +512,7 @@ static LRESULT CALLBACK dashboard_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
     if((msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLORBTN) && app.dashboard_mode == DASH_PARAMS){
         int i = GetDlgCtrlID((HWND)lparam) - IDC_PARAM_EDIT_BASE;
         if(i >= 0 && i < param_control_count){
-            int state = app_auto_state(cfg_param_at(i)->key);
+            int state = app_auto_state(cfg_param_at(param_map[i])->key);
             if(state != 0){
                 if(brush_auto == NULL) brush_auto = CreateSolidBrush(AUTO_COLOR);
                 if(brush_bypass == NULL) brush_bypass = CreateSolidBrush(BYPASS_FILL);
@@ -539,7 +542,7 @@ static LRESULT CALLBACK dashboard_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
             if(PtInRect(&re, pt) || PtInRect(&rl, pt)) hit = i;
         }
         if(hit >= 0){
-            const cfg_param* p = cfg_param_at(hit);
+            const cfg_param* p = cfg_param_at(param_map[hit]);
             int state = app_toggle_auto_bypass(p->key);
             wchar_t msg_text[200];
             if(state < 0) swprintf(msg_text, 200, L"\"%ls\" ist nicht automatisiert", p->label);
