@@ -45,6 +45,14 @@ typedef struct arena{
     int cave_count;
     double cave_pos[MAX_CAVES][2], cave_radius[MAX_CAVES];
     bool scripted[2];       // Benchmark: Gruppe (0 Hunter, 1 Preys) handelt nach fester Regel statt Netz
+    // Action Repeat: jeder Agent entscheidet alle action_repeat Steps neu (act_timer zaehlt herunter); die Rewards
+    // dazwischen werden aufsummiert und als ein Uebergang gespeichert. has_decision: seit der letzten Aufzeichnung
+    // gab es eine Entscheidung (frisch Geborene erst ab ihrer ersten).
+    int act_timer[MAX_COUNT_AGENTS];
+    bool has_decision[MAX_COUNT_AGENTS];
+    double acc_reward[MAX_COUNT_AGENTS];
+    int hist_agents;        // Agenten-Indizes mit Platz im Trainingsverlauf (Geburten nur darunter)
+    int role_samples[2];    // PPO: gesammelte Entscheidungen je Rolle seit dem letzten Update
     int terrain_version;    // zaehlt bei jedem neuen Gelaende hoch (die Ansicht baut ihr Bild dann neu)
 
     agent agents[MAX_COUNT_AGENTS];
@@ -123,8 +131,7 @@ typedef struct arena{
     double* hist_ch;         // [max_live_agents * cap * critic_layout.memory] Critic-GRU-Zustand vor dem Step
     double* hist_adv;        // PPO: normierter Advantage je Step des laufenden Rollouts
     double* hist_ret;        // PPO: Critic-Ziel (Return-Einheiten) je Step
-    int ppo_pass[MAX_COUNT_AGENTS];   // PPO: Durchgaenge, die das laufende Rollout schon hatte (0 = sammelt)
-    int ppo_len[MAX_COUNT_AGENTS];    // PPO: Laenge des laufenden Rollouts
+    int ppo_len[MAX_COUNT_AGENTS];    // PPO: Entscheidungen des Agenten im laufenden Update
     double* hist_reward;     // [max_live_agents * cap]
     unsigned char* hist_terminal; // [max_live_agents * cap]
     int hist_first[MAX_COUNT_AGENTS];
@@ -167,6 +174,7 @@ typedef struct arena{
 
 // Anzahl Sippen einer Gruppe mit count Agenten.
 static inline int sim_sippen_count(const sim_config* cfg, int count){
+    if(cfg->role_shared_nets) return 1;   // ein gemeinsames Netz je Rolle
     int sippen = count / cfg->sippen_min_agents;
     if(sippen > SIPPEN_MAX) sippen = SIPPEN_MAX;
     return sippen < 1 ? 1 : sippen;
@@ -180,7 +188,7 @@ static inline double sim_critic_sigma(const arena* a, int slot){
 // Hive-Mind: alle Hunter teilen ein Netz (eine Sippe).
 // Hunter haben eine eigene Mindestgroesse (wenige Hunter sollen trotzdem mehrere Sippen bilden koennen).
 static inline int sim_hunter_sippen(const sim_config* cfg){
-    if(cfg->rule_hive_mind) return 1;
+    if(cfg->rule_hive_mind || cfg->role_shared_nets) return 1;
     int sippen = cfg->hunter_count / (cfg->hunter_sippen_min > 0 ? cfg->hunter_sippen_min : 1);
     if(sippen > SIPPEN_MAX) sippen = SIPPEN_MAX;
     return sippen < 1 ? 1 : sippen;

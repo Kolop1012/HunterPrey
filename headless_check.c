@@ -13,33 +13,47 @@
 #include "Model/Config.h"
 #include "Model/NeuralLogic.h"
 #include "Model/Simulation.h"
+#include "Model/Population.h"
 #include "Model/Training.h"
 
-// Benchmark gegen feste Gegner (keine Lernschritte, keine Teilung): mittlerer Anteil lebender Preys ueber
-// max_steps_per_epoch Steps, gemittelt ueber episodes Durchlaeufe mit festen Seeds.
 static double benchmark(arena* a, int scripted_group, int episodes){
-    int split = a->cfg.prey_split_steps;
-    a->cfg.prey_split_steps = 0;
-    a->scripted[scripted_group] = true;
-    double total = 0.0;
-    for(int ep = 0; ep < episodes; ep++){
-        srand(1000 + ep);
-        reset_simulation(a);
-        for(int i = 0; i < a->count_agents; i++){
-            a->agents[i].brain = &a->brains[sim_brain_slot(a, i)];
-            a->agent_action_std[i] = 0.0;   // ohne Explorationsrauschen: gemessen wird die Strategie selbst
-        }
-        double alive = 0.0;
-        for(int t = 0; t < a->cfg.max_steps_per_epoch; t++){
-            if(a->alive_prey > 0) simulation_step(a);
-            alive += (double)a->alive_prey / (double)a->initial_prey_count;
-        }
-        total += alive / (double)a->cfg.max_steps_per_epoch;
+    return arena_benchmark(a, scripted_group, episodes);
+}
+
+// PBT ueber Arenen (pop_size > 1): alle Arenen lernen, alle pop_every Epochen Auswahl je Rolle.
+static int run_population(const sim_config* cfg){
+    double t_start = omp_get_wtime();
+    population* p = pop_create(cfg);
+    if(p == NULL){
+        printf("pop_create fehlgeschlagen\n");
+        return 1;
     }
-    a->scripted[scripted_group] = false;
-    a->cfg.prey_split_steps = split;
-    a->count_agents = a->count_agents_base;
-    return total / (double)episodes;
+    printf("Population: %d Arenen, Auswahl alle %d Epochen\n", p->size, cfg->pop_every);
+    for(int e = 0; e < cfg->epochs; e++){
+        pop_run_epoch(p, e + 1);
+        if(pop_maybe_select(p, e + 1, 3)){
+            printf("Epoche %d Auswahl:\n", e + 1);
+            for(int k = 0; k < p->size; k++){
+                arena* a = p->arenas[k];
+                printf("  Arena %d: Hunter %.3f%s | Preys %.3f%s | LR H %.2g P %.2g | STD H %.3f P %.3f | gamma H %.4f\n", k,
+                       p->fitness[k][0], p->copied_from[k][0] >= 0 ? " (kopiert)" : "",
+                       p->fitness[k][1], p->copied_from[k][1] >= 0 ? " (kopiert)" : "",
+                       a->tribe_hp[0].actor_lr, a->tribe_hp[SIPPEN_MAX].actor_lr,
+                       a->tribe_hp[0].action_std, a->tribe_hp[SIPPEN_MAX].action_std, a->tribe_hp[0].rl_gamma);
+            }
+        }
+    }
+    double best[2] = {0.0, 0.0};
+    for(int k = 0; k < p->size; k++){
+        double h = 1.0 - benchmark(p->arenas[k], 1, 5), q = benchmark(p->arenas[k], 0, 5);
+        printf("Ende Arena %d: Benchmark Hunter %.3f | Preys %.3f\n", k, h, q);
+        if(h > best[0]) best[0] = h;
+        if(q > best[1]) best[1] = q;
+    }
+    printf("Beste Arena: Hunter %.3f | Preys %.3f\n", best[0], best[1]);
+    printf("Laufzeit: %.0f s\n", omp_get_wtime() - t_start);
+    pop_destroy(p);
+    return 0;
 }
 
 int main(int argc, char** argv){
@@ -78,6 +92,7 @@ int main(int argc, char** argv){
         if(strncmp(argv[i], "seed=", 5) == 0) seed = (unsigned)atoi(argv[i] + 5);
     }
     srand(seed);
+    if(cfg.pop_size > 1) return run_population(&cfg);
     double t_start = omp_get_wtime();
     double last_catch = 0.0, last_born = 0.0, last_steps = 0.0, last_hunter = 0.0;
     int last_n = 0;

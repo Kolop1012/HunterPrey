@@ -94,5 +94,8 @@ bool arena_epoch_begin(struct arena* a, int epoch);
 int  arena_epoch_step(struct arena* a);
 bool arena_epoch_running(const struct arena* a);
 void arena_epoch_end(struct arena* a, int epoch);
+double arena_benchmark(struct arena* a, int scripted_group, int episodes);
+void arena_copy_role(struct arena* dst, const struct arena* src, int group);
+void arena_perturb_role(struct arena* a, int group);
 
 #endif

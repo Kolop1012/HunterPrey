@@ -69,12 +69,12 @@
 #define DEF_STEP_REWARD             0.001
 #define DEF_CATCH_REWARD            1.0
 #define DEF_CATCH_TEAM_SHARE        0.5    // Anteil des Fang-Grundwerts fuer jeden anderen Hunter, der das Prey sieht
-#define DEF_RARITY_BONUS            1.0
-#define DEF_FIRST_CONTACT_BONUS     1.0
-#define DEF_ASSIST_BONUS            0.25
+#define DEF_RARITY_BONUS            0.0    // aus: haengt von nicht beobachtbarem Zustand ab
+#define DEF_FIRST_CONTACT_BONUS     0.0
+#define DEF_ASSIST_BONUS            0.0
 #define DEF_ASSIST_CAP              4
 #define DEF_WALL_PENALTY            0.01
-#define DEF_SHAPING_REWARD          0.5
+#define DEF_SHAPING_REWARD          0.0    // aus: belohnte gieriges Verfolgen des Naechsten
 #define DEF_NN_HIDDEN               8      // Start klein, Net2Net laesst das Netz wachsen
 #define DEF_NN_LAYERS               2
 #define DEF_NN_MEMORY               8      // GRU-Einheiten (Start)
@@ -99,8 +99,14 @@
 #define DEF_CRITIC_MEMORY           8      // eigener Critic: GRU-Breite
 #define DEF_CRITIC_NORM_RATE        3e-4   // PopArt: Anpassungsrate der Ziel-Statistik je Sample (0 = keine Normierung)
 #define DEF_CRITIC_HUBER            3.0    // Critic-Fehler (in Standardabweichungen) wird hier abgeschnitten
-#define DEF_PPO_ROLLOUT             64     // PPO: Steps je Agent, die gemeinsam ausgewertet und mehrfach trainiert werden
-#define DEF_PPO_EPOCHS              3      // PPO: Trainings-Durchgaenge je Rollout (einer je Simulations-Step)
+#define DEF_PPO_ROLLOUT             128    // PPO: hoechstens so viele Entscheidungen je Agent bis zum naechsten Update
+#define DEF_PPO_BATCH               2048   // PPO: Update einer Rolle, sobald so viele Entscheidungen gesammelt sind
+#define DEF_PPO_MINIBATCHES         4      // PPO: Minibatches je Durchgang (je einer ein Adam-Schritt)
+#define DEF_ACTION_REPEAT           8      // Simulations-Steps je Entscheidung (Aktion wird gehalten)
+#define DEF_POP_SIZE                1      // PBT ueber Arenen: Anzahl Arenen (1 = aus)
+#define DEF_POP_EVERY               10     // PBT ueber Arenen: Auswahl alle N Epochen
+#define DEF_POP_FRACTION            0.25   // PBT ueber Arenen: Anteil der schwaechsten Arenen, die kopieren
+#define DEF_PPO_EPOCHS              4      // PPO: Durchgaenge ueber den Batch
 #define DEF_PPO_CLIP                0.2    // PPO: erlaubte Abweichung des Wahrscheinlichkeits-Verhaeltnisses
 #define DEF_HUNTER_SIPPEN_MIN       1
 #define DEF_BPTT_STEPS              8
@@ -202,6 +208,14 @@ typedef struct sim_config{
     double critic_norm_rate;
     double critic_huber;
     bool   ppo;
+    int    ppo_batch;
+    int    ppo_minibatches;
+    int    action_repeat;
+    bool   role_shared_nets;
+    bool   hunter_team_reward;
+    int    pop_size;
+    int    pop_every;
+    double pop_fraction;
     int    ppo_rollout;
     int    ppo_epochs;
     double ppo_clip;

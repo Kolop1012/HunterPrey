@@ -386,6 +386,10 @@ void reset_simulation(arena* a){
     memset(a->hist_first, 0, sizeof(a->hist_first));
     memset(a->hist_next, 0, sizeof(a->hist_next));
     a->potential_valid = false;
+    memset(a->act_timer, 0, sizeof(a->act_timer));
+    memset(a->has_decision, 0, sizeof(a->has_decision));
+    memset(a->acc_reward, 0, sizeof(a->acc_reward));
+    a->role_samples[0] = a->role_samples[1] = 0;
     memset(a->unseen_steps, 0, sizeof(a->unseen_steps));
     memset(a->slot_agent, 0xff, sizeof(a->slot_agent));   // -1 = leer
 }
@@ -440,6 +444,9 @@ void simulation_step(arena* a){
         if(sim_is_prey(a, i) && a->agents[i].tot) continue;
 
         double* step_in = a->step_input + (size_t)i * (size_t)a->layout.input;
+        if(a->act_timer[i] <= 0){
+        a->act_timer[i] = a->cfg.action_repeat;
+        a->has_decision[i] = true;
         fill_input_for_agent_from_state(a, a->previous_agents, i, step_in);
         // GRU: der Zustand vor dem Step wird fuer BPTT gemerkt, agent_h bekommt den neuen.
         double* h = a->agent_h + (size_t)i * SIM_H_STRIDE;
@@ -465,6 +472,7 @@ void simulation_step(arena* a){
         rng_normal_fill(&a->agent_rng[i], noise, NN_OUTPUT, a->agent_action_std[i]);
         for(int o = 0; o < NN_OUTPUT; o++) a->step_action[i][o] = clamp(a->step_mean[i][o] + noise[o], -1.0, 1.0);
         if(a->scripted[sim_is_hunter(a, i) ? 0 : 1]) scripted_action(a, i, a->step_mean[i], a->step_action[i]);
+        }
         a->step_active[i] = true;
         a->step_reward[i] = sim_is_hunter(a, i) ? -a->cfg.step_reward : a->cfg.step_reward;
 
@@ -578,9 +586,13 @@ void simulation_step(arena* a){
         // Hunter: Grundwert + Seltenheitsbonus + Sichtkontakte anderer Hunter + Direktfang beim ersten Sichtkontakt
         a->step_reward[h] += a->cfg.catch_reward + a->cfg.rarity_bonus * rarity + a->cfg.assist_bonus * (double)contacts_others
                         + (first_contact ? a->cfg.first_contact_bonus : 0.0);
-        // Teamanteil: jeder andere Hunter, der das Prey im Moment des Fangs sieht, bekommt einen Teil des
-        // Grundwerts (Abschneiden und Treiben lohnt sich so auch ohne eigenen Fang).
-        if(a->cfg.catch_team_share > 0.0){
+        // Teamreward: jeder Hunter bekommt den Grundwert, egal wer faengt (Abschneiden und Treiben lohnt sich
+        // genauso wie selbst fangen). Sonst Teamanteil: nur Hunter, die das Prey im Moment des Fangs sehen.
+        if(a->cfg.hunter_team_reward){
+            for(int j = 0; j < a->cfg.hunter_count; j++){
+                if(j != h) a->step_reward[j] += a->cfg.catch_reward;
+            }
+        } else if(a->cfg.catch_team_share > 0.0){
             for(int j = 0; j < a->cfg.hunter_count; j++){
                 if(j == h) continue;
                 if(sim_can_see(a, a->agents, j, i, distance_agents(a, j, i))) a->step_reward[j] += a->cfg.catch_team_share * a->cfg.catch_reward;
@@ -633,7 +645,7 @@ void simulation_step(arena* a){
                 }
             }
             if(child < 0){
-                if(a->count_agents >= sim_buffer_limit(a)) break;
+                if(a->count_agents >= sim_buffer_limit(a) || (a->hist_capacity > 0 && a->count_agents >= a->hist_agents)) break;
                 child = a->count_agents++;
             }
             int parent = partner >= 0 && rand01() < 0.5 ? partner : p;   // Sippe, Netz und Exploration
@@ -654,7 +666,9 @@ void simulation_step(arena* a){
             memcpy(a->critic_h + (size_t)child * a->critic_layout.memory, a->critic_h + (size_t)p * a->critic_layout.memory,
                    sizeof(double) * (size_t)a->critic_layout.memory);
             a->hist_first[child] = 0;
-            a->ppo_pass[child] = 0;
+            a->act_timer[child] = 0;
+            a->has_decision[child] = false;
+            a->acc_reward[child] = 0.0;
             a->hist_next[child] = 0;
             a->step_active[child] = false;
             a->eaten[child] = false;
@@ -684,7 +698,10 @@ void simulation_step(arena* a){
     }
     a->potential_valid = true;
 
-    for(int i = 0; i < a->count_agents; i++) a->agents[i].score += a->step_reward[i];
+    for(int i = 0; i < a->count_agents; i++){
+        a->agents[i].score += a->step_reward[i];
+        if(a->step_active[i]) a->act_timer[i]--;
+    }
 }
 
 // GRU-Zustaende je Agent, feste Zeilenlaenge SIM_H_STRIDE (jede Sippe nutzt davon die ersten memory Werte).
