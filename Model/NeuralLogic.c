@@ -11,7 +11,7 @@ nn_layout nn_make_layout(int input, int hidden, int layers, int memory){
     L.hidden = hidden;
     L.layers = layers;
     L.memory = memory;
-    L.output = NN_NET_OUTPUT;
+    L.output = NN_OUTPUT;   // Critic-Netze setzen NN_NET_OUTPUT und rufen nn_update_layout
     nn_update_layout(&L);
     return L;
 }

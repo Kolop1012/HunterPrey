@@ -31,6 +31,8 @@ static double sequence_loss(const neural_net* net, const double* inputs, const d
 
 static int gradient_check(int layers){
     nn_layout L = nn_make_layout(7, 5, layers, 4);
+    L.output = NN_NET_OUTPUT;   // wie ein Critic-Netz: Aktions-Ausgaenge + linearer Wert
+    nn_update_layout(&L);
     neural_net net = {0};
     nn_alloc(&net, &L);
     randomize_brain(&net, 1.0);
@@ -89,7 +91,7 @@ static int reshape_check(int h_from, int l_from, int m_from, int h_to, int l_to,
         adam.m[i] = rand_range(-1.0, 1.0);
         adam.v[i] = rand01();
     }
-    double inputs[T_STEPS * 9], before[T_STEPS * NN_NET_OUTPUT], after[T_STEPS * NN_NET_OUTPUT];
+    double inputs[T_STEPS * 9], before[T_STEPS * NN_NET_OUTPUT] = {0}, after[T_STEPS * NN_NET_OUTPUT] = {0};
     for(int i = 0; i < T_STEPS * 9; i++) inputs[i] = rand_range(-1.0, 1.0);
     run_sequence(&net, inputs, before);
     nn_reshape(&net, &adam, h_to, l_to, m_to);

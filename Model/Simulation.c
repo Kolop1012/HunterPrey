@@ -365,7 +365,10 @@ void arena_init_agents(arena* a){
     a->count_agents_base = a->cfg.count_agents;
     assign_tribes(a);
     for(int i = 0; i < MAX_COUNT_AGENTS; i++) a->agent_rng[i] = rng_seed_from_rand();
-    for(int s = 0; s < 2 * SIPPEN_MAX; s++) randomize_brain(&a->brains[s], a->cfg.output_init_scale);
+    for(int s = 0; s < 2 * SIPPEN_MAX; s++){
+        randomize_brain(&a->brains[s], a->cfg.output_init_scale);
+        randomize_brain(&a->critics[s], a->cfg.output_init_scale);
+    }
     for(int i = 0; i < a->count_agents; i++){
         a->agents[i].brain = &a->brains[sim_brain_slot(a, i)];
     }
@@ -384,6 +387,7 @@ void reset_simulation(arena* a){
     memset(a->prey_in_hunter_sight_prev, 0, sizeof(bool) * MAX_COUNT_AGENTS * MAX_COUNT_AGENTS);
     memset(a->hunter_prey_entry_count, 0, sizeof(int) * MAX_COUNT_AGENTS * MAX_COUNT_AGENTS);
     memset(a->agent_h, 0, sizeof(double) * (size_t)a->max_live_agents * SIM_H_STRIDE);
+    memset(a->critic_h, 0, sizeof(double) * (size_t)a->max_live_agents * (size_t)a->critic_layout.memory);
     memset(a->hist_first, 0, sizeof(a->hist_first));
     memset(a->hist_next, 0, sizeof(a->hist_next));
     a->potential_valid = false;
@@ -447,6 +451,20 @@ void simulation_step(arena* a){
         double* h_prev = a->step_h_prev + (size_t)i * SIM_H_STRIDE;
         memcpy(h_prev, h, sizeof(double) * SIM_H_STRIDE);
         nn_step(a->agents[i].brain, step_in, h_prev, h, a->step_mean[i]);
+        a->step_value[i] = 0.0;
+        if(a->cfg.use_critic && !a->agent_frozen[i]){
+            // Critic sieht dieselbe Beobachtung und, was der Actor vor dem Step im Gedaechtnis hatte.
+            int CM = a->critic_layout.memory;
+            double* cin = a->step_critic_input + (size_t)i * (size_t)a->critic_layout.input;
+            memcpy(cin, step_in, sizeof(double) * (size_t)a->layout.input);
+            memcpy(cin + a->layout.input, h_prev, sizeof(double) * (size_t)a->critic_mem_in);
+            double* ch = a->critic_h + (size_t)i * CM;
+            double* ch_prev = a->critic_h_prev + (size_t)i * CM;
+            memcpy(ch_prev, ch, sizeof(double) * (size_t)CM);
+            double cout[NN_NET_OUTPUT];
+            nn_step(&a->critics[sim_brain_slot(a, i)], cin, ch_prev, ch, cout);
+            a->step_value[i] = cout[NN_VALUE];
+        }
         double noise[NN_OUTPUT];
         rng_normal_fill(&a->agent_rng[i], noise, NN_OUTPUT, a->agent_action_std[i]);
         for(int o = 0; o < NN_OUTPUT; o++) a->step_action[i][o] = clamp(a->step_mean[i][o] + noise[o], -1.0, 1.0);
@@ -629,6 +647,8 @@ void simulation_step(arena* a){
             for(int k = 0; k < 5; k++) a->slot_agent[child][k] = -1;
             a->advantage_scale[child] = a->advantage_scale[p];
             memcpy(a->agent_h + (size_t)child * SIM_H_STRIDE, a->agent_h + (size_t)p * SIM_H_STRIDE, sizeof(double) * SIM_H_STRIDE);
+            memcpy(a->critic_h + (size_t)child * a->critic_layout.memory, a->critic_h + (size_t)p * a->critic_layout.memory,
+                   sizeof(double) * (size_t)a->critic_layout.memory);
             a->hist_first[child] = 0;
             a->hist_next[child] = 0;
             a->step_active[child] = false;
@@ -666,15 +686,34 @@ void simulation_step(arena* a){
 bool arena_alloc_memory_state(arena* a){
     free(a->agent_h);
     free(a->step_h_prev);
+    free(a->critic_h);
+    free(a->critic_h_prev);
     a->agent_h = calloc((size_t)a->max_live_agents * SIM_H_STRIDE, sizeof(double));
     a->step_h_prev = calloc((size_t)a->max_live_agents * SIM_H_STRIDE, sizeof(double));
-    return a->agent_h != NULL && a->step_h_prev != NULL;
+    a->critic_h = calloc((size_t)a->max_live_agents * (size_t)a->critic_layout.memory, sizeof(double));
+    a->critic_h_prev = calloc((size_t)a->max_live_agents * (size_t)a->critic_layout.memory, sizeof(double));
+    return a->agent_h != NULL && a->step_h_prev != NULL && a->critic_h != NULL && a->critic_h_prev != NULL;
+}
+
+// Critic-Form: eigene Breite/GRU, Input = Beobachtung + die ersten critic_mem_in Werte des Actor-GRU
+// (so viele, wie der Actor hoechstens haben kann; waechst er spaeter darueber, sieht der Critic den Rest nicht).
+static void arena_make_critic_layout(arena* a){
+    int mem_in = a->cfg.nn_memory > a->cfg.grow_max_memory ? a->cfg.nn_memory : a->cfg.grow_max_memory;
+    if(mem_in > SIM_H_STRIDE) mem_in = SIM_H_STRIDE;
+    a->critic_mem_in = mem_in;
+    a->critic_layout = nn_make_layout(a->layout.input + mem_in, a->cfg.critic_hidden, 1, a->cfg.critic_memory);
+    a->critic_layout.output = NN_NET_OUTPUT;
+    nn_update_layout(&a->critic_layout);
 }
 
 // Legt alle Netz-Parameterbloecke und die Step-Puffer passend zu layout/max_live_agents an.
 // Vorhandene Zeiger werden dabei freigegeben (Reset-Pfad).
 static void arena_alloc_nets_and_io(arena* a){
-    for(int s = 0; s < 2 * SIPPEN_MAX; s++) nn_alloc(&a->brains[s], &a->layout);
+    arena_make_critic_layout(a);
+    for(int s = 0; s < 2 * SIPPEN_MAX; s++){
+        nn_alloc(&a->brains[s], &a->layout);
+        nn_alloc(&a->critics[s], &a->critic_layout);
+    }
     for(int s = 0; s < HOF_SIZE; s++){
         nn_alloc(&a->hunter_hof.brains[s], &a->layout);
         nn_alloc(&a->prey_hof.brains[s], &a->layout);
@@ -685,6 +724,8 @@ static void arena_alloc_nets_and_io(arena* a){
     }
     free(a->step_input);
     a->step_input = malloc(sizeof(double) * (size_t)a->max_live_agents * (size_t)a->layout.input);
+    free(a->step_critic_input);
+    a->step_critic_input = malloc(sizeof(double) * (size_t)a->max_live_agents * (size_t)a->critic_layout.input);
     arena_alloc_memory_state(a);
 }
 
@@ -709,7 +750,10 @@ arena* arena_create(const sim_config* cfg){
 }
 
 static void arena_free_nets(arena* a){
-    for(int s = 0; s < 2 * SIPPEN_MAX; s++) nn_free(&a->brains[s]);
+    for(int s = 0; s < 2 * SIPPEN_MAX; s++){
+        nn_free(&a->brains[s]);
+        nn_free(&a->critics[s]);
+    }
     for(int g = 0; g < 2; g++) nn_free(&a->anchor[g]);
     for(int s = 0; s < HOF_SIZE; s++){
         nn_free(&a->hunter_hof.brains[s]);
@@ -719,13 +763,22 @@ static void arena_free_nets(arena* a){
 
 void arena_destroy(arena* a){
     if(a == NULL) return;
-    for(int s = 0; s < 2 * SIPPEN_MAX; s++) adam_free(&a->actor_adam[s]);
-    for(int i = 0; i < MAX_COUNT_AGENTS; i++) grad_free(&a->actor_grad[i]);
+    for(int s = 0; s < 2 * SIPPEN_MAX; s++){
+        adam_free(&a->actor_adam[s]);
+        adam_free(&a->critic_adam[s]);
+    }
+    for(int i = 0; i < MAX_COUNT_AGENTS; i++){
+        grad_free(&a->actor_grad[i]);
+        grad_free(&a->critic_grad[i]);
+    }
     arena_free_nets(a);
     arena_free_history(a);
     free(a->step_input);
+    free(a->step_critic_input);
     free(a->agent_h);
     free(a->step_h_prev);
+    free(a->critic_h);
+    free(a->critic_h_prev);
     free(a->prey_in_hunter_sight_prev);
     free(a->hunter_prey_entry_count);
     free(a);
@@ -733,8 +786,14 @@ void arena_destroy(arena* a){
 
 // Nach CFG_RESTART-Parametern (Netzform): alles zurueck auf Anfang, als waere die Arena neu erstellt.
 void arena_reset_all(arena* a){
-    for(int s = 0; s < 2 * SIPPEN_MAX; s++) adam_free(&a->actor_adam[s]);
-    for(int i = 0; i < MAX_COUNT_AGENTS; i++) grad_free(&a->actor_grad[i]);
+    for(int s = 0; s < 2 * SIPPEN_MAX; s++){
+        adam_free(&a->actor_adam[s]);
+        adam_free(&a->critic_adam[s]);
+    }
+    for(int i = 0; i < MAX_COUNT_AGENTS; i++){
+        grad_free(&a->actor_grad[i]);
+        grad_free(&a->critic_grad[i]);
+    }
     arena_free_history(a);
     arena_free_nets(a);
     free(a->step_input);

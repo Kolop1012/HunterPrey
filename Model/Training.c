@@ -151,9 +151,10 @@ void arena_free_history(arena* a){
     free(a->hist_mean);
     free(a->hist_action);
     free(a->hist_value);
+    free(a->hist_ch);
     free(a->hist_reward);
     free(a->hist_terminal);
-    a->hist_input = a->hist_h = a->hist_mean = a->hist_action = a->hist_value = a->hist_reward = NULL;
+    a->hist_input = a->hist_h = a->hist_mean = a->hist_action = a->hist_value = a->hist_ch = a->hist_reward = NULL;
     a->hist_terminal = NULL;
     a->hist_capacity = 0;
 }
@@ -173,10 +174,11 @@ static bool alloc_history(arena* a){
     a->hist_mean = malloc(sizeof(double) * rows * NN_OUTPUT);
     a->hist_action = malloc(sizeof(double) * rows * NN_OUTPUT);
     a->hist_value = malloc(sizeof(double) * rows);
+    a->hist_ch = malloc(sizeof(double) * rows * (size_t)a->critic_layout.memory);
     a->hist_reward = malloc(sizeof(double) * rows);
     a->hist_terminal = malloc(rows);
     if(a->hist_input == NULL || a->hist_h == NULL || a->hist_mean == NULL || a->hist_action == NULL
-       || a->hist_value == NULL || a->hist_reward == NULL || a->hist_terminal == NULL){
+       || a->hist_value == NULL || a->hist_ch == NULL || a->hist_reward == NULL || a->hist_terminal == NULL){
         arena_free_history(a);
         return false;
     }
@@ -215,10 +217,13 @@ static void train_chunk(arena* a, int i, int count){
         grad_alloc(&a->actor_grad[i], brain->L.param_count);
     }
     int I = a->layout.input;
+    int CI = a->critic_layout.input;
     int t0 = a->hist_first[i];
-    double* inputs = chunk_scratch((size_t)count * (size_t)(I + NN_NET_OUTPUT + 1));
+    double* inputs = chunk_scratch((size_t)count * (size_t)(I + NN_OUTPUT + 1 + CI + NN_NET_OUTPUT));
     double* d_output = inputs + (size_t)count * (size_t)I;
-    double* targets = d_output + (size_t)count * NN_NET_OUTPUT;
+    double* targets = d_output + (size_t)count * NN_OUTPUT;
+    double* critic_in = targets + count;
+    double* critic_d = critic_in + (size_t)count * (size_t)CI;
     agent_advantage_scale* scale = &a->advantage_scale[i];
     agent_train_stats* stats = &a->train_stats[i];
     double gamma = hp->rl_gamma;
@@ -269,8 +274,12 @@ static void train_chunk(arena* a, int i, int count){
         memcpy(inputs + (size_t)k * (size_t)I, a->hist_input + row * (size_t)I, sizeof(double) * (size_t)I);
         const double* mean = a->hist_mean + row * NN_OUTPUT;
         const double* action = a->hist_action + row * NN_OUTPUT;
-        double* d = d_output + (size_t)k * NN_NET_OUTPUT;
-        d[NN_VALUE] = 0.0;
+        double* d = d_output + (size_t)k * NN_OUTPUT;
+        // Critic-Input wie beim Handeln: Beobachtung + Actor-GRU vor dem Step
+        double* cin = critic_in + (size_t)k * (size_t)CI;
+        memcpy(cin, a->hist_input + row * (size_t)I, sizeof(double) * (size_t)I);
+        memcpy(cin + I, a->hist_h + row * SIM_H_STRIDE, sizeof(double) * (size_t)a->critic_mem_in);
+        for(int o = 0; o < NN_NET_OUTPUT; o++) critic_d[(size_t)k * NN_NET_OUTPUT + o] = 0.0;
         // Policy-Gradient eines Gauss-Aktors, mit std^2 skaliert: -A * z, z = normierte Exploration.
         double std = a->agent_action_std[i];
         for(int o = 0; o < NN_OUTPUT; o++){
@@ -288,7 +297,17 @@ static void train_chunk(arena* a, int i, int count){
         a->train_stats[i].updates++;
     }
     const double* h0 = a->hist_h + hist_row(a, i, t0) * SIM_H_STRIDE;
-    nn_bptt(brain, &a->actor_grad[i], count, inputs, h0, d_output, a->cfg.use_critic ? targets : NULL, a->cfg.critic_coef, hp->grad_clip);
+    nn_bptt(brain, &a->actor_grad[i], count, inputs, h0, d_output, NULL, 0.0, hp->grad_clip);
+    if(a->cfg.use_critic){
+        // Eigener Critic: Regression auf die Ziele, eigenes BPTT ab seinem gespeicherten GRU-Zustand.
+        const neural_net* critic = &a->critics[slot];
+        if(a->critic_grad[i].g == NULL || a->critic_grad[i].size != critic->L.param_count){
+            grad_free(&a->critic_grad[i]);
+            grad_alloc(&a->critic_grad[i], critic->L.param_count);
+        }
+        const double* ch0 = a->hist_ch + hist_row(a, i, t0) * (size_t)a->critic_layout.memory;
+        nn_bptt(critic, &a->critic_grad[i], count, critic_in, ch0, critic_d, targets, 1.0, hp->grad_clip);
+    }
     a->hist_first[i] += count;
 }
 
@@ -308,13 +327,16 @@ static void apply_gradients(arena* a, bool flush_all){
     #pragma omp parallel for schedule(dynamic, 1) if(a->count_agents >= OMP_MIN_AGENTS)
     for(int s = 0; s < 2 * SIPPEN_MAX; s++){
         for(int i = 0; i < a->count_agents; i++){
-            if(a->actor_grad[i].g != NULL && a->actor_grad[i].count > 0 && sim_brain_slot(a, i) == s){
-                adam_collect(&a->actor_adam[s], &a->actor_grad[i]);
-            }
+            if(sim_brain_slot(a, i) != s) continue;
+            if(a->actor_grad[i].g != NULL && a->actor_grad[i].count > 0) adam_collect(&a->actor_adam[s], &a->actor_grad[i]);
+            if(a->critic_grad[i].g != NULL && a->critic_grad[i].count > 0) adam_collect(&a->critic_adam[s], &a->critic_grad[i]);
         }
         const tribe_hparams* hp = &a->tribe_hp[s];
         if(flush_all || a->actor_adam[s].batch_count >= hp->adam_batch){
             adam_flush(&a->brains[s], &a->actor_adam[s], hp->actor_lr, hp->adam_beta1, hp->adam_beta2, a->cfg.adam_eps);
+        }
+        if(flush_all || a->critic_adam[s].batch_count >= hp->adam_batch){
+            adam_flush(&a->critics[s], &a->critic_adam[s], hp->actor_lr, hp->adam_beta1, hp->adam_beta2, a->cfg.adam_eps);
         }
     }
 }
@@ -410,7 +432,9 @@ static void record_training_step(arena* a){
         memcpy(a->hist_h + row * SIM_H_STRIDE, a->step_h_prev + (size_t)i * SIM_H_STRIDE, sizeof(double) * SIM_H_STRIDE);
         memcpy(a->hist_mean + row * NN_OUTPUT, a->step_mean[i], sizeof(double) * NN_OUTPUT);
         memcpy(a->hist_action + row * NN_OUTPUT, a->step_action[i], sizeof(double) * NN_OUTPUT);
-        a->hist_value[row] = a->step_mean[i][NN_VALUE];
+        a->hist_value[row] = a->step_value[i];
+        memcpy(a->hist_ch + row * (size_t)a->critic_layout.memory, a->critic_h_prev + (size_t)i * (size_t)a->critic_layout.memory,
+               sizeof(double) * (size_t)a->critic_layout.memory);
         a->hist_reward[row] = a->step_reward[i] + a->step_shaping[i];
         a->hist_terminal[row] = terminal;
         a->hist_next[i]++;
@@ -542,6 +566,8 @@ static bool evolve_group(arena* a, char group, int agent_first, int count, int s
             a->tribe_hp[target] = a->tribe_hp[source];
         }
         adam_copy(&a->actor_adam[target], &a->actor_adam[source]);
+        copy_brain(&a->critics[target], &a->critics[source]);   // der Critic gehoert zur Sippe des ersten Elters
+        adam_copy(&a->critic_adam[target], &a->critic_adam[source]);
         a->critic_ev[target] = a->critic_ev[source];
         hp_perturb(&a->tribe_hp[target], a->cfg.pbt_perturb);
         if(mutate) mutate_brain(&a->brains[target], a->tribe_hp[target].mutation_strength);
@@ -589,7 +615,10 @@ void arena_set_net_shape(arena* a, int hidden, int layers, int memory, bool net2
         a->prey_hof.count = 0;
     }
     // Gradienten-Puffer werden bei Bedarf neu angelegt.
-    for(int i = 0; i < MAX_COUNT_AGENTS; i++) grad_free(&a->actor_grad[i]);
+    for(int i = 0; i < MAX_COUNT_AGENTS; i++){
+        grad_free(&a->actor_grad[i]);
+        grad_free(&a->critic_grad[i]);
+    }
     arena_free_history(a);
     a->layout = to;
     update_hp_metrics(a);
@@ -780,6 +809,7 @@ void arena_init_training(arena* a){
     }
     for(int s = 0; s < 2 * SIPPEN_MAX; s++){
         adam_alloc(&a->actor_adam[s], a->brains[s].L.param_count);
+        adam_alloc(&a->critic_adam[s], a->critics[s].L.param_count);
         hp_init_tribe(&a->tribe_hp[s], &a->cfg);
         a->critic_ev[s] = 0.0;
     }

@@ -76,7 +76,8 @@ static const cfg_param cfg_params[] = {
     // RL; (PBT-Start) = Startwert, jede Sippe mutiert ihre eigene Kopie
     CFG_I(rl_n_step,               "GAE-Fenster (PBT-Start)",         CFG_EPOCH,   1.0, PBT_N_STEP_MAX, DEF_RL_N_STEP),
     CFG_D(gae_lambda,              "GAE-Lambda (PBT-Start)",          CFG_EPOCH,   0.0, 1.0, DEF_GAE_LAMBDA),
-    CFG_D(critic_coef,             "Critic-Gewicht",                  CFG_LIVE,    0.0, 10.0, DEF_CRITIC_COEF),
+    CFG_I(critic_hidden,           "Critic: Encoder-Breite",          CFG_RESTART, 1.0, NN_MAX_HIDDEN, DEF_CRITIC_HIDDEN),
+    CFG_I(critic_memory,           "Critic: GRU-Breite",              CFG_RESTART, 1.0, NN_MAX_MEMORY, DEF_CRITIC_MEMORY),
     CFG_B(use_critic,              "Critic benutzen",                 CFG_LIVE,    0.0),
     CFG_B(sticky_slots,            "Feste Nachbar-Slots",             CFG_LIVE,    0.0),
     CFG_I(bptt_steps,              "BPTT-Fenster (PBT-Start)",        CFG_EPOCH,   1.0, PBT_BPTT_MAX, DEF_BPTT_STEPS),

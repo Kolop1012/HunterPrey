@@ -8,8 +8,8 @@
 #define MAX_COUNT_AGENTS 1900
 #define NN_INPUT       26
 #define NN_OUTPUT       2   // Aktion: Wunschgeschwindigkeit x/y (das Gedaechtnis steckt im GRU)
-#define NN_VALUE        2   // Index des Critic-Ausgangs (Wert-Schaetzung, linear)
-#define NN_NET_OUTPUT   3   // Ausgaenge des Netzes: Aktion + Wert
+#define NN_VALUE        2   // Index des Wert-Ausgangs im Critic-Netz (linear)
+#define NN_NET_OUTPUT   3   // Ausgaenge des Critic-Netzes (die ersten NN_OUTPUT bleiben ungenutzt)
 #define NN_INPUT_TAIL   6   // Anhang des Inputs: 4 Wand-Abstaende + 2 eigene Geschw.
 #define NN_MAX_INPUT   (4 * MAX_COUNT_AGENTS + NN_INPUT_TAIL)  // groesster Input (Everything-Mode, cap = MAX)
 #define NN_MAX_HIDDEN  64
@@ -92,7 +92,8 @@
 #define DEF_PBT_INIT_SPREAD         2.0    // Startwerte je Sippe log-gleichverteilt in [Wert/2, Wert*2]
 #define DEF_RL_N_STEP               8      // N-Step-Fenster (mit Critic: GAE-Fenster, danach schaetzt der Critic den Rest)
 #define DEF_GAE_LAMBDA              0.95   // GAE: 1 = nur echte Rewards, 0 = voll dem Critic vertrauen
-#define DEF_CRITIC_COEF             0.5    // Gewicht des Critic-Losses im gemeinsamen Netz
+#define DEF_CRITIC_HIDDEN           32     // eigener Critic: Encoder-Breite (1 Schicht)
+#define DEF_CRITIC_MEMORY           8      // eigener Critic: GRU-Breite
 #define DEF_HUNTER_SIPPEN_MIN       1
 #define DEF_BPTT_STEPS              8
 #define DEF_RL_GAMMA                0.99
@@ -187,7 +188,8 @@ typedef struct sim_config{
     // (tribe_hparams), die die Evolution mutiert. Aendern im GUI setzt alle Sippen neu darauf.
     int    rl_n_step;          // (PBT)
     double gae_lambda;         // (PBT)
-    double critic_coef;
+    int    critic_hidden;
+    int    critic_memory;
     bool   use_critic;
     bool   sticky_slots;
     int    bptt_steps;         // (PBT)
