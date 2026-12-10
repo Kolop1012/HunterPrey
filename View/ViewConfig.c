@@ -27,6 +27,7 @@
 #define IDC_AUTO_COMBO     4109
 #define IDC_AUTO_SELECT    4110
 #define IDC_AUTO_MAX       4111
+#define IDC_AUTO_START     4112
 
 #define CFG_COLS 5
 #define CFG_COL_W 290
@@ -52,14 +53,16 @@ static int cfg_btn_y = 0;
 // Statt der Parameterfelder: Auswahlliste + "Auswaehlen" + Max-Feld, darunter ein Diagramm (x = Epoche,
 // y = Wert relativ zu einem Referenzwert je Linie). Jede Automatisierung ist eine Linie vom eingestellten Wert
 // (Epoche 1) zum Max-Wert; der Punkt am Ende verschiebt Max (y) und Ziel-Epoche (x), der Punkt in der Mitte
-// biegt die Kurve. Rechtsklick auf den Endpunkt entfernt die Automatisierung.
+// biegt die Kurve. Rechtsklick auf den Endpunkt entfernt die Automatisierung. Der Startpunkt (Epoche 1) ist der
+// eingestellte Wert des Parameters: ihn ziehen oder das Feld "Start" aendern schreibt ins Parameterfeld.
 static bool auto_mode = false;
-static HWND auto_toggle = NULL, auto_combo = NULL, auto_select = NULL, auto_max_label = NULL, auto_max_edit = NULL, auto_hint = NULL;
+static HWND auto_toggle = NULL, auto_combo = NULL, auto_select = NULL, auto_max_label = NULL, auto_max_edit = NULL, auto_hint = NULL,
+            auto_start_label = NULL, auto_start_edit = NULL;
 static const cfg_param* auto_cands[CFG_EDIT_MAX];
 static int auto_cand_count = 0;
 static double auto_ref[CFG_AUTO_MAX];   // y-Skala je Linie: y = Wert / ref, Achse 0 .. 1.5
 static int auto_active = -1;
-static int drag_kind = 0;               // 0 nichts, 1 Endpunkt, 2 Mittelpunkt
+static int drag_kind = 0;               // 0 nichts, 1 Endpunkt, 2 Mittelpunkt, 3 Startpunkt
 static int drag_index = -1;
 static double drag_xmax = 0.0;          // waehrend des Ziehens feste x-Skala
 static bool auto_edit_guard = false;
@@ -239,6 +242,20 @@ static double auto_start_value(const cfg_param* p){
     return cfg_get(cfg_target, p);
 }
 
+// Startwert setzen = Parameterfeld beschreiben (einzige Quelle fuer den Wert in Epoche 1).
+static void auto_set_start_value(const cfg_param* p, double v){
+    sim_config temp = *cfg_target;
+    cfg_set(&temp, p, p->type == CFG_T_INT ? floor(v + 0.5) : v);
+    for(int i = 0; i < cfg_edit_count; i++){
+        if(cfg_param_at(i) != p) continue;
+        wchar_t w[64];
+        cfg_format(&temp, p, w, 64);
+        SetWindowTextW(cfg_edits[i], w);
+        return;
+    }
+    *cfg_target = temp;
+}
+
 static void auto_update_ref(int k){
     const cfg_param* p = cfg_param_find(cfg_target->autos[k].key);
     double start = p != NULL ? fabs(auto_start_value(p)) : 0.0;
@@ -291,11 +308,16 @@ static void auto_sync_controls(void){
         swprintf(w, 64, L"%g", au->max_value);
         SetWindowTextW(auto_max_edit, w);
         const cfg_param* p = cfg_param_find(au->key);
+        if(p != NULL && GetFocus() != auto_start_edit){
+            swprintf(w, 64, L"%g", auto_start_value(p));
+            SetWindowTextW(auto_start_edit, w);
+        }
         for(int c = 0; c < auto_cand_count; c++){
             if(auto_cands[c] == p) SendMessageW(auto_combo, CB_SETCURSEL, c, 0);
         }
     } else {
         SetWindowTextW(auto_max_edit, L"");
+        SetWindowTextW(auto_start_edit, L"");
     }
     auto_edit_guard = false;
 }
@@ -368,6 +390,8 @@ static void auto_paint(HDC target){
         int mx = auto_px(plot, mid_epoch), my = auto_py(plot, start + (au->max_value - start) * au->bend, auto_ref[k]);
         int r_end = active ? 7 : 5, r_mid = active ? 5 : 4;
         Ellipse(dc, ex - r_end, ey - r_end, ex + r_end + 1, ey + r_end + 1);
+        int sx = auto_px(plot, 1.0), sy = auto_py(plot, start, auto_ref[k]);
+        Rectangle(dc, sx - r_mid, sy - r_mid, sx + r_mid + 1, sy + r_mid + 1);   // Startpunkt (Epoche 1)
         SelectObject(dc, GetStockObject(WHITE_BRUSH));
         Ellipse(dc, mx - r_mid, my - r_mid, mx + r_mid + 1, my + r_mid + 1);
         wchar_t legend[200];
@@ -403,7 +427,7 @@ static void auto_invalidate(HWND hwnd){
     InvalidateRect(hwnd, &area, FALSE);
 }
 
-// Trifft (x, y) einen Punkt? kind: 1 Endpunkt, 2 Mittelpunkt. Die aktive Linie zuerst.
+// Trifft (x, y) einen Punkt? kind: 1 Endpunkt, 2 Mittelpunkt, 3 Startpunkt. Die aktive Linie zuerst.
 static int auto_hit(int x, int y, int* kind){
     RECT plot = auto_plot_rect();
     for(int pass = 0; pass < 2; pass++){
@@ -417,6 +441,8 @@ static int auto_hit(int x, int y, int* kind){
             int mx = auto_px(plot, 1.0 + (au->end_epoch - 1.0) / 2.0), my = auto_py(plot, start + (au->max_value - start) * au->bend, auto_ref[k]);
             if((x - ex) * (x - ex) + (y - ey) * (y - ey) <= 81){ *kind = 1; return k; }
             if((x - mx) * (x - mx) + (y - my) * (y - my) <= 64){ *kind = 2; return k; }
+            int sx = auto_px(plot, 1.0), sy = auto_py(plot, start, auto_ref[k]);
+            if((x - sx) * (x - sx) + (y - sy) * (y - sy) <= 81){ *kind = 3; return k; }
         }
     }
     return -1;
@@ -447,6 +473,10 @@ static void auto_drag_to(int x, int y){
             double b = (value - start) / span;
             au->bend = b < 0.02 ? 0.02 : (b > 0.98 ? 0.98 : b);
         }
+    } else if(drag_kind == 3){
+        if(p->type != CFG_T_INT) value = round(value / auto_ref[drag_index] * 1000.0) / 1000.0 * auto_ref[drag_index];
+        auto_set_start_value(p, value);
+        auto_sync_controls();
     }
 }
 
@@ -498,6 +528,21 @@ static void auto_on_max_changed(HWND hwnd){
     auto_invalidate(hwnd);
 }
 
+static void auto_on_start_changed(HWND hwnd){
+    if(auto_edit_guard || auto_active < 0 || auto_active >= cfg_target->auto_count) return;
+    const cfg_param* p = cfg_param_find(cfg_target->autos[auto_active].key);
+    if(p == NULL) return;
+    wchar_t wide[64];
+    char narrow[64];
+    GetWindowTextW(auto_start_edit, wide, 64);
+    WideCharToMultiByte(CP_UTF8, 0, wide, -1, narrow, sizeof(narrow), NULL, NULL);
+    double v;
+    if(!cfg_parse(p, narrow, &v)) return;
+    auto_set_start_value(p, v);
+    if(fabs(v) > auto_ref[auto_active] * AUTO_Y_RANGE * 0.95) auto_update_ref(auto_active);
+    auto_invalidate(hwnd);
+}
+
 static void auto_remove(int k){
     for(int j = k; j + 1 < cfg_target->auto_count; j++){
         cfg_target->autos[j] = cfg_target->autos[j + 1];
@@ -515,8 +560,8 @@ static void auto_set_mode(HWND hwnd, bool on){
         ShowWindow(cfg_labels[i], on ? SW_HIDE : SW_SHOW);
         ShowWindow(cfg_edits[i], on ? SW_HIDE : SW_SHOW);
     }
-    HWND autos[] = {auto_combo, auto_select, auto_max_label, auto_max_edit, auto_hint};
-    for(int i = 0; i < 5; i++) ShowWindow(autos[i], on ? SW_SHOW : SW_HIDE);
+    HWND autos[] = {auto_combo, auto_select, auto_start_label, auto_start_edit, auto_max_label, auto_max_edit, auto_hint};
+    for(int i = 0; i < 7; i++) ShowWindow(autos[i], on ? SW_SHOW : SW_HIDE);
     SetWindowTextW(auto_toggle, on ? L"\u25C2 Parameter" : L"Automatisierung \u25B8");
     if(on){
         auto_refresh_all();
@@ -591,13 +636,17 @@ static void cfg_create_controls(HWND hwnd){
     if(auto_cand_count > 0) SendMessageW(auto_combo, CB_SETCURSEL, 0, 0);
     auto_select = CreateWindowExW(0, L"BUTTON", L"Auswaehlen", WS_CHILD | BS_PUSHBUTTON,
         404, CFG_GRID_TOP - 1, 110, 25, hwnd, (HMENU)(INT_PTR)IDC_AUTO_SELECT, inst, NULL);
+    auto_start_label = CreateWindowExW(0, L"STATIC", L"Start:", WS_CHILD | SS_LEFTNOWORDWRAP,
+        526, CFG_GRID_TOP + 4, 40, 18, hwnd, NULL, inst, NULL);
+    auto_start_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
+        568, CFG_GRID_TOP, 96, 24, hwnd, (HMENU)(INT_PTR)IDC_AUTO_START, inst, NULL);
     auto_max_label = CreateWindowExW(0, L"STATIC", L"Max:", WS_CHILD | SS_LEFTNOWORDWRAP,
-        526, CFG_GRID_TOP + 4, 36, 18, hwnd, NULL, inst, NULL);
+        676, CFG_GRID_TOP + 4, 36, 18, hwnd, NULL, inst, NULL);
     auto_max_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
-        566, CFG_GRID_TOP, 110, 24, hwnd, (HMENU)(INT_PTR)IDC_AUTO_MAX, inst, NULL);
+        714, CFG_GRID_TOP, 96, 24, hwnd, (HMENU)(INT_PTR)IDC_AUTO_MAX, inst, NULL);
     auto_hint = CreateWindowExW(0, L"STATIC",
-        L"Endpunkt ziehen: Max und Ziel-Epoche  \u00b7  Mittelpunkt ziehen: Kurve biegen  \u00b7  Rechtsklick auf Endpunkt: entfernen",
-        WS_CHILD | SS_LEFTNOWORDWRAP, 692, CFG_GRID_TOP + 4, CFG_WIN_W - 692 - 40, 18, hwnd, NULL, inst, NULL);
+        L"Startpunkt ziehen: Wert in Epoche 1  \u00b7  Endpunkt: Max und Ziel-Epoche  \u00b7  Mittelpunkt: Kurve biegen  \u00b7  Rechtsklick auf Endpunkt: entfernen",
+        WS_CHILD | SS_LEFTNOWORDWRAP, 824, CFG_GRID_TOP + 4, CFG_WIN_W - 824 - 40, 18, hwnd, NULL, inst, NULL);
     HWND train = CreateWindowExW(0, L"BUTTON", L"Training starten", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
         16, btn_y, 160, 32, hwnd, (HMENU)(INT_PTR)IDC_CFG_TRAIN, inst, NULL);
     CreateWindowExW(0, L"BUTTON", L"Beenden", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
@@ -632,6 +681,7 @@ static LRESULT CALLBACK config_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         if(id == IDC_AUTO_TOGGLE && HIWORD(wparam) == BN_CLICKED){ auto_set_mode(hwnd, !auto_mode); return 0; }
         if(id == IDC_AUTO_SELECT && HIWORD(wparam) == BN_CLICKED){ auto_on_select(hwnd); return 0; }
         if(id == IDC_AUTO_MAX && HIWORD(wparam) == EN_CHANGE){ auto_on_max_changed(hwnd); return 0; }
+        if(id == IDC_AUTO_START && HIWORD(wparam) == EN_CHANGE){ auto_on_start_changed(hwnd); return 0; }
         // Netzform-Felder: Checkpoint-Liste live aktualisieren. Alle vier form-relevanten Felder
         // werden aktuell eingelesen (cfg_target selbst wird erst bei Train/Save beschrieben).
         if(id >= IDC_CFG_EDIT_BASE && id < IDC_CFG_EDIT_BASE + cfg_edit_count
