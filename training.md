@@ -97,7 +97,14 @@ Fourth test (bonuses 0 everywhere; 5 hunters vs. 10 preys at 550, agility 0.7/0.
 | new + shaping, without PPO | 1 | 0.000 | 0.136 | 31% | 62 s |
 | new + shaping, without action repeat | 1 | 0.000 | 0.175 | 27% | 1034 s |
 
-All new variants are weaker, with or without PPO, action repeat or shaping, and more epochs do not help. What they share is one net per role without any selection. The tribe PBT inside the arena did real work, especially for the preys, whose RL signal is sparse (+0.001 per step, -1 on death). Therefore `role_shared_nets` is off by default; PPO and action repeat also run with tribes. Not tested yet: shared nets with PBT across several arenas (`pop_size` > 1), which is the intended combination but costs `pop_size` x the compute.
+All new variants are weaker, with or without PPO, action repeat or shaping, and more epochs do not help. What they share is one net per role without any selection. The tribe PBT inside the arena did real work, especially for the preys, whose RL signal is sparse (+0.001 per step, -1 on death). Therefore `role_shared_nets` is off by default; PPO and action repeat also run with tribes. Fifth test, exploration arena: 600 x 600 (sight 120 / 144 stays, so most of the map is out of view and preys proliferate unseen), hunters 700 vs. preys 550, agility 0.7 / 0.3, 4000 steps per epoch, 5 hunters + 10 preys, split 50, cap 100, bonuses 0, 150 epochs. Scripted vs. scripted: hunters 0.71.
+
+| setup | hunter benchmark | prey benchmark | catch rate last 50 | preys born per epoch | time |
+|---|---|---|---|---|---|
+| old (seed 1 / 2) | 0.172 / 0.166 | 0.224 / 0.251 | 58% / 67% | ~200 | ~1050 s |
+| new, one net per role, PBT over 4 arenas (seed 1) | 0.000 in all 4 arenas | 0.178-0.207 | - | - | 2389 s |
+
+The old setup works well here (hunters catch, preys regrow at ~200 births per epoch). With the new setup the hunters of all four arenas never caught a scripted prey, so their fitness was always tied at 0 and PBT had nothing to select. In every new variant so far the hunters failed this way; what all of them share are the hunter team reward and one shared hunter net. Most likely cause: with 5 hunters sharing every reward, a single hunter's action barely changes its own return (credit assignment), and the shared net removed the selection that kept good individual hunters. Not yet isolated.
 
 ## Training step
 
