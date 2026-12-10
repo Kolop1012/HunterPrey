@@ -77,12 +77,22 @@ Second test (separate critic with PopArt normalisation, 32 neighbour slots, 5 hu
 
 The critic is still worse for both groups in both seeds and costs ~40% more time. PopArt raised the hunter critic's mean explained variance from 0.24 to 0.36, but it still cannot predict catch bursts; part of a catch's reward (rarity bonus, first-contact bonus) depends on things the hunter does not observe.
 
+Third test (bonuses off: rarity, first contact and assist = 0; otherwise as the second test; 2 seeds x 150 epochs):
+
+| training | hunter benchmark (seed 1 / 2) | prey benchmark | catch rate last 50 epochs | critic explained variance hunters / preys | time |
+|---|---|---|---|---|---|
+| critic, online | 0.220 / 0.001 | 0.159 / 0.268 | 56% / 52% | 0.35-0.45 / 0.51-0.64 | ~620 s |
+| PPO | 0.004 / 0.000 | 0.164 / 0.151 | 42% / 31% | 0.57-0.75 / 0.83-0.87 | ~1160 s |
+
+PPO makes the critic work (fresh values over whole rollouts), but in 150 epochs the policies did not learn better and it costs about twice the time. The hunter benchmark is very noisy (0.22 vs 0.001 between seeds of the same setup).
+
 ## Training step
 
 - **History:** every learning agent stores input, GRU state before the step, mean, action, reward and terminal flag in a ring buffer (`hist_*`, capacity = largest `rl_n_step + bptt_steps + 1` of all tribes).
 - **Advantage (GAE):** step t is ready once its `rl_n_step` rewards and the value after them are in. delta_k = r_k + gamma V(k+1) - V(k) (V = 0 after a terminal step: prey caught or all caught), A_t = sum over at most `rl_n_step` steps of (gamma lambda)^k delta_(t+k). The critic bootstraps everything beyond, so the horizon is about 1/(1-gamma), not n. The step limit is not terminal: at the epoch end the last step without successor uses V(k) for V(k+1).
 - **Trust in the critic** is set by lambda alone (mutated by PBT): lambda near 1 = mostly real rewards, lower = more bootstrap. There is no warm-up switch (a first version had one; hunter critics rarely passed it and then trained on ~50-step real returns, which are very noisy). Explained variance per tribe (`critic_ev`) is only displayed (dashboard chart "Critic-Qualitaet").
 - **Critic loss:** own BPTT pass over the same window from the critic's stored GRU state (`hist_ch`), on **normalised** targets (PopArt per tribe: running mean `critic_mu` and second moment `critic_nu` with rate `critic_norm_rate` per sample; V = mu + sigma x output; when mu/sigma move, the value output layer is rescaled so V stays the same). Errors are clipped at `critic_huber` standard deviations. Reason: hunter returns are heavy-tailed (each catch up to ~4, spread jumps from ~0.2 to 2-6 when catches cluster); with plain squared error those few spikes dominated and the critic kept chasing the drifting scale.
+- **PPO (`ppo`, implies the critic):** instead of training each step once, every agent collects `ppo_rollout` (64) steps. Then the critic recomputes the values of the whole rollout with its current weights (from its stored GRU state), GAE runs backwards over the rollout (bootstrap with the value after it; `rl_n_step` is not used), and the rollout is trained `ppo_epochs` (3) times, one pass per simulation step, so an Adam step lies between passes. Actor gradient: clipped PPO, ratio r = pi_new(a) / pi_old(a) for the Gaussian with the tribe's fixed std (pi_old = mean stored while acting); steps where r already left 1 +- `ppo_clip` in the direction of the advantage contribute nothing. The critic trains on the fixed targets of the rollout in every pass. On death or at the epoch end a running rollout counts as done and the rest is trained once. Costs roughly `ppo_epochs` x the training compute.
 - **Team share of catches:** every other hunter that sees the prey at the moment of the catch gets `catch_team_share` (0.5) x `catch_reward`, so cutting off and driving pays without catching.
 - **Normalisation:** A / running RMS per agent, clipped to +-`advantage_clip`.
 - **Policy gradient:** output gradient `-A x z` with `z = (action - mean) / std` clipped to +-`action_z_clip`.

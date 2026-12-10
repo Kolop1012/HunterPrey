@@ -152,9 +152,12 @@ void arena_free_history(arena* a){
     free(a->hist_action);
     free(a->hist_value);
     free(a->hist_ch);
+    free(a->hist_adv);
+    free(a->hist_ret);
     free(a->hist_reward);
     free(a->hist_terminal);
     a->hist_input = a->hist_h = a->hist_mean = a->hist_action = a->hist_value = a->hist_ch = a->hist_reward = NULL;
+    a->hist_adv = a->hist_ret = NULL;
     a->hist_terminal = NULL;
     a->hist_capacity = 0;
 }
@@ -167,6 +170,8 @@ static bool alloc_history(arena* a){
         int need = a->tribe_hp[s].rl_n_step + a->tribe_hp[s].bptt_steps + 2;
         if(need > capacity) capacity = need;
     }
+    // PPO: das Rollout bleibt liegen, bis alle Durchgaenge gelaufen sind (in der Zeit kommen weitere Steps dazu).
+    if(a->cfg.ppo && a->cfg.ppo_rollout + a->cfg.ppo_epochs + 4 > capacity) capacity = a->cfg.ppo_rollout + a->cfg.ppo_epochs + 4;
     size_t rows = (size_t)a->max_live_agents * (size_t)capacity;
     a->hist_capacity = capacity;
     a->hist_input = malloc(sizeof(double) * rows * (size_t)a->layout.input);
@@ -175,10 +180,12 @@ static bool alloc_history(arena* a){
     a->hist_action = malloc(sizeof(double) * rows * NN_OUTPUT);
     a->hist_value = malloc(sizeof(double) * rows);
     a->hist_ch = malloc(sizeof(double) * rows * (size_t)a->critic_layout.memory);
+    a->hist_adv = malloc(sizeof(double) * rows);
+    a->hist_ret = malloc(sizeof(double) * rows);
     a->hist_reward = malloc(sizeof(double) * rows);
     a->hist_terminal = malloc(rows);
     if(a->hist_input == NULL || a->hist_h == NULL || a->hist_mean == NULL || a->hist_action == NULL
-       || a->hist_value == NULL || a->hist_ch == NULL || a->hist_reward == NULL || a->hist_terminal == NULL){
+       || a->hist_value == NULL || a->hist_ch == NULL || a->hist_adv == NULL || a->hist_ret == NULL || a->hist_reward == NULL || a->hist_terminal == NULL){
         arena_free_history(a);
         return false;
     }
@@ -321,7 +328,13 @@ static void train_chunk(arena* a, int i, int count){
     a->hist_first[i] += count;
 }
 
+static void ppo_finish(arena* a, int i);
+
 static void train_remaining(arena* a, int i){
+    if(a->cfg.ppo){
+        ppo_finish(a, i);
+        return;
+    }
     int window = a->tribe_hp[sim_brain_slot(a, i)].bptt_steps;
     while(a->hist_first[i] < a->hist_next[i]){
         int rest = a->hist_next[i] - a->hist_first[i];
@@ -449,9 +462,170 @@ static bool begin_training_epoch(arena* a, int epoch){
 
     if(!alloc_history(a)) return false;
     memset(a->hist_first, 0, sizeof(a->hist_first));
+    memset(a->ppo_pass, 0, sizeof(a->ppo_pass));
     memset(a->hist_next, 0, sizeof(a->hist_next));
     memset(a->train_stats, 0, sizeof(a->train_stats));
     return true;
+}
+
+// ===== PPO =====
+// Jeder Agent sammelt ppo_rollout Steps. Dann rechnet der Critic die Werte des ganzen Rollouts mit seinen
+// aktuellen Gewichten neu, GAE laeuft rueckwaerts ueber das Rollout (Bootstrap mit dem Wert danach), und das Rollout
+// wird ppo_epochs mal trainiert: ein Durchgang je Simulations-Step, damit zwischen den Durchgaengen wirklich ein
+// Adam-Schritt liegt. Der Actor-Gradient ist der geclippte PPO-Gradient: Verhaeltnis r = pi_neu(a) / pi_alt(a)
+// (Gauss mit fester Streuung der Sippe, pi_alt = beim Handeln gespeichertes Mittel); ist r schon ausserhalb von
+// 1 +- ppo_clip in Richtung des Advantage, traegt der Step nichts mehr bei.
+
+// Frische Werte und GAE fuer die Zeilen hist_first .. hist_first + R - 1 (Zeile R, falls vorhanden, fuer den Bootstrap).
+static void ppo_prepare(arena* a, int i, int R){
+    int slot = sim_brain_slot(a, i);
+    const tribe_hparams* hp = &a->tribe_hp[slot];
+    const neural_net* critic = &a->critics[slot];
+    int I = a->layout.input, CI = a->critic_layout.input, CM = a->critic_layout.memory;
+    int t0 = a->hist_first[i];
+    int rows = R + (t0 + R < a->hist_next[i] ? 1 : 0);
+    double* cin = chunk_scratch((size_t)CI + (size_t)rows);
+    double* value = cin + CI;
+    double h[NN_MAX_MEMORY], h_next[NN_MAX_MEMORY], out[NN_NET_OUTPUT];
+    memcpy(h, a->hist_ch + hist_row(a, i, t0) * (size_t)CM, sizeof(double) * (size_t)CM);
+    double mu = a->critic_mu[slot], sigma = sim_critic_sigma(a, slot);
+    for(int k = 0; k < rows; k++){
+        size_t row = hist_row(a, i, t0 + k);
+        memcpy(cin, a->hist_input + row * (size_t)I, sizeof(double) * (size_t)I);
+        memcpy(cin + I, a->hist_h + row * SIM_H_STRIDE, sizeof(double) * (size_t)a->critic_mem_in);
+        nn_step(critic, cin, h, h_next, out);
+        memcpy(h, h_next, sizeof(double) * (size_t)CM);
+        value[k] = mu + sigma * out[NN_VALUE];
+    }
+    agent_advantage_scale* scale = &a->advantage_scale[i];
+    agent_train_stats* stats = &a->train_stats[i];
+    double gae = 0.0;
+    for(int k = R - 1; k >= 0; k--){
+        size_t row = hist_row(a, i, t0 + k);
+        bool terminal = a->hist_terminal[row];
+        double v_next = terminal ? 0.0 : (k + 1 < rows ? value[k + 1] : value[k]);
+        if(terminal) gae = 0.0;
+        double delta = a->hist_reward[row] + hp->rl_gamma * v_next - value[k];
+        gae = delta + hp->rl_gamma * hp->gae_lambda * gae;
+        a->hist_ret[row] = gae + value[k];
+        a->hist_adv[row] = gae;
+    }
+    for(int k = 0; k < R; k++){
+        size_t row = hist_row(a, i, t0 + k);
+        double advantage = a->hist_adv[row], target = a->hist_ret[row];
+        stats->value_err2 += (target - value[k]) * (target - value[k]);
+        stats->target_sum += target;
+        stats->target_sq += target * target;
+        stats->value_sum += value[k];
+        stats->adv_abs += fabs(advantage);
+        stats->norm_sum += target;
+        stats->norm_sq += target * target;
+        stats->norm_n += 1.0;
+        double rate = 1.0 / (double)(++scale->count);
+        if(rate < hp->advantage_ema) rate = hp->advantage_ema;
+        scale->mean_square += rate * (advantage * advantage - scale->mean_square);
+        a->hist_adv[row] = clamp(advantage / sqrt(scale->mean_square + 1e-8), -a->cfg.advantage_clip, a->cfg.advantage_clip);
+    }
+    a->ppo_len[i] = R;
+}
+
+// Ein Trainings-Durchgang ueber das Rollout, in BPTT-Fenstern (Actor geclippt, Critic auf die festen Ziele).
+static void ppo_pass_run(arena* a, int i){
+    int slot = sim_brain_slot(a, i);
+    const tribe_hparams* hp = &a->tribe_hp[slot];
+    const neural_net* brain = &a->brains[slot];
+    const neural_net* critic = &a->critics[slot];
+    if(a->actor_grad[i].g == NULL || a->actor_grad[i].size != brain->L.param_count){
+        grad_free(&a->actor_grad[i]);
+        grad_alloc(&a->actor_grad[i], brain->L.param_count);
+    }
+    if(a->critic_grad[i].g == NULL || a->critic_grad[i].size != critic->L.param_count){
+        grad_free(&a->critic_grad[i]);
+        grad_alloc(&a->critic_grad[i], critic->L.param_count);
+    }
+    int I = a->layout.input, CI = a->critic_layout.input, CM = a->critic_layout.memory, M = brain->L.memory;
+    int R = a->ppo_len[i], t0 = a->hist_first[i];
+    int window = hp->bptt_steps;
+    double std = a->agent_action_std[i];
+    double mu = a->critic_mu[slot], sigma = sim_critic_sigma(a, slot);
+    for(int w0 = 0; w0 < R; w0 += window){
+        int count = R - w0 < window ? R - w0 : window;
+        double* inputs = chunk_scratch((size_t)count * (size_t)(I + NN_OUTPUT + 1 + CI + NN_NET_OUTPUT));
+        double* d_output = inputs + (size_t)count * (size_t)I;
+        double* targets = d_output + (size_t)count * NN_OUTPUT;
+        double* critic_in = targets + count;
+        double* critic_d = critic_in + (size_t)count * (size_t)CI;
+        double h[NN_MAX_MEMORY], h_next[NN_MAX_MEMORY], mean_new[NN_OUTPUT];
+        const double* h0 = a->hist_h + hist_row(a, i, t0 + w0) * SIM_H_STRIDE;
+        memcpy(h, h0, sizeof(double) * (size_t)M);
+        for(int k = 0; k < count; k++){
+            size_t row = hist_row(a, i, t0 + w0 + k);
+            double* in = inputs + (size_t)k * (size_t)I;
+            memcpy(in, a->hist_input + row * (size_t)I, sizeof(double) * (size_t)I);
+            nn_step(brain, in, h, h_next, mean_new);   // Mittel der aktuellen Politik
+            memcpy(h, h_next, sizeof(double) * (size_t)M);
+            const double* mean_old = a->hist_mean + row * NN_OUTPUT;
+            const double* action = a->hist_action + row * NN_OUTPUT;
+            double adv = a->hist_adv[row];
+            double* d = d_output + (size_t)k * NN_OUTPUT;
+            double log_ratio = 0.0;
+            for(int o = 0; o < NN_OUTPUT; o++){
+                double dn = action[o] - mean_new[o], dold = action[o] - mean_old[o];
+                log_ratio += std > 0.0 ? -(dn * dn - dold * dold) / (2.0 * std * std) : 0.0;
+            }
+            double ratio = exp(clamp(log_ratio, -20.0, 20.0));
+            bool clipped = (adv > 0.0 && ratio > 1.0 + a->cfg.ppo_clip) || (adv < 0.0 && ratio < 1.0 - a->cfg.ppo_clip);
+            for(int o = 0; o < NN_OUTPUT; o++){
+                double z = std > 0.0 ? clamp((action[o] - mean_new[o]) / std, -hp->action_z_clip, hp->action_z_clip) : 0.0;
+                d[o] = clipped ? 0.0 : -adv * ratio * z;
+            }
+            double radius = sqrt(mean_new[0] * mean_new[0] + mean_new[1] * mean_new[1]);
+            if(radius > 1.0){
+                d[0] += a->cfg.direction_reg * (radius - 1.0) * mean_new[0] / radius;
+                d[1] += a->cfg.direction_reg * (radius - 1.0) * mean_new[1] / radius;
+            }
+            a->train_stats[i].actor_loss += fabs(adv);
+            a->train_stats[i].updates++;
+            double* cin = critic_in + (size_t)k * (size_t)CI;
+            memcpy(cin, in, sizeof(double) * (size_t)I);
+            memcpy(cin + I, a->hist_h + row * SIM_H_STRIDE, sizeof(double) * (size_t)a->critic_mem_in);
+            for(int o = 0; o < NN_NET_OUTPUT; o++) critic_d[(size_t)k * NN_NET_OUTPUT + o] = 0.0;
+            targets[k] = (a->hist_ret[row] - mu) / sigma;
+        }
+        nn_bptt(brain, &a->actor_grad[i], count, inputs, h0, d_output, NULL, 0.0, hp->grad_clip);
+        const double* ch0 = a->hist_ch + hist_row(a, i, t0 + w0) * (size_t)CM;
+        nn_bptt(critic, &a->critic_grad[i], count, critic_in, ch0, critic_d, targets, 1.0, a->cfg.critic_huber);
+    }
+}
+
+// Nach jedem aufgezeichneten Step: Rollout voll -> auswerten + Durchgang 1; laeuft eines -> naechster Durchgang.
+static void ppo_progress(arena* a, int i){
+    if(a->ppo_pass[i] > 0){
+        ppo_pass_run(a, i);
+        a->ppo_pass[i]++;
+    } else if(a->hist_next[i] - a->hist_first[i] >= a->cfg.ppo_rollout + 1){
+        ppo_prepare(a, i, a->cfg.ppo_rollout);
+        ppo_pass_run(a, i);
+        a->ppo_pass[i] = 1;
+    }
+    if(a->ppo_pass[i] >= a->cfg.ppo_epochs){
+        a->hist_first[i] += a->ppo_len[i];
+        a->ppo_pass[i] = 0;
+    }
+}
+
+// Tod oder Epochenende: ein laufendes Rollout gilt als fertig, der Rest wird einmal trainiert.
+static void ppo_finish(arena* a, int i){
+    if(a->ppo_pass[i] > 0){
+        a->hist_first[i] += a->ppo_len[i];
+        a->ppo_pass[i] = 0;
+    }
+    int rest = a->hist_next[i] - a->hist_first[i];
+    if(rest > 0){
+        ppo_prepare(a, i, rest);
+        ppo_pass_run(a, i);
+        a->hist_first[i] = a->hist_next[i];
+    }
 }
 
 static void record_training_step(arena* a){
@@ -474,6 +648,8 @@ static void record_training_step(arena* a){
 
         if(terminal){
             train_remaining(a, i);
+        } else if(a->cfg.ppo){
+            ppo_progress(a, i);
         } else {
             // Step t ist trainierbar, sobald seine N Rewards und der Wert danach da sind; in vollen BPTT-Fenstern.
             const tribe_hparams* hp = &a->tribe_hp[sim_brain_slot(a, i)];

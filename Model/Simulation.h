@@ -121,6 +121,10 @@ typedef struct arena{
     double* hist_action;     // [max_live_agents * cap * NN_OUTPUT]
     double* hist_value;      // [max_live_agents * cap] Critic-Schaetzung beim Handeln
     double* hist_ch;         // [max_live_agents * cap * critic_layout.memory] Critic-GRU-Zustand vor dem Step
+    double* hist_adv;        // PPO: normierter Advantage je Step des laufenden Rollouts
+    double* hist_ret;        // PPO: Critic-Ziel (Return-Einheiten) je Step
+    int ppo_pass[MAX_COUNT_AGENTS];   // PPO: Durchgaenge, die das laufende Rollout schon hatte (0 = sammelt)
+    int ppo_len[MAX_COUNT_AGENTS];    // PPO: Laenge des laufenden Rollouts
     double* hist_reward;     // [max_live_agents * cap]
     unsigned char* hist_terminal; // [max_live_agents * cap]
     int hist_first[MAX_COUNT_AGENTS];

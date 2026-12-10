@@ -654,6 +654,7 @@ void simulation_step(arena* a){
             memcpy(a->critic_h + (size_t)child * a->critic_layout.memory, a->critic_h + (size_t)p * a->critic_layout.memory,
                    sizeof(double) * (size_t)a->critic_layout.memory);
             a->hist_first[child] = 0;
+            a->ppo_pass[child] = 0;
             a->hist_next[child] = 0;
             a->step_active[child] = false;
             a->eaten[child] = false;

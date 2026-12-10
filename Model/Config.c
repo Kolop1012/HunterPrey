@@ -80,6 +80,10 @@ static const cfg_param cfg_params[] = {
     CFG_I(critic_memory,           "Critic: GRU-Breite",              CFG_RESTART, 1.0, NN_MAX_MEMORY, DEF_CRITIC_MEMORY),
     CFG_D(critic_norm_rate,        "Critic: Normier-Rate (0 = aus)",  CFG_LIVE,    0.0, 0.1, DEF_CRITIC_NORM_RATE),
     CFG_D(critic_huber,            "Critic: Fehlergrenze (Std.)",     CFG_LIVE,    0.1, 100.0, DEF_CRITIC_HUBER),
+    CFG_B(ppo,                     "PPO-Training (mit Critic)",       CFG_EPOCH,   0.0),
+    CFG_I(ppo_rollout,             "PPO: Rollout-Laenge",             CFG_EPOCH,   4.0, 512.0, DEF_PPO_ROLLOUT),
+    CFG_I(ppo_epochs,              "PPO: Durchgaenge je Rollout",     CFG_EPOCH,   1.0, 16.0, DEF_PPO_EPOCHS),
+    CFG_D(ppo_clip,                "PPO: Clip",                       CFG_LIVE,    0.01, 1.0, DEF_PPO_CLIP),
     CFG_B(use_critic,              "Critic benutzen",                 CFG_LIVE,    0.0),
     CFG_B(sticky_slots,            "Feste Nachbar-Slots",             CFG_LIVE,    0.0),
     CFG_I(bptt_steps,              "BPTT-Fenster (PBT-Start)",        CFG_EPOCH,   1.0, PBT_BPTT_MAX, DEF_BPTT_STEPS),
@@ -185,6 +189,7 @@ void cfg_validate(sim_config* cfg){
     if(cfg->count_agents > cfg->agent_input_cap) cfg->count_agents = cfg->agent_input_cap;
     // Hive-Mind braucht im Everything-Mode nichts: dort sieht jedes Netz ohnehin alle Agenten.
     if(cfg->everything_mode) cfg->rule_hive_mind = false;
+    if(cfg->ppo) cfg->use_critic = true;   // PPO braucht den Critic
     // Everything-Mode: die Hidden-Weite wird mindestens auf die Input-Groesse angehoben, damit
     // alle Agenten-Slots das Netz durchlaufen koennen. Im Normalmodus bleibt NN_MAX_HIDDEN die Grenze.
     if(cfg->everything_mode){

@@ -99,6 +99,9 @@
 #define DEF_CRITIC_MEMORY           8      // eigener Critic: GRU-Breite
 #define DEF_CRITIC_NORM_RATE        3e-4   // PopArt: Anpassungsrate der Ziel-Statistik je Sample (0 = keine Normierung)
 #define DEF_CRITIC_HUBER            3.0    // Critic-Fehler (in Standardabweichungen) wird hier abgeschnitten
+#define DEF_PPO_ROLLOUT             64     // PPO: Steps je Agent, die gemeinsam ausgewertet und mehrfach trainiert werden
+#define DEF_PPO_EPOCHS              3      // PPO: Trainings-Durchgaenge je Rollout (einer je Simulations-Step)
+#define DEF_PPO_CLIP                0.2    // PPO: erlaubte Abweichung des Wahrscheinlichkeits-Verhaeltnisses
 #define DEF_HUNTER_SIPPEN_MIN       1
 #define DEF_BPTT_STEPS              8
 #define DEF_RL_GAMMA                0.99
@@ -198,6 +201,10 @@ typedef struct sim_config{
     int    critic_memory;
     double critic_norm_rate;
     double critic_huber;
+    bool   ppo;
+    int    ppo_rollout;
+    int    ppo_epochs;
+    double ppo_clip;
     bool   use_critic;
     bool   sticky_slots;
     int    bptt_steps;         // (PBT)
