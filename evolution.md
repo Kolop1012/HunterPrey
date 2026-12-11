@@ -19,6 +19,12 @@ ganze Zahl gerundet). Die vier Wand-Inputs stehen dann konstant auf "weit weg". 
   (fBm, `evo_noise_octaves`, `evo_noise_scale` Flecken je Seite) ueber der Schwelle `evo_fertile_threshold`, plus
   kleine hochfrequente Sprenkel (`evo_speck_amount`). Gras waechst logistisch (`evo_grass_growth`) bis
   Fruchtbarkeit x `evo_grass_max`, plus Aussaat (`evo_grass_seed`), damit kahle Zellen zurueckkommen.
+- **Wenige dichte Flecken:** `evo_grass_contrast` nimmt die Fruchtbarkeit hoch diesen Wert (3 bis 5: schwache
+  Stellen fallen fast auf 0), `evo_grass_normalize` skaliert so, dass die staerkste Stelle die volle Gras-Energie
+  hat. Gemessen (Welt 1000, Raster 100, Schwelle 0.5, 6 Flecken je Seite, Kontrast 5): 0.4 % der Flaeche ueber
+  halber Staerke, 91 % praktisch leer (< 5 %).
+- **Grasen nur langsam:** `evo_graze_move_penalty`: gefressen wird Grasen-je-Step x (1 - Wert x Tempo/Hoechst-
+  tempo). Im leichten Start gilt die Regel nicht (Zufallsnetze rennen immer) und waechst im Uebergang mit.
 - **Wandern:** jede abgegraste Energie schiebt die Zelle entlang der dritten Rauschachse (`evo_shift_rate`); eine
   Glaettung (`evo_shift_diffusion`) verteilt das auf die Nachbarn. Abgegraste Flecken verschwinden so und tauchen
   daneben neu auf. Alle 25 Steps wird die Fruchtbarkeit neu berechnet.

@@ -298,6 +298,9 @@ typedef struct sim_config{
     double evo_fertile_threshold;  // Rauschwert, ab dem eine Zelle fruchtbar ist
     double evo_shift_rate;         // Abgrasen verschiebt das Rauschen an der Stelle (je gefressene Kapazitaet)
     double evo_shift_diffusion;    // Glaettung der Verschiebung zwischen Nachbarzellen
+    double evo_grass_contrast;     // Fruchtbarkeit hoch diesem Wert: > 1 = schwache Stellen gegen 0, starke bleiben
+    bool   evo_grass_normalize;    // staerkste Stelle der Karte = volle Gras-Energie
+    double evo_graze_move_penalty; // Grasen x (1 - Wert x Tempo/Hoechsttempo): wer rennt, frisst weniger
     double evo_cost_base, evo_cost_move, evo_cost_turn, evo_cost_sight, evo_cost_neuron;
     double evo_capacity;           // Energiespeicher bei Groesse 1
     double evo_start_energy;       // Anteil der Kapazitaet fuer die Startagenten

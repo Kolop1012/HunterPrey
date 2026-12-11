@@ -76,6 +76,7 @@ typedef struct evo_species_stats{
     double mean[EVO_GENES];                // Gen-Mittel, Reihenfolge wie evo_gene_names
     double mean_hidden, mean_memory, mean_layers, mean_energy, mean_age;
     double mean_density;                   // Anteil vorhandener Verbindungen
+    double mean_speed;                     // Tempo / eigenes Hoechsttempo (0 = steht, 1 = Vollgas)
     int    max_generation;
 } evo_species_stats;
 

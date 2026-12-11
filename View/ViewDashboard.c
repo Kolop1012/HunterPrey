@@ -45,7 +45,7 @@ enum {
     EVO_M_FERT_H, EVO_M_FERT_P, EVO_M_SEXUAL_H, EVO_M_SEXUAL_P, EVO_M_HEBB_H, EVO_M_HEBB_P,
     EVO_M_DENSITY_H, EVO_M_DENSITY_P, EVO_M_HIDDEN_H, EVO_M_HIDDEN_P, EVO_M_MEMORY_P,
     EVO_M_LAYERS_H, EVO_M_LAYERS_P, EVO_M_MEMORY_H,
-    EVO_M_THRESH_H, EVO_M_THRESH_P, EVO_M_INVEST_H, EVO_M_INVEST_P, EVO_M_TOL_H, EVO_M_TOL_P,
+    EVO_M_THRESH_H, EVO_M_THRESH_P, EVO_M_INVEST_H, EVO_M_INVEST_P, EVO_M_TOL_H, EVO_M_TOL_P, EVO_M_SPEED_H, EVO_M_SPEED_P,
     EVO_M_GRASS, EVO_M_COST, EVO_M_GEN_P, EVO_M_STEP,
     METRIC_COUNT
 };
@@ -90,6 +90,7 @@ static const chart_def evo_charts[] = {
     {L"Ueberlebensdauer (Steps)", 2, {{L"Hunter (links)", EVO_M_SURV_H, DASH_HUNTER}, {L"Preys (rechts)", EVO_M_SURV_P, DASH_PREY}}, true, true},
     {L"Preys je Epoche", 2, {{L"Geburten", EVO_M_PREY_BIRTHS, DASH_PREY}, {L"gefressen", EVO_M_PREY_EATEN, DASH_ALERT}}, false, true},
     {L"Hunter je Epoche", 2, {{L"Geburten", EVO_M_HUNTER_BIRTHS, DASH_HUNTER}, {L"verhungert", EVO_M_HUNTER_STARVED, DASH_ALERT}}, false, true},
+    {L"Tempo (Anteil des Hoechsttempos)", 2, {{L"Hunter", EVO_M_SPEED_H, DASH_HUNTER}, {L"Preys", EVO_M_SPEED_P, DASH_PREY}}, false, true},
     {L"Gen: Groesse (Masse)", 2, {{L"Hunter", EVO_M_SIZE_H, DASH_HUNTER}, {L"Preys", EVO_M_SIZE_P, DASH_PREY}}, false, true},
     {L"Gen: Muskel (1 = schnell, 0 = wendig)", 2, {{L"Hunter", EVO_M_MUSCLE_H, DASH_HUNTER}, {L"Preys", EVO_M_MUSCLE_P, DASH_PREY}}, false, true},
     {L"Gen: Sicht (x Grundweite)", 2, {{L"Hunter", EVO_M_SIGHT_H, DASH_HUNTER}, {L"Preys", EVO_M_SIGHT_P, DASH_PREY}}, false, true},
@@ -799,6 +800,8 @@ void dashboard_record_evo_epoch(const evo_world* w, int epoch, double seconds, b
     metric_history[EVO_M_MUSCLE_P][i] = p->mean[1];
     metric_history[EVO_M_SIGHT_H][i] = h->mean[2];
     metric_history[EVO_M_SIGHT_P][i] = p->mean[2];
+    metric_history[EVO_M_SPEED_H][i] = h->mean_speed;
+    metric_history[EVO_M_SPEED_P][i] = p->mean_speed;
     metric_history[EVO_M_TOL_H][i] = h->mean[20];
     metric_history[EVO_M_TOL_P][i] = p->mean[20];
     metric_history[EVO_M_THRESH_H][i] = h->mean[3];

@@ -80,14 +80,26 @@ double evo_fertility_at(const evo_world* w, int cx, int cy){
     return clampd(f, 0.0, 1.0);
 }
 
+// Fruchtbarkeit aller Zellen: Rauschen (+ Sprenkel), optional auf die staerkste Stelle normiert und mit dem
+// Kontrast-Exponenten geschaerft (wenige dichte Flecken, dazwischen fast nichts).
 static void recompute_fertility(evo_world* w){
+    int cells = w->grid * w->grid;
+    double mx = 0.0;
     for(int cy = 0; cy < w->grid; cy++){
         for(int cx = 0; cx < w->grid; cx++){
             int k = cy * w->grid + cx;
             w->fertility[k] = evo_fertility_at(w, cx, cy);
-            double cap = w->fertility[k] * w->cfg.evo_grass_max;
-            if(w->grass[k] > cap) w->grass[k] = cap;
+            if(w->fertility[k] > mx) mx = w->fertility[k];
         }
+    }
+    double norm = (w->cfg.evo_grass_normalize && mx > 1e-9) ? 1.0 / mx : 1.0;
+    double gamma = w->cfg.evo_grass_contrast;
+    for(int k = 0; k < cells; k++){
+        double f = w->fertility[k] * norm;
+        if(gamma != 1.0 && f > 0.0) f = pow(f, gamma);
+        w->fertility[k] = f;
+        double cap = f * w->cfg.evo_grass_max;
+        if(w->grass[k] > cap) w->grass[k] = cap;
     }
 }
 
@@ -868,6 +880,13 @@ static void graze(evo_world* w){
         double room = evo_capacity(w, a) - a->energy;
         if(room <= 0.0 || c->evo_graze_efficiency <= 0.0) continue;
         double eat = c->evo_graze_rate * a->g.size;
+        if(c->evo_graze_move_penalty > 0.0){
+            // wer rennt, frisst weniger. Im leichten Start gilt die Regel nicht (Zufallsnetze rennen immer) und
+            // waechst im Uebergang mit den Kosten auf volle Staerke.
+            double v = sqrt(a->vel[0] * a->vel[0] + a->vel[1] * a->vel[1]) / evo_top_speed(w, a);
+            double f = 1.0 - c->evo_graze_move_penalty * w->easy * v;
+            eat *= f > 0.0 ? f : 0.0;
+        }
         if(eat > w->grass[k]) eat = w->grass[k];
         if(eat * c->evo_graze_efficiency > room) eat = room / c->evo_graze_efficiency;
         if(eat <= 0.0) continue;
@@ -1167,7 +1186,7 @@ void evo_update_stats(evo_world* w){
     for(int s = 0; s < 2; s++){
         evo_species_stats* st = &w->st[s];
         double sum[EVO_GENES] = {0};
-        double hid = 0, mem = 0, lay = 0, en = 0, age = 0, dens = 0;
+        double hid = 0, mem = 0, lay = 0, en = 0, age = 0, dens = 0, spd = 0;
         int n = 0;
         for(int i = 0; i < w->count; i++){
             const evo_agent* a = &w->agents[i];
@@ -1180,6 +1199,7 @@ void evo_update_stats(evo_world* w){
             hid += a->born.L.hidden; mem += a->born.L.memory; lay += a->born.L.layers;
             en += a->energy / evo_capacity(w, a);
             age += (double)a->age;
+            spd += sqrt(a->vel[0] * a->vel[0] + a->vel[1] * a->vel[1]) / evo_top_speed(w, a);
             n++;
         }
         st->alive = n;
@@ -1190,6 +1210,7 @@ void evo_update_stats(evo_world* w){
         st->mean_layers = n > 0 ? lay / n : 0.0;
         st->mean_energy = n > 0 ? en / n : 0.0;
         st->mean_age = n > 0 ? age / n : 0.0;
+        st->mean_speed = n > 0 ? spd / n : 0.0;
     }
 }
 
@@ -1215,7 +1236,7 @@ void evo_open_log(evo_world* w, const char* root_dir, unsigned seed){
         const char* p = s == EVO_HUNTER ? "hunter" : "prey";
         fprintf(w->log, ",%s_alive,%s_births,%s_eaten,%s_starved,%s_old,%s_immigrants,%s_survival,%s_baseline", p, p, p, p, p, p, p, p);
         for(int k = 0; k < EVO_GENES; k++) fprintf(w->log, ",%s_%s", p, evo_gene_names[k]);
-        fprintf(w->log, ",%s_hidden,%s_layers,%s_memory,%s_density,%s_energy,%s_age,%s_generation", p, p, p, p, p, p, p);
+        fprintf(w->log, ",%s_hidden,%s_layers,%s_memory,%s_density,%s_energy,%s_age,%s_generation,%s_speed", p, p, p, p, p, p, p, p);
     }
     fprintf(w->log, "\n");
     (void)seed;
@@ -1239,7 +1260,7 @@ void evo_epoch_end(evo_world* w, int epoch, double seconds){
         fprintf(w->log, ",%d,%lld,%lld,%lld,%lld,%lld,%.6g,%.6g", st->alive, st->births, st->deaths_eaten, st->deaths_starved,
                 st->deaths_age, st->immigrants, evo_survival(w, s), evo_baseline_survival(w, s));
         for(int k = 0; k < EVO_GENES; k++) fprintf(w->log, ",%.6g", st->mean[k]);
-        fprintf(w->log, ",%.4g,%.4g,%.4g,%.4g,%.4g,%.6g,%d", st->mean_hidden, st->mean_layers, st->mean_memory, st->mean_density, st->mean_energy, st->mean_age, st->max_generation);
+        fprintf(w->log, ",%.4g,%.4g,%.4g,%.4g,%.4g,%.6g,%d,%.4g", st->mean_hidden, st->mean_layers, st->mean_memory, st->mean_density, st->mean_energy, st->mean_age, st->max_generation, st->mean_speed);
     }
     fprintf(w->log, "\n");
     fflush(w->log);
