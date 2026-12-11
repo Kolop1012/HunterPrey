@@ -159,6 +159,15 @@ static const cfg_param cfg_params[] = {
     CFG_DE(evo_fertile_threshold,  "Evo: Fruchtbar ab Rauschwert",    CFG_EPOCH,   0.0, 0.99, 0.45),
     CFG_DE(evo_shift_rate,         "Evo: Gras wandert beim Abgrasen", CFG_LIVE,    0.0, CFG_NO_MAX, 0.6),
     CFG_DE(evo_shift_diffusion,    "Evo: Glaettung der Wanderung",    CFG_LIVE,    0.0, 1.0, 0.15),
+    CFG_DE(evo_grass_contrast,     "Evo: Gras-Kontrast",              CFG_EPOCH,   0.05, CFG_NO_MAX, 1.0),
+    CFG_BE(evo_grass_normalize,    "Evo: Staerkste Flecken = volle Energie", CFG_EPOCH, 0.0),
+    CFG_DE(evo_graze_move_penalty, "Evo: Grasen nur langsam",         CFG_LIVE,    0.0, CFG_NO_MAX, 0.0),
+    CFG_IE(evo_graze_dwell,        "Evo: Steps auf einem Feld bis Futter",CFG_LIVE, 0.0, CFG_NO_MAX, 0),
+    CFG_DE(evo_speed_range,        "Evo: Hoechsttempo bei Muskel 1 (x)",CFG_LIVE,  0.5, CFG_NO_MAX, 1.5),
+    CFG_DE(evo_crowding,           "Evo: Gedraenge-Kosten",           CFG_LIVE,    0.0, CFG_NO_MAX, 0.0),
+    CFG_DE(evo_hunger_aging,       "Evo: Hunger laesst altern",       CFG_LIVE,    0.0, CFG_NO_MAX, 0.0),
+    CFG_IE(evo_arch_step,          "Evo: Neuronen je Formmutation",   CFG_LIVE,    1.0, CFG_NO_MAX, 1),
+    CFG_DE(evo_arch_noise,         "Evo: Rauschen auf neue Neuronen", CFG_LIVE,    0.0, CFG_NO_MAX, 0.3),
     CFG_DE(evo_cost_base,          "Evo: Kosten Grundumsatz",         CFG_LIVE,    0.0, CFG_NO_MAX, 0.0002),
     CFG_DE(evo_cost_move,          "Evo: Kosten Bewegung (Vollgas)",  CFG_LIVE,    0.0, CFG_NO_MAX, 0.001),
     CFG_DE(evo_cost_turn,          "Evo: Kosten Lenken/Beschleunigen",CFG_LIVE,    0.0, CFG_NO_MAX, 0.0005),
@@ -433,10 +442,16 @@ static void preset_path(const char* name, char* out, int size){
     snprintf(out, (size_t)size, "%s/%s.cfg", PRESET_DIR, name);
 }
 
+// Ein Preset ist eine vollstaendige Beschreibung: fehlende Schluessel (z. B. Parameter, die es beim Speichern noch
+// nicht gab) bekommen ihren Standardwert statt den Wert des vorher geladenen Presets.
 bool cfg_load_preset(sim_config* cfg, const char* name){
     char path[256];
     preset_path(name, path, sizeof(path));
-    return cfg_load_file(cfg, path);
+    sim_config loaded;
+    cfg_defaults(&loaded);
+    if(!cfg_load_file(&loaded, path)) return false;
+    *cfg = loaded;
+    return true;
 }
 
 bool cfg_save_preset(const sim_config* cfg, const char* name){
@@ -599,6 +614,15 @@ static const cfg_help_entry cfg_help[] = {
     {"evo_noise_octaves", L"Detailstufen des Rauschens; mehr = ausgefranstere Flecken."},
     {"evo_speck_amount", L"Staerke der kleinen, verstreuten Grastupfer zusaetzlich zu den grossen Flecken."},
     {"evo_fertile_threshold", L"Nur wo das Rauschen ueber diesem Wert liegt, waechst Gras. Hoeher = weniger, kleinere Weiden."},
+    {"evo_grass_contrast", L"Die Fruchtbarkeit jeder Zelle wird hoch diesen Wert genommen. 1 = wie das Rauschen; 3 bis 5 = schwache Stellen fallen fast auf 0, starke bleiben: wenige, dichte Weideflecken."},
+    {"evo_grass_normalize", L"An: die Fruchtbarkeit wird so skaliert, dass die staerkste Stelle der Karte genau die volle Gras-Energie je Zelle hat (das Rauschen allein erreicht selten mehr als 70 %). Zusammen mit dem Kontrast: wenige Flecken mit voller Energie."},
+    {"evo_graze_move_penalty", L"Grasen kostet Ruhe: gefressen wird Grasen-je-Step x (1 - Wert x Tempo/Hoechsttempo). 0 = Tempo egal; 1 = bei Hoechsttempo nichts, bei halbem Tempo die Haelfte. Macht Herumrasen ueber Weiden nutzlos. Im leichten Start gilt die Regel noch nicht und waechst im Uebergang auf volle Staerke."},
+    {"evo_graze_dwell", L"Ein Prey frisst erst, wenn es so viele Steps ohne Unterbrechung in derselben Graszelle war. Wer weiterzieht, faengt von vorn an. 0 = sofort. Zusammen mit 'Grasen nur langsam': Weiden lohnen nur fuer die, die bleiben. Im leichten Start gilt die Regel noch nicht und waechst im Uebergang auf volle Staerke."},
+    {"evo_speed_range", L"Hoechsttempo eines Agenten mit Muskel-Gen 1 als Vielfaches seines Grundtempos (Muskel 0 = 0.5-fach, dazwischen linear; Masse wirkt zusaetzlich). 1.5 = bisher. Groesser erlaubt Sprinter; Bewegung kostet ~ Tempo^2, also sehr teuer."},
+    {"evo_crowding", L"Weiche Populationsgrenze: alle Kosten je Step x (1 + Wert x (Lebende der Art / Platzgrenze der Art)^2). Nahe der Grenze wird Leben teuer, sodass Futter und Geschick entscheiden, wer ueberlebt, statt der harte Deckel. 0 = aus. Im leichten Start gilt die Regel noch nicht und waechst im Uebergang auf volle Staerke."},
+    {"evo_hunger_aging", L"Hungrige altern schneller: je Step altert ein Agent um 1 + Wert x (1 - Energie/Speicher) Steps. Wer satt ist, lebt laenger; schlechte Futtersucher sterben frueher, auch wenn sie nicht verhungern. 0 = aus. Im leichten Start gilt die Regel noch nicht und waechst im Uebergang auf volle Staerke."},
+    {"evo_arch_step", L"Um so viele Neuronen waechst oder schrumpft ein Netz bei einer Formmutation (Encoder-Breite bzw. GRU); Schichten immer um 1."},
+    {"evo_arch_noise", L"Neue Neuronen sind zuerst Kopien bestehender (Verhalten bleibt). Damit sie etwas Eigenes lernen koennen, bekommen ihre Eingangsgewichte Rauschen: diesen Wert x Schrittweite der Gewichts-Mutation. 0 = exakte Kopien (bleiben oft fuer immer Zwillinge)."},
     {"evo_shift_rate", L"Abgrasen verschiebt das Rauschen an der Stelle: abgefressene Flecken verschwinden und tauchen daneben neu auf. 0 = Weiden bleiben ortsfest."},
     {"evo_shift_diffusion", L"Glaettet die Verschiebung zwischen Nachbarzellen, damit ganze Flecken wandern statt einzelner Zellen."},
     {"evo_cost_base", L"Grundumsatz je Step bei Groesse 1; skaliert mit Masse^0.75 (grosse Tiere sind je kg sparsamer)."},
@@ -673,15 +697,15 @@ static const cfg_group cfg_groups_rl[] = {
 
 static const cfg_group cfg_groups_evo[] = {
     {L"Ablauf", "evo_mode epochs evo_epoch_steps evo_reset_epochs render_start_epoch save_every_epochs"},
-    {L"Welt & Physik", "evo_wrap border_length dt body_radius eat_tolerance max_speed_hunter max_speed_prey hunter_agility prey_agility sight_radius hunter_sight_factor"},
-    {L"Gras", "evo_grid evo_grass_max evo_grass_growth evo_grass_seed evo_noise_scale evo_noise_octaves evo_speck_amount evo_fertile_threshold evo_shift_rate evo_shift_diffusion"},
-    {L"Energie & Kosten", "evo_capacity evo_start_energy evo_cost_base evo_cost_move evo_cost_turn evo_cost_sight evo_cost_neuron evo_cost_synapse evo_max_age"},
-    {L"Fressen", "evo_graze_rate evo_graze_efficiency evo_catch_efficiency evo_body_value evo_predation_size_ratio"},
-    {L"Population", "evo_start_prey evo_start_hunters evo_max_agents evo_hunter_share evo_min_prey evo_min_hunters evo_immigrant_energy"},
+    {L"Welt & Physik", "evo_wrap border_length dt body_radius eat_tolerance max_speed_hunter max_speed_prey evo_speed_range hunter_agility prey_agility sight_radius hunter_sight_factor"},
+    {L"Gras", "evo_grid evo_grass_max evo_grass_growth evo_grass_seed evo_noise_scale evo_noise_octaves evo_speck_amount evo_fertile_threshold evo_grass_contrast evo_grass_normalize evo_shift_rate evo_shift_diffusion"},
+    {L"Energie & Kosten", "evo_capacity evo_start_energy evo_cost_base evo_cost_move evo_cost_turn evo_cost_sight evo_cost_neuron evo_cost_synapse evo_max_age evo_hunger_aging"},
+    {L"Fressen", "evo_graze_rate evo_graze_efficiency evo_graze_move_penalty evo_graze_dwell evo_catch_efficiency evo_body_value evo_predation_size_ratio"},
+    {L"Population", "evo_start_prey evo_start_hunters evo_max_agents evo_hunter_share evo_min_prey evo_min_hunters evo_immigrant_energy evo_crowding"},
     {L"Fortpflanzung", "evo_birth_overhead evo_min_birth_energy"},
     {L"Gene (Startwerte)", "evo_mutation_start evo_sexual_start evo_threshold_start evo_invest_start evo_look_spread evo_tolerance_start evo_fertility_prey evo_fertility_hunter evo_wiring_start evo_hebb_start"},
     {L"Gehirn (Startform)", "nn_hidden nn_layers nn_memory evo_connect_start evo_init_scale evo_action_noise"},
-    {L"Mutation & Lernen im Leben", "evo_weight_mutations evo_weight_sigma evo_struct_mutations evo_arch_mutation evo_hebb_mut evo_hebb_clip"},
+    {L"Mutation & Lernen im Leben", "evo_weight_mutations evo_weight_sigma evo_struct_mutations evo_arch_mutation evo_arch_step evo_arch_noise evo_hebb_mut evo_hebb_clip"},
     {L"Leichter Start", "evo_baseline_steps evo_easy_target evo_easy_cost_factor evo_easy_grass_factor evo_easy_max_steps evo_easy_ramp_steps evo_survival_window"},
 };
 

@@ -19,6 +19,12 @@ ganze Zahl gerundet). Die vier Wand-Inputs stehen dann konstant auf "weit weg". 
   (fBm, `evo_noise_octaves`, `evo_noise_scale` Flecken je Seite) ueber der Schwelle `evo_fertile_threshold`, plus
   kleine hochfrequente Sprenkel (`evo_speck_amount`). Gras waechst logistisch (`evo_grass_growth`) bis
   Fruchtbarkeit x `evo_grass_max`, plus Aussaat (`evo_grass_seed`), damit kahle Zellen zurueckkommen.
+- **Wenige dichte Flecken:** `evo_grass_contrast` nimmt die Fruchtbarkeit hoch diesen Wert (3 bis 5: schwache
+  Stellen fallen fast auf 0), `evo_grass_normalize` skaliert so, dass die staerkste Stelle die volle Gras-Energie
+  hat. Gemessen (Welt 1000, Raster 100, Schwelle 0.5, 6 Flecken je Seite, Kontrast 5): 0.4 % der Flaeche ueber
+  halber Staerke, 91 % praktisch leer (< 5 %).
+- **Grasen nur langsam:** `evo_graze_move_penalty`: gefressen wird Grasen-je-Step x (1 - Wert x Tempo/Hoechst-
+  tempo). Im leichten Start gilt die Regel nicht (Zufallsnetze rennen immer) und waechst im Uebergang mit.
 - **Wandern:** jede abgegraste Energie schiebt die Zelle entlang der dritten Rauschachse (`evo_shift_rate`); eine
   Glaettung (`evo_shift_diffusion`) verteilt das auf die Nachbarn. Abgegraste Flecken verschwinden so und tauchen
   daneben neu auf. Alle 25 Steps wird die Fruchtbarkeit neu berechnet.
@@ -177,6 +183,40 @@ deutliche Plastizitaet (rate ~0.03) mit eigener Regel (A 0.73, C -0.86: Verbindu
 werden schwaecher, ein selbststabilisierendes Hebb-Lernen), mehr Verbindungen (Verdrahtungs-Gen ~0.95, Dichte
 30 % -> ~40 %) und groessere Netze (11 x 10). Die Hunter blieben nahe an der reinen Hebb-Regel mit kleiner rate.
 
+## Weiche Grenzen statt Deckel
+
+Ist die Population am harten Deckel (`evo_max_agents`, Hunter-Anteil), sind Geburten blockiert: ein besserer Hunter
+oder ein klugeres Prey hat dann keine hoehere Fitness mehr, die Evolution steht. Drei Hebel lassen Energie und
+Geschick begrenzen, bevor der Deckel greift:
+
+- `evo_crowding`: alle Kosten je Step x (1 + Wert x (Lebende der Art / Platzgrenze der Art)^2). Bei 2 kostet das
+  Leben am Deckel dreimal so viel; wer schlecht frisst oder jagt, stirbt zuerst.
+- `evo_hunger_aging`: je Step altert ein Agent um 1 + Wert x (1 - Energie/Speicher) Steps. Hungrige leben kuerzer.
+- `evo_graze_dwell`: ein Prey frisst erst nach so vielen Steps ohne Unterbrechung in derselben Graszelle.
+
+Alle harten Regeln (Grasen nur langsam, Verweilen, Gedraenge, Hunger-Altern) gelten im leichten Start nicht und
+wachsen im Uebergang mit den Kosten auf volle Staerke; sonst toeten sie die Zufallsnetze in der ersten Epoche.
+
+## Tempo-Spanne
+
+`evo_speed_range`: Hoechsttempo bei Muskel-Gen 1 als Vielfaches des Grundtempos (Muskel 0 = 0.5, dazwischen linear;
+1.5 = bisher). Bei 3 koennen Sprinter mit dreifachem Tempo entstehen; Bewegung kostet ~ Tempo^2, also bis zu 9-mal
+so viel. So kann ein Hunter-Typ entstehen, der sich nur lohnt, wenn ueberall Preys sind.
+
+## Warum Netze klein bleiben
+
+Wachsen ist Net2Net: das neue Neuron ist eine exakte Kopie eines bestehenden (Verhalten bleibt). Kopie und Original
+bleiben aber Zwillinge, bis eine Mutation eines ihrer Gewichte trifft, und bei ~10 Gewichts-Mutationen auf ~3000
+Gewichte je Geburt passiert das selten. Ein groesseres Netz kostet also Energie, rechnet aber nichts Neues: die
+Selektion schrumpft es zurueck. Gegenmittel:
+
+- `evo_arch_noise` (Standard 0.3): Rauschen auf die Eingangsgewichte neuer Neuronen bricht die Symmetrie sofort.
+- `evo_arch_step`: Neuronen je Formmutation (groessere Schritte).
+- kleinere `evo_cost_neuron` / `evo_cost_synapse`, hoehere `evo_arch_mutation`.
+
+Groessere Netze setzen sich nur durch, wenn sie etwas bringen: die Welt muss Strategien belohnen, die mehr als
+"renn hin / renn weg" brauchen (Weideflecken, Verweilen, Gedaechtnis fuer Orte).
+
 ## Preset "Oekosystem"
 
 `presets/Oekosystem.cfg` ist ein getestetes Startpreset, bei dem sich beide Arten ohne Zuwanderung halten
@@ -206,3 +246,27 @@ statt ~0.4 mit Waenden): ohne Ecken zaehlt Weglaufen.
 
 Rechenzeit: etwa 2.5 bis 3.5 s je Epoche (2000 Steps) bei 400-600 Agenten.
 Headless: `evo_check preset=presets/Oekosystem.cfg epochs=150 log`.
+
+## Preset "Weideflecken" (Zwischenstand)
+
+`presets/Weideflecken.cfg`: wenige dichte Grasflecken (Raster 100 auf Welt 1000, Kontrast 3, normiert), Grasen nur
+langsam (0.8), 10 Steps Verweilen, Gedraenge 2, Hunger-Altern 3, Tempo-Spanne 3, Formmutation 10 % mit 2 Neuronen,
+Verbindungskosten 1e-8.
+
+Letzter Lauf (77 Epochen, Seed 7):
+- Leichter Start und Uebergang gesund: beide Arten ohne Zuwanderung, Hunter vermehren sich (2500 Geburten),
+  Prey-Netze wachsen von 12 auf ~17 Encoder-Neuronen.
+- Sobald alle Regeln voll gelten: Hunter fallen auf 3-5, Preys hungern (16-30 % Energie), ihre Netze schrumpfen auf
+  2-5 Neuronen. Die normale Welt ist zu energiearm; wer staendig am Verhungern ist, kann sich kein Gehirn leisten.
+- Naechste Stellschrauben: Gras-Energie (3 -> 5-6), Gedraenge (2 -> 1), Hunger-Altern (3 -> 1), Bewegungskosten.
+
+Gelernt beim Abstimmen:
+- "Kind braucht mind." 0.5-0.7 mit Verlust 0.3 und Investition 0.4 macht Geburten unmoeglich (0.4 x 0.7 = 0.28
+  < 0.5); nur Mutationen mit sehr hoher Investition kaemen durch.
+- Sind die Hunter in allem ueberlegen (schneller, wendiger, weitsichtiger), begrenzt nur die Platzgrenze sie;
+  dann zaehlt Ueberleben statt Fortpflanzung.
+- Ist Gras reichlich, begrenzt die Platzgrenze die Preys statt das Futter, und Herumlaufen bleibt billig.
+- Gehirnkosten skalieren nicht mit der Koerpergroesse: bei 267 Inputs kosteten die Verbindungen kleiner Preys
+  (2e-7 je Verbindung) ein Drittel ihres Energiebudgets, die Netze schrumpften auf 2 Neuronen.
+- Harte Regeln muessen im leichten Start aus sein (Zufallsnetze rennen immer), sonst stirbt fast alles in der
+  ersten Epoche.
