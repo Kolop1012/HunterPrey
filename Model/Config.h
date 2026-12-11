@@ -301,6 +301,12 @@ typedef struct sim_config{
     double evo_grass_contrast;     // Fruchtbarkeit hoch diesem Wert: > 1 = schwache Stellen gegen 0, starke bleiben
     bool   evo_grass_normalize;    // staerkste Stelle der Karte = volle Gras-Energie
     double evo_graze_move_penalty; // Grasen x (1 - Wert x Tempo/Hoechsttempo): wer rennt, frisst weniger
+    int    evo_graze_dwell;        // so viele Steps muss ein Prey in derselben Graszelle sein, bevor es frisst
+    double evo_speed_range;        // Hoechsttempo bei Muskel 1 (x Grundtempo); Muskel 0 = 0.5
+    double evo_crowding;           // Kosten x (1 + Wert x (Lebende der Art / Platzgrenze der Art)^2)
+    double evo_hunger_aging;       // Altern je Step = 1 + Wert x (1 - Energie/Speicher): Hunger laesst schneller altern
+    int    evo_arch_step;          // Neuronen je Formmutation
+    double evo_arch_noise;         // Rauschen auf die Eingangsgewichte neuer Neuronen (x Schrittweite Gewichts-Mutation)
     double evo_cost_base, evo_cost_move, evo_cost_turn, evo_cost_sight, evo_cost_neuron;
     double evo_capacity;           // Energiespeicher bei Groesse 1
     double evo_start_energy;       // Anteil der Kapazitaet fuer die Startagenten

@@ -58,6 +58,9 @@ typedef struct evo_agent{
     double*    h_next;
     int        h_cap;
     int        synapses;         // vorhandene Verbindungen (Gewichte != 0) im geerbten Netz
+    int        graze_cell;       // Graszelle, in der das Prey gerade verweilt (-1 = keine)
+    int        graze_steps;      // Steps ohne Unterbrechung in dieser Zelle
+    double     age_debt;         // angesammeltes Zusatz-Altern durch Hunger (ganze Steps wandern nach age)
     double     wish[2];          // Netz-Ausgabe dieses Steps
     uint64_t   rng;
     int        generation;

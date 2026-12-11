@@ -164,7 +164,7 @@ double evo_radius(const evo_world* w, const evo_agent* a){ return w->cfg.body_ra
 static double base_speed(const evo_world* w, int species){ return species == EVO_HUNTER ? w->cfg.max_speed_hunter : w->cfg.max_speed_prey; }
 // Groesse: schneller (m^0.25), aber traeger (m^-0.25). Muskel: 0 = wendig, 1 = schnell.
 double evo_top_speed(const evo_world* w, const evo_agent* a){
-    return base_speed(w, a->species) * (0.5 + a->g.muscle) * pow(a->g.size, 0.25);
+    return base_speed(w, a->species) * (0.5 + (w->cfg.evo_speed_range - 0.5) * a->g.muscle) * pow(a->g.size, 0.25);
 }
 double evo_agility(const evo_world* w, const evo_agent* a){
     double base = a->species == EVO_HUNTER ? w->cfg.hunter_agility : w->cfg.prey_agility;
@@ -324,13 +324,32 @@ static void mutate_brain_evo(evo_world* w, neural_net* net, double mutation, dou
     if(urand(&w->rng) < w->cfg.evo_arch_mutation){
         int H = net->L.hidden, LY = net->L.layers, M = net->L.memory;
         int kind = (int)(urand(&w->rng) * 3.0);
+        int step = w->cfg.evo_arch_step > 0 ? w->cfg.evo_arch_step : 1;
         // 50/50: eine neue Schicht startet als Identitaet und kostet fast nichts; ein Wachstums-Uebergewicht wuerde die
         // Schichtzahl ohne Selektion nach oben treiben. Ob groesser lohnt, entscheiden die Energiekosten.
         int dir = urand(&w->rng) < 0.5 ? 1 : -1;
-        if(kind == 0) H = H + dir < 2 ? 2 : H + dir;
-        else if(kind == 1) M = M + dir < 1 ? 1 : M + dir;
+        if(kind == 0) H = H + dir * step < 2 ? 2 : H + dir * step;
+        else if(kind == 1) M = M + dir * step < 1 ? 1 : M + dir * step;
         else LY = LY + dir < 1 ? 1 : LY + dir;
+        int H0 = net->L.hidden, M0 = net->L.memory;
         if(H != net->L.hidden || M != net->L.memory || LY != net->L.layers) nn_reshape(net, NULL, H, LY, M);
+        // Neue Neuronen (hinten angehaengt) sind Kopien bestehender. Rauschen auf ihre vorhandenen Eingangs-
+        // verbindungen bricht die Symmetrie, sonst bleiben Kopie und Original oft fuer immer Zwillinge.
+        double s = w->cfg.evo_arch_noise * w->cfg.evo_weight_sigma;
+        const nn_layout* L = &net->L;
+        if(s > 0.0 && H > H0){
+            for(int h = H0; h < H; h++){
+                for(int i = 0; i < L->input; i++) if(NN_W_IN(L, net, h, i) != 0.0) NN_W_IN(L, net, h, i) += s * grand(&w->rng);
+            }
+        }
+        if(s > 0.0 && M > M0){
+            for(int g = 0; g < 3; g++){
+                for(int m = M0; m < M; m++){
+                    for(int k = 0; k < L->hidden; k++) if(NN_GRU_W(L, net, g, m, k) != 0.0) NN_GRU_W(L, net, g, m, k) += s * grand(&w->rng);
+                    for(int k = 0; k < L->memory; k++) if(NN_GRU_U(L, net, g, m, k) != 0.0) NN_GRU_U(L, net, g, m, k) += s * grand(&w->rng);
+                }
+            }
+        }
     }
 }
 
@@ -404,6 +423,9 @@ static evo_agent* spawn(evo_world* w, int species, const evo_genome* g, const ne
     double cap = evo_capacity(w, a);
     a->energy = energy < cap ? energy : cap;
     a->wish[0] = a->wish[1] = 0.0;
+    a->graze_cell = -1;
+    a->graze_steps = 0;
+    a->age_debt = 0.0;
     return a;
 }
 
@@ -877,6 +899,10 @@ static void graze(evo_world* w){
         evo_agent* a = &w->agents[i];
         if(!a->alive || a->species != EVO_PREY) continue;
         int k = cell_of(w, a->pos[0], a->pos[1]);
+        // Verweilen: erst nach evo_graze_dwell Steps in derselben Zelle gibt es Futter
+        if(a->graze_cell == k) a->graze_steps++;
+        else { a->graze_cell = k; a->graze_steps = 0; }
+        if(a->graze_steps < (int)floor(c->evo_graze_dwell * w->easy + 0.5)) continue;   // im leichten Start aus
         double room = evo_capacity(w, a) - a->energy;
         if(room <= 0.0 || c->evo_graze_efficiency <= 0.0) continue;
         double eat = c->evo_graze_rate * a->g.size;
@@ -1034,6 +1060,15 @@ void evo_step(evo_world* w){
     build_grid(w);
     build_grass_sat(w);
     double cf = cost_factor(w);
+    // Gedraenge: Kosten steigen mit der Auslastung der eigenen Art (weiche Grenze vor dem harten Deckel)
+    double crowd[2] = {1.0, 1.0};
+    if(c->evo_crowding > 0.0){
+        double cap[2] = {c->evo_hunter_share * w->max_agents, 0.9 * w->max_agents};
+        for(int s = 0; s < 2; s++){
+            double u = cap[s] > 0.0 ? (double)w->st[s].alive / cap[s] : 0.0;
+            crowd[s] = 1.0 + c->evo_crowding * w->easy * u * u;   // im leichten Start aus, waechst im Uebergang
+        }
+    }
 
     // Sinne + Netz
     #pragma omp parallel for schedule(dynamic, 16)
@@ -1091,8 +1126,14 @@ void evo_step(evo_world* w){
                     + c->evo_cost_sight * a->g.sight * a->g.sight
                     + c->evo_cost_neuron * (double)brain_neurons(a)
                     + c->evo_cost_synapse * (double)a->synapses;
-        a->energy -= cf * cost;
+        a->energy -= cf * crowd[a->species] * cost;
         a->age++;
+        if(c->evo_hunger_aging > 0.0){
+            // Hunger laesst schneller altern
+            double hunger = 1.0 - a->energy / evo_capacity(w, a);
+            a->age_debt += c->evo_hunger_aging * w->easy * (hunger > 0.0 ? hunger : 0.0);   // im leichten Start aus
+            while(a->age_debt >= 1.0){ a->age++; a->age_debt -= 1.0; }
+        }
         a->since_birth_given++;
     }
 
