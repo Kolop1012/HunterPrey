@@ -166,12 +166,27 @@ double evo_capacity(const evo_world* w, const evo_agent* a){ return w->cfg.evo_c
 static int brain_neurons(const evo_agent* a){ return a->brain.L.hidden * a->brain.L.layers + a->brain.L.memory; }
 
 const char* evo_gene_names[EVO_GENES] = {"size", "muscle", "sight", "threshold", "invest", "fertility", "mutation", "sexual",
-                                         "wiring", "hebb_rate", "hebb_a", "hebb_b", "hebb_c", "hebb_d"};
+                                         "wiring", "hebb_rate", "hebb_a", "hebb_b", "hebb_c", "hebb_d",
+                                         "look_corners", "look_spikes", "look_shade", "pref_corners", "pref_spikes", "pref_shade",
+                                         "tolerance"};
 
 static void genome_values(const evo_genome* g, double* v){
     v[0] = g->size; v[1] = g->muscle; v[2] = g->sight; v[3] = g->threshold; v[4] = g->invest; v[5] = g->fertility;
     v[6] = g->mutation; v[7] = g->sexual ? 1.0 : 0.0; v[8] = g->wiring; v[9] = g->hebb_rate;
     for(int k = 0; k < 4; k++) v[10 + k] = g->hebb[k];
+    for(int k = 0; k < 3; k++){ v[14 + k] = g->look[k]; v[17 + k] = g->pref[k]; }
+    v[20] = g->tolerance;
+}
+
+// Aussehens-Abstand (0 .. sqrt(3)) zwischen einer Vorliebe und einem Aussehen
+static double look_distance(const double* pref, const double* look){
+    double d2 = 0.0;
+    for(int k = 0; k < 3; k++){ double d = pref[k] - look[k]; d2 += d * d; }
+    return sqrt(d2);
+}
+// Beide muessen zustimmen: jeder vergleicht sein bevorzugtes Aussehen mit dem des anderen.
+static bool mates_accept(const evo_genome* a, const evo_genome* b){
+    return look_distance(a->pref, b->look) <= a->tolerance && look_distance(b->pref, a->look) <= b->tolerance;
 }
 
 // Verbindungen = Gewichte ungleich 0. Biases zaehlen nicht als Verbindung (jedes Neuron hat einen).
@@ -195,6 +210,8 @@ static void clamp_genome(evo_genome* g){
     g->wiring = clampd(g->wiring, 0.0, 1.0);
     g->hebb_rate = clampd(g->hebb_rate, 0.0, 1.0);
     for(int k = 0; k < 4; k++) g->hebb[k] = clampd(g->hebb[k], -2.0, 2.0);
+    for(int k = 0; k < 3; k++){ g->look[k] = clampd(g->look[k], 0.0, 1.0); g->pref[k] = clampd(g->pref[k], 0.0, 1.0); }
+    g->tolerance = clampd(g->tolerance, 0.0, 2.0);
 }
 
 static evo_genome default_genome(const evo_world* w, int species, uint64_t* rng){
@@ -212,6 +229,12 @@ static evo_genome default_genome(const evo_world* w, int species, uint64_t* rng)
     g.hebb_rate = c->evo_hebb_start;
     g.hebb[0] = 1.0;   // Start: reine Hebb-Regel "was zusammen feuert, verstaerkt sich"
     g.hebb[1] = g.hebb[2] = g.hebb[3] = 0.0;
+    // Aussehen um die Mitte gestreut; die Vorliebe ist zu Beginn das eigene Aussehen
+    for(int k = 0; k < 3; k++){
+        g.look[k] = clampd(0.5 + c->evo_look_spread * (2.0 * urand(rng) - 1.0), 0.0, 1.0);
+        g.pref[k] = g.look[k];
+    }
+    g.tolerance = c->evo_tolerance_start;
     return g;
 }
 
@@ -227,6 +250,8 @@ static void mutate_genome(evo_genome* g, double sigma, uint64_t* rng){
     if(urand(rng) < sigma) g->sexual = !g->sexual;
     g->wiring += sigma * grand(rng);
     for(int k = 0; k < 4; k++) g->hebb[k] += sigma * grand(rng);
+    for(int k = 0; k < 3; k++){ g->look[k] += sigma * grand(rng); g->pref[k] += sigma * grand(rng); }
+    g->tolerance += sigma * grand(rng);
     clamp_genome(g);
 }
 
@@ -660,6 +685,7 @@ static void sense(const evo_world* w, int i, double* in){
         s[2] = b->vel[0] / vref;
         s[3] = b->vel[1] / vref;
         s[4] = clampd(log(b->g.size / a->g.size), -2.0, 2.0) * 0.5;
+        for(int q = 0; q < 3; q++) s[5 + q] = 2.0 * b->g.look[q] - 1.0;   // Aussehen des Nachbarn
     }
     double* t = in + NN_NEIGHBOURS * EVO_SLOT_VALUES;
     double L = c->border_length;
@@ -736,6 +762,11 @@ static void give_birth(evo_world* w, int ia, int ib){
         g.wiring    = urand(&w->rng) < 0.5 ? a->g.wiring : b->g.wiring;
         g.hebb_rate = urand(&w->rng) < 0.5 ? a->g.hebb_rate : b->g.hebb_rate;
         for(int k = 0; k < 4; k++) g.hebb[k] = urand(&w->rng) < 0.5 ? a->g.hebb[k] : b->g.hebb[k];
+        for(int k = 0; k < 3; k++){
+            g.look[k] = urand(&w->rng) < 0.5 ? a->g.look[k] : b->g.look[k];
+            g.pref[k] = urand(&w->rng) < 0.5 ? a->g.pref[k] : b->g.pref[k];
+        }
+        g.tolerance = urand(&w->rng) < 0.5 ? a->g.tolerance : b->g.tolerance;
         sigma = 0.5 * (a->g.mutation + b->g.mutation);
         // Netze: das geerbte, nicht das im Leben Gelernte. Gleiche Form: jedes Gewicht (und damit jede Verbindung)
         // zufaellig von einem Elternteil.
@@ -811,6 +842,7 @@ static void reproduce(evo_world* w){
                     if(o == i || o >= n || used[o]) continue;
                     evo_agent* b = &w->agents[o];
                     if(b->species != a->species || !b->g.sexual || !fertile(w, b)) continue;
+                    if(!mates_accept(&a->g, &b->g)) continue;   // Partnerwahl: beide muessen das Aussehen akzeptieren
                     double dx = wrap_delta(w, b->pos[0] - a->pos[0]), dy = wrap_delta(w, b->pos[1] - a->pos[1]);
                     double d = sqrt(dx * dx + dy * dy);
                     if(d <= mate_distance(w, a, b) && d < best_d){ best = o; best_d = d; }
@@ -910,7 +942,7 @@ static void immigrate(evo_world* w){
                 g = default_genome(w, s, &w->rng);
             }
             evo_agent* a = spawn(w, s, &g, pick >= 0 ? &brain : NULL, urand(&w->rng) * L, urand(&w->rng) * L,
-                                 w->cfg.evo_start_energy * w->cfg.evo_capacity * g.size, gen);
+                                 w->cfg.evo_immigrant_energy * w->cfg.evo_capacity * g.size, gen);
             nn_free(&brain);
             if(a == NULL) break;
             w->st[s].immigrants++;

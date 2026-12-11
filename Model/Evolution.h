@@ -16,8 +16,8 @@
 #define EVO_HUNTER 0
 #define EVO_PREY   1
 
-// Eingaben je Nachbar-Slot: Naehe-Vektor x/y, Geschwindigkeit x/y, relative Masse
-#define EVO_SLOT_VALUES 5
+// Eingaben je Nachbar-Slot: Naehe-Vektor x/y, Geschwindigkeit x/y, relative Masse, Aussehen (3 Werte)
+#define EVO_SLOT_VALUES 8
 // Anhang: 4 Wand-Abstaende, eigene Geschwindigkeit x/y, eigene Energie, Gras hier,
 // mittlere Grasdichte im Sichtfenster, Richtung zu mehr Gras x/y (rechte minus linke bzw. untere minus obere Haelfte)
 #define EVO_TAIL 11
@@ -36,9 +36,12 @@ typedef struct evo_genome{
     double wiring;      // 0..1: Anteil "Verbindung hinzufuegen" (Rest: entfernen) bei Verbindungs-Mutationen
     double hebb_rate;   // Staerke des Hebb-Lernens (0 = Gewichte bleiben wie geerbt)
     double hebb[4];     // Regel dw = rate * (A*pre*post + B*pre + C*post + D), nur fuer vorhandene Verbindungen
+    double look[3];     // Aussehen 0..1: Ecken (3..8), Zacken (Vieleck -> Stern), Farbton innerhalb der Artfarbe
+    double pref[3];     // bevorzugtes Aussehen eines Partners
+    double tolerance;   // Partner wird akzeptiert, wenn |pref - Aussehen des Partners| <= tolerance (>= 1.74 = jeder)
 } evo_genome;
 
-#define EVO_GENES 14   // Anzahl Gen-Werte in der Statistik (siehe evo_gene_names)
+#define EVO_GENES 21   // Anzahl Gen-Werte in der Statistik (siehe evo_gene_names)
 extern const char* evo_gene_names[EVO_GENES];
 
 typedef struct evo_agent{
