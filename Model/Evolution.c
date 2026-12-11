@@ -250,7 +250,9 @@ static void mutate_brain_evo(evo_world* w, neural_net* net, double mutation, dou
     if(urand(&w->rng) < w->cfg.evo_arch_mutation){
         int H = net->L.hidden, LY = net->L.layers, M = net->L.memory;
         int kind = (int)(urand(&w->rng) * 3.0);
-        int dir = urand(&w->rng) < 0.6 ? 1 : -1;   // etwas oefter wachsen; Neuronen kosten Energie, das bremst
+        // 50/50: eine neue Schicht startet als Identitaet und kostet fast nichts; ein Wachstums-Uebergewicht wuerde die
+        // Schichtzahl ohne Selektion nach oben treiben. Ob groesser lohnt, entscheiden die Energiekosten.
+        int dir = urand(&w->rng) < 0.5 ? 1 : -1;
         if(kind == 0) H = H + dir < 2 ? 2 : H + dir;
         else if(kind == 1) M = M + dir < 1 ? 1 : M + dir;
         else LY = LY + dir < 1 ? 1 : LY + dir;
@@ -1058,7 +1060,7 @@ void evo_update_stats(evo_world* w){
     for(int s = 0; s < 2; s++){
         evo_species_stats* st = &w->st[s];
         double sum[EVO_GENES] = {0};
-        double hid = 0, mem = 0, en = 0, age = 0, dens = 0;
+        double hid = 0, mem = 0, lay = 0, en = 0, age = 0, dens = 0;
         int n = 0;
         for(int i = 0; i < w->count; i++){
             const evo_agent* a = &w->agents[i];
@@ -1068,7 +1070,7 @@ void evo_update_stats(evo_world* w){
             for(int k = 0; k < EVO_GENES; k++) sum[k] += v[k];
             int nw = count_weights(&a->born.L);
             dens += nw > 0 ? (double)a->synapses / (double)nw : 0.0;
-            hid += a->brain.L.hidden; mem += a->brain.L.memory;
+            hid += a->born.L.hidden; mem += a->born.L.memory; lay += a->born.L.layers;
             en += a->energy / evo_capacity(w, a);
             age += (double)a->age;
             n++;
@@ -1078,6 +1080,7 @@ void evo_update_stats(evo_world* w){
         st->mean_density = n > 0 ? dens / n : 0.0;
         st->mean_hidden = n > 0 ? hid / n : 0.0;
         st->mean_memory = n > 0 ? mem / n : 0.0;
+        st->mean_layers = n > 0 ? lay / n : 0.0;
         st->mean_energy = n > 0 ? en / n : 0.0;
         st->mean_age = n > 0 ? age / n : 0.0;
     }
@@ -1105,7 +1108,7 @@ void evo_open_log(evo_world* w, const char* root_dir, unsigned seed){
         const char* p = s == EVO_HUNTER ? "hunter" : "prey";
         fprintf(w->log, ",%s_alive,%s_births,%s_eaten,%s_starved,%s_old,%s_immigrants,%s_survival,%s_baseline", p, p, p, p, p, p, p, p);
         for(int k = 0; k < EVO_GENES; k++) fprintf(w->log, ",%s_%s", p, evo_gene_names[k]);
-        fprintf(w->log, ",%s_hidden,%s_memory,%s_density,%s_energy,%s_age,%s_generation", p, p, p, p, p, p);
+        fprintf(w->log, ",%s_hidden,%s_layers,%s_memory,%s_density,%s_energy,%s_age,%s_generation", p, p, p, p, p, p, p);
     }
     fprintf(w->log, "\n");
     (void)seed;
@@ -1129,7 +1132,7 @@ void evo_epoch_end(evo_world* w, int epoch, double seconds){
         fprintf(w->log, ",%d,%lld,%lld,%lld,%lld,%lld,%.6g,%.6g", st->alive, st->births, st->deaths_eaten, st->deaths_starved,
                 st->deaths_age, st->immigrants, evo_survival(w, s), evo_baseline_survival(w, s));
         for(int k = 0; k < EVO_GENES; k++) fprintf(w->log, ",%.6g", st->mean[k]);
-        fprintf(w->log, ",%.4g,%.4g,%.4g,%.4g,%.6g,%d", st->mean_hidden, st->mean_memory, st->mean_density, st->mean_energy, st->mean_age, st->max_generation);
+        fprintf(w->log, ",%.4g,%.4g,%.4g,%.4g,%.4g,%.6g,%d", st->mean_hidden, st->mean_layers, st->mean_memory, st->mean_density, st->mean_energy, st->mean_age, st->max_generation);
     }
     fprintf(w->log, "\n");
     fflush(w->log);

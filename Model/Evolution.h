@@ -71,7 +71,7 @@ typedef struct evo_species_stats{
     double base_exposure, base_deaths;     // Zufalls-Basislinie (erste evo_baseline_steps)
     double ema_exposure, ema_deaths;       // gleitend ueber evo_survival_window
     double mean[EVO_GENES];                // Gen-Mittel, Reihenfolge wie evo_gene_names
-    double mean_hidden, mean_memory, mean_energy, mean_age;
+    double mean_hidden, mean_memory, mean_layers, mean_energy, mean_age;
     double mean_density;                   // Anteil vorhandener Verbindungen
     int    max_generation;
 } evo_species_stats;

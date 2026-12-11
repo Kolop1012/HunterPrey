@@ -44,6 +44,7 @@ enum {
     EVO_M_SIZE_H, EVO_M_SIZE_P, EVO_M_MUSCLE_H, EVO_M_MUSCLE_P, EVO_M_SIGHT_H, EVO_M_SIGHT_P,
     EVO_M_FERT_H, EVO_M_FERT_P, EVO_M_SEXUAL_H, EVO_M_SEXUAL_P, EVO_M_HEBB_H, EVO_M_HEBB_P,
     EVO_M_DENSITY_H, EVO_M_DENSITY_P, EVO_M_HIDDEN_H, EVO_M_HIDDEN_P, EVO_M_MEMORY_P,
+    EVO_M_LAYERS_H, EVO_M_LAYERS_P, EVO_M_MEMORY_H,
     EVO_M_GRASS, EVO_M_COST, EVO_M_GEN_P, EVO_M_STEP,
     METRIC_COUNT
 };
@@ -94,7 +95,9 @@ static const chart_def evo_charts[] = {
     {L"Gen: fruchtbar nach (Steps)", 2, {{L"Hunter (links)", EVO_M_FERT_H, DASH_HUNTER}, {L"Preys (rechts)", EVO_M_FERT_P, DASH_PREY}}, true, true},
     {L"Sexuell (%)", 2, {{L"Hunter", EVO_M_SEXUAL_H, DASH_HUNTER}, {L"Preys", EVO_M_SEXUAL_P, DASH_PREY}}, false, true},
     {L"Hebb-Staerke", 2, {{L"Hunter", EVO_M_HEBB_H, DASH_HUNTER}, {L"Preys", EVO_M_HEBB_P, DASH_PREY}}, false, true},
-    {L"Netz: Verbindungen (%) / Encoder-Breite", 3, {{L"Verbindungen H (links)", EVO_M_DENSITY_H, DASH_HUNTER}, {L"Verbindungen P (links)", EVO_M_DENSITY_P, DASH_PREY}, {L"Encoder P (rechts)", EVO_M_HIDDEN_P, DASH_PBT}}, true, true},
+    {L"Verbindungen (% der moeglichen)", 2, {{L"Hunter", EVO_M_DENSITY_H, DASH_HUNTER}, {L"Preys", EVO_M_DENSITY_P, DASH_PREY}}, false, true},
+    {L"Netzform Preys", 3, {{L"Encoder-Breite", EVO_M_HIDDEN_P, DASH_ACTOR}, {L"GRU-Breite", EVO_M_MEMORY_P, DASH_PBT}, {L"Schichten", EVO_M_LAYERS_P, DASH_RECORD}}, false, true},
+    {L"Netzform Hunter", 3, {{L"Encoder-Breite", EVO_M_HIDDEN_H, DASH_ACTOR}, {L"GRU-Breite", EVO_M_MEMORY_H, DASH_PBT}, {L"Schichten", EVO_M_LAYERS_H, DASH_RECORD}}, false, true},
     {L"Gras gesamt / Kostenfaktor", 2, {{L"Gras (links)", EVO_M_GRASS, DASH_STEPS}, {L"Kosten x (rechts)", EVO_M_COST, DASH_RECORD}}, true, true},
 };
 #define EVO_CHART_COUNT ((int)(sizeof(evo_charts) / sizeof(evo_charts[0])))
@@ -803,6 +806,9 @@ void dashboard_record_evo_epoch(const evo_world* w, int epoch, double seconds, b
     metric_history[EVO_M_HIDDEN_H][i] = h->mean_hidden;
     metric_history[EVO_M_HIDDEN_P][i] = p->mean_hidden;
     metric_history[EVO_M_MEMORY_P][i] = p->mean_memory;
+    metric_history[EVO_M_MEMORY_H][i] = h->mean_memory;
+    metric_history[EVO_M_LAYERS_P][i] = p->mean_layers;
+    metric_history[EVO_M_LAYERS_H][i] = h->mean_layers;
     double grass = 0.0;
     for(int k = 0; k < w->grid * w->grid; k++) grass += w->grass[k];
     metric_history[EVO_M_GRASS][i] = grass;

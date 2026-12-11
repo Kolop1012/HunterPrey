@@ -45,6 +45,20 @@ hat ein eigenes Netz; gelernt wird nur ueber Geburt, Mutation und Tod.
 Grundwerte fuer Geschwindigkeit, Wendigkeit und Sicht sind die normalen Parameter (`max_speed_*`, `*_agility`,
 `sight_radius`, `hunter_sight_factor`).
 
+**Wie die Geschwindigkeiten aus der Konfiguration wirken:** `max_speed_hunter` / `max_speed_prey` sind die
+Grundtempi je Art. Das tatsaechliche Hoechsttempo eines Agenten ist Grundtempo x (0.5 + Muskel) x Masse^0.25,
+also bei Startgenen (Muskel 0.5, Masse 1) genau der eingestellte Wert, und je nach Genen etwa 0.4- bis 2.2-mal so
+viel. Die Bewegungskosten sind auf das Grundtempo der eigenen Art normiert: Vollgas mit Startgenen kostet beide
+Arten gleich viel, egal wie hoch das Grundtempo eingestellt ist. Entscheidend fuer die Evolution ist deshalb das
+**Verhaeltnis** der beiden Grundtempi (wer laeuft wem davon) und wie weit ein Agent je Step kommt (Tempo x `dt`
+im Verhaeltnis zu Sichtweite, Fressdistanz und Weltgroesse). Agility ist genauso der Grundwert, den Muskel
+(x (1.5 - Muskel)) und Masse (x Masse^-0.25) veraendern.
+
+**Netzform als Erbgut:** Encoder-Breite, Zahl der Schichten und GRU-Breite gehoeren zum geerbten Netz und mutieren
+mit `evo_arch_mutation` je Geburt um +-1 (Wachsen und Schrumpfen gleich wahrscheinlich; eine neue Schicht startet
+als Identitaet, das Verhalten bleibt). Ob groessere Netze lohnen, entscheiden die Kosten je Neuron und Verbindung.
+Mittelwerte stehen im Fenster, im Dashboard (Netzform je Art) und im Log.
+
 ## Verbindungen und Mutation des Netzes
 
 - Eine **Verbindung** ist ein Gewicht ungleich 0; fehlende Verbindungen sind genau 0 (Biases zaehlen nicht, jedes
