@@ -641,3 +641,76 @@ const wchar_t* cfg_param_help(const char* key){
     for(size_t i = 0; i < sizeof(cfg_help) / sizeof(cfg_help[0]); i++) if(strcmp(cfg_help[i].key, key) == 0) return cfg_help[i].text;
     return NULL;
 }
+
+
+// ===== Kategorien im Startfenster =====
+// Reihenfolge und Gruppierung der Felder je Modus: Ueberschrift + Schluessel (durch Leerzeichen getrennt), in der
+// Reihenfolge, in der sie erscheinen. Sichtbare Parameter, die hier fehlen, landen unter "Sonstiges".
+
+typedef struct { const wchar_t* title; const char* keys; } cfg_group;
+
+static const cfg_group cfg_groups_rl[] = {
+    {L"Ablauf", "evo_mode epochs render_start_epoch start_steps_per_epoch max_steps_per_epoch step_ramp_epochs save_every_epochs"},
+    {L"Welt & Physik", "border_length dt body_radius eat_tolerance max_speed_hunter max_speed_prey hunter_agility prey_agility sight_radius hunter_sight_factor"},
+    {L"Agenten & Population", "count_agents hunter_count agent_input_cap everything_mode prey_split_steps hunter_max hunter_birth_catches hunter_starve_factor hunter_starve_ramp hunter_starve_penalty"},
+    {L"Regeln", "rule_height_map hill_count hill_slowdown rule_energy energy_dash_factor energy_drain energy_regen rule_cave cave_count cave_radius rule_hive_mind rule_sexual_reproduction crossover_mix"},
+    {L"Rewards", "catch_reward step_reward hunter_team_reward catch_team_share rarity_bonus first_contact_bonus assist_bonus assist_cap wall_penalty shaping_reward prey_offspring_bonus"},
+    {L"Netz", "nn_hidden nn_layers nn_memory output_init_scale action_repeat sticky_slots role_shared_nets"},
+    {L"Netz-Wachstum", "grow_every_epochs grow_on_plateau grow_hidden_step grow_memory_step grow_max_hidden grow_max_memory grow_max_layers"},
+    {L"Lernen (Policy-Gradient)", "actor_lr rl_gamma rl_n_step bptt_steps gae_lambda action_std adam_batch adam_beta1 adam_beta2 adam_eps grad_clip advantage_clip advantage_ema action_z_clip direction_reg"},
+    {L"Critic & PPO", "use_critic critic_hidden critic_memory critic_norm_rate critic_huber ppo ppo_rollout ppo_batch ppo_minibatches ppo_epochs ppo_clip"},
+    {L"Sippen & PBT", "sippen_min_agents hunter_sippen_min stichproben_groesse merz_faktor mutation_strength pbt_perturb pbt_init_spread pbt_architecture arch_mutation_prob hof_epoch_probability pop_size pop_every pop_fraction"},
+    {L"Fortschritts-Test (Anker)", "anchor_eval_every anchor_eval_steps plateau_window plateau_min_gain"},
+};
+
+static const cfg_group cfg_groups_evo[] = {
+    {L"Ablauf", "evo_mode epochs evo_epoch_steps evo_reset_epochs render_start_epoch save_every_epochs"},
+    {L"Welt & Physik", "border_length dt body_radius eat_tolerance max_speed_hunter max_speed_prey hunter_agility prey_agility sight_radius hunter_sight_factor"},
+    {L"Gras", "evo_grid evo_grass_max evo_grass_growth evo_grass_seed evo_noise_scale evo_noise_octaves evo_speck_amount evo_fertile_threshold evo_shift_rate evo_shift_diffusion"},
+    {L"Energie & Kosten", "evo_capacity evo_start_energy evo_cost_base evo_cost_move evo_cost_turn evo_cost_sight evo_cost_neuron evo_cost_synapse evo_max_age"},
+    {L"Fressen", "evo_graze_rate evo_graze_efficiency evo_catch_efficiency evo_body_value evo_predation_size_ratio"},
+    {L"Population", "evo_start_prey evo_start_hunters evo_max_agents evo_hunter_share evo_min_prey evo_min_hunters"},
+    {L"Fortpflanzung", "evo_birth_overhead evo_min_birth_energy"},
+    {L"Gene (Startwerte)", "evo_mutation_start evo_sexual_start evo_threshold_start evo_invest_start evo_fertility_prey evo_fertility_hunter evo_wiring_start evo_hebb_start"},
+    {L"Gehirn (Startform)", "nn_hidden nn_layers nn_memory evo_connect_start evo_init_scale evo_action_noise"},
+    {L"Mutation & Lernen im Leben", "evo_weight_mutations evo_weight_sigma evo_struct_mutations evo_arch_mutation evo_hebb_mut evo_hebb_clip"},
+    {L"Leichter Start", "evo_baseline_steps evo_easy_target evo_easy_cost_factor evo_easy_grass_factor evo_easy_max_steps evo_easy_ramp_steps evo_survival_window"},
+};
+
+int cfg_layout_items(bool evo, cfg_layout_item* out, int max){
+    const cfg_group* groups = evo ? cfg_groups_evo : cfg_groups_rl;
+    int group_count = evo ? (int)(sizeof(cfg_groups_evo) / sizeof(cfg_groups_evo[0])) : (int)(sizeof(cfg_groups_rl) / sizeof(cfg_groups_rl[0]));
+    int n = 0;
+    int count = cfg_param_count();
+    bool* used = calloc((size_t)count, sizeof(bool));
+    for(int g = 0; g < group_count; g++){
+        if(n < max){ out[n].param = -1; out[n].header = groups[g].title; n++; }
+        const char* k = groups[g].keys;
+        while(*k){
+            while(*k == ' ') k++;
+            const char* e = k;
+            while(*e && *e != ' ') e++;
+            if(e > k){
+                char key[64];
+                size_t len = (size_t)(e - k) < sizeof(key) - 1 ? (size_t)(e - k) : sizeof(key) - 1;
+                memcpy(key, k, len);
+                key[len] = '\0';
+                for(int i = 0; i < count; i++){
+                    if(strcmp(cfg_param_at(i)->key, key) == 0 && cfg_param_visible(cfg_param_at(i), evo) && !used[i] && n < max){
+                        out[n].param = i; out[n].header = NULL; n++; used[i] = true;
+                        break;
+                    }
+                }
+            }
+            k = e;
+        }
+    }
+    bool header_done = false;
+    for(int i = 0; i < count; i++){
+        if(used[i] || !cfg_param_visible(cfg_param_at(i), evo)) continue;
+        if(!header_done && n < max){ out[n].param = -1; out[n].header = L"Sonstiges"; n++; header_done = true; }
+        if(n < max){ out[n].param = i; out[n].header = NULL; n++; }
+    }
+    free(used);
+    return n;
+}
