@@ -212,3 +212,18 @@ statt ~0.4 mit Waenden): ohne Ecken zaehlt Weglaufen.
 
 Rechenzeit: etwa 2.5 bis 3.5 s je Epoche (2000 Steps) bei 400-600 Agenten.
 Headless: `evo_check preset=presets/Oekosystem.cfg epochs=150 log`.
+
+## Preset "Weideflecken" (Zwischenstand)
+
+`presets/Weideflecken.cfg`: wenige dichte Grasflecken (Raster 100 auf Welt 1000, Kontrast 3, normiert),
+Grasen nur langsam (0.8), Bewegung teuer. Ein Lauf (83 Epochen, Seed 7): ab der normalen Phase sind die Preys
+futterbegrenzt (mehr verhungert als gefressen), ihr Tempo faellt von ~90 % auf 27-35 %, das Gras wird abgeweidet.
+Offen: die Hunter brechen in der normalen Phase von 180 auf 5 ein (rennen weiter mit Vollgas, was sich gegen
+kleine, energiearme Preys nicht mehr lohnt). Ausserdem erreichen die Preys zeitweise die Platzgrenze.
+
+Gelernt beim Abstimmen:
+- "Kind braucht mind." 0.5-0.7 mit Verlust 0.3 und Investition 0.4 macht Geburten unmoeglich (0.4 x 0.7 = 0.28
+  < 0.5); nur Mutationen mit sehr hoher Investition kaemen durch.
+- Sind die Hunter in allem ueberlegen (schneller, wendiger, weitsichtiger), begrenzt nur die Platzgrenze sie;
+  dann zaehlt Ueberleben statt Fortpflanzung.
+- Ist Gras reichlich, begrenzt die Platzgrenze die Preys statt das Futter, und Herumlaufen bleibt billig.
