@@ -83,11 +83,19 @@ Grundwerte fuer Geschwindigkeit, Wendigkeit und Sicht sind die normalen Paramete
   Zuwanderer (unter `evo_min_prey` / `evo_min_hunters`) haben eine eigene Reserve: mutierte Kopie eines
   Lebenden, sonst ein Zufallsagent.
 
-## Sinne (170 Inputs)
+## Sinne (171 Inputs)
 
 32 Nachbar-Slots wie im RL-Modus (Hunter: 27 Preys + 5 Hunter, Preys: 5 Hunter + 27 Preys), je 5 Werte:
 Naehe-Vektor x/y, Geschwindigkeit x/y, relative Masse (log). Dazu 4 Wand-Abstaende, eigene Geschwindigkeit,
-eigene Energie, Gras unter sich und Gras-Gefaelle x/y.
+eigene Energie und drei Gras-Sinne (beide Arten, Hunter koennen so an Weideflaechen lauern):
+
+- Gras unter sich (0..1 von `evo_grass_max`)
+- mittlere Grasdichte im Sichtfenster: Quadrat um die eigene Zelle mit halber Kantenlaenge = eigene Sichtweite
+  (Sicht-Gen), also passend zum Sichtkreis
+- Richtung zu mehr Gras: rechte minus linke Haelfte des Fensters, untere minus obere Haelfte
+
+Die Fenster-Mittel kommen aus einer Summen-Tabelle des Grases, die jeden Step neu gebaut wird: jede Abfrage
+kostet gleich viel, egal wie weit ein Agent sieht.
 
 ## Leichter Start
 

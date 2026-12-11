@@ -426,6 +426,7 @@ evo_world* evo_create(const sim_config* cfg, unsigned seed){
     w->fertility = calloc(cells, sizeof(double));
     w->zshift = calloc(cells, sizeof(double));
     w->zshift_tmp = calloc(cells, sizeof(double));
+    w->grass_sat = calloc((size_t)(w->grid + 1) * (size_t)(w->grid + 1), sizeof(double));
     w->inputs = calloc((size_t)w->slots * EVO_INPUT, sizeof(double));
     // Raumgitter: Zellen so gross wie die kleinere Grund-Sichtweite
     double sight = cfg->sight_radius * (cfg->hunter_sight_factor < 1.0 ? cfg->hunter_sight_factor : 1.0);
@@ -437,7 +438,7 @@ evo_world* evo_create(const sim_config* cfg, unsigned seed){
     w->cell_start = calloc((size_t)w->sgrid * (size_t)w->sgrid + 1, sizeof(int));
     w->cell_items = calloc((size_t)w->slots, sizeof(int));
     w->agent_cell = calloc((size_t)w->slots, sizeof(int));
-    if(!w->agents || !w->grass || !w->fertility || !w->zshift || !w->zshift_tmp || !w->inputs || !w->cell_start || !w->cell_items || !w->agent_cell){
+    if(!w->agents || !w->grass || !w->grass_sat || !w->fertility || !w->zshift || !w->zshift_tmp || !w->inputs || !w->cell_start || !w->cell_items || !w->agent_cell){
         evo_destroy(w);
         return NULL;
     }
@@ -464,6 +465,7 @@ void evo_destroy(evo_world* w){
         }
     }
     if(w->log) fclose(w->log);
+    free(w->grass_sat);
     free(w->agents); free(w->grass); free(w->fertility); free(w->zshift); free(w->zshift_tmp); free(w->inputs);
     free(w->cell_start); free(w->cell_items); free(w->agent_cell);
     free(w);
@@ -498,6 +500,32 @@ static void build_grid(evo_world* w){
 }
 
 // ===== Sinne =====
+
+// Summen-Tabelle: sat[(y)*(G+1)+x] = Gras aller Zellen mit cx < x und cy < y.
+static void build_grass_sat(evo_world* w){
+    int G = w->grid, S = G + 1;
+    for(int x = 0; x <= G; x++) w->grass_sat[x] = 0.0;
+    for(int y = 1; y <= G; y++){
+        double row = 0.0;
+        w->grass_sat[y * S] = 0.0;
+        for(int x = 1; x <= G; x++){
+            row += w->grass[(y - 1) * G + (x - 1)];
+            w->grass_sat[y * S + x] = w->grass_sat[(y - 1) * S + x] + row;
+        }
+    }
+}
+
+// Mittleres Gras (0..1 von evo_grass_max) in den Zellen [x0, x1) x [y0, y1); leeres Fenster = 0.
+static double grass_box(const evo_world* w, int x0, int y0, int x1, int y1){
+    int G = w->grid, S = G + 1;
+    x0 = x0 < 0 ? 0 : (x0 > G ? G : x0); x1 = x1 < 0 ? 0 : (x1 > G ? G : x1);
+    y0 = y0 < 0 ? 0 : (y0 > G ? G : y0); y1 = y1 < 0 ? 0 : (y1 > G ? G : y1);
+    int n = (x1 - x0) * (y1 - y0);
+    if(n <= 0) return 0.0;
+    double sum = w->grass_sat[y1 * S + x1] - w->grass_sat[y0 * S + x1] - w->grass_sat[y1 * S + x0] + w->grass_sat[y0 * S + x0];
+    double gm = w->cfg.evo_grass_max > 1e-12 ? w->cfg.evo_grass_max : 1.0;
+    return sum / ((double)n * gm);
+}
 
 static void insert_nearest(int* idx, double* dist, int n, int who, double d){
     if(d >= dist[n - 1]) return;
@@ -579,10 +607,13 @@ static void sense(const evo_world* w, int i, double* in){
     gx = gx < 0 ? 0 : (gx >= G ? G - 1 : gx);
     gy = gy < 0 ? 0 : (gy >= G ? G - 1 : gy);
     t[7] = w->grass[gy * G + gx] / gm;
-    int xl = gx > 0 ? gx - 1 : gx, xr = gx < G - 1 ? gx + 1 : gx;
-    int yl = gy > 0 ? gy - 1 : gy, yr = gy < G - 1 ? gy + 1 : gy;
-    t[8] = (w->grass[gy * G + xr] - w->grass[gy * G + xl]) / gm;
-    t[9] = (w->grass[yr * G + gx] - w->grass[yl * G + gx]) / gm;
+    // Sichtfenster: Quadrat mit halber Kantenlaenge = Sichtweite (in Zellen), mindestens die Nachbarzellen
+    int rc = (int)ceil(sight / L * G);
+    if(rc < 1) rc = 1;
+    int x0 = gx - rc, x1 = gx + rc + 1, y0 = gy - rc, y1 = gy + rc + 1;
+    t[8] = grass_box(w, x0, y0, x1, y1);
+    t[9] = grass_box(w, gx + 1, y0, x1, y1) - grass_box(w, x0, y0, gx, y1);   // rechts minus links
+    t[10] = grass_box(w, x0, gy + 1, x1, y1) - grass_box(w, x0, y0, x1, gy);  // unten minus oben
 }
 
 // ===== Fortpflanzung =====
@@ -877,6 +908,7 @@ void evo_step(evo_world* w){
     const sim_config* c = &w->cfg;
     w->step++;
     build_grid(w);
+    build_grass_sat(w);
     double cf = cost_factor(w);
 
     // Sinne + Netz
