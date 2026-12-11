@@ -5,6 +5,14 @@ dieses Modus (plus Welt, Grund-Koerperwerte, Startform der Netze) und startet mi
 Welt (`Model/Evolution.c`, Fenster `View/ViewEvo.c`). Kein Backprop, kein Dashboard, keine Checkpoints. Jeder Agent
 hat ein eigenes Netz; gelernt wird nur ueber Geburt, Mutation und Tod.
 
+## Welt ohne Waende
+
+`evo_wrap` (Standard: an, "Welt & Physik"): wer an einer Seite hinauslaeuft, kommt gegenueber wieder herein
+(Torus). Es gibt keine Ecken, in denen schwache, fehlmutierte Preys haengen bleiben und Hunter nur warten muessen.
+Alles laeuft ueber den Rand: Abstaende (kuerzester Weg), Nachbarsuche, Fressen und Paarung, Gras-Fenster, die
+Glaettung der Gras-Wanderung und das Rauschen selbst (kachelbar; die Fleckenzahl je Seite wird dafuer auf eine
+ganze Zahl gerundet). Die vier Wand-Inputs stehen dann konstant auf "weit weg". Aus = feste Waende wie bisher.
+
 ## Energie: die einzige Waehrung
 
 - **Gras** ist die einzige Energiequelle. Raster `evo_grid` x `evo_grid`. Fruchtbarkeit je Zelle = 3D-Value-Noise
@@ -148,3 +156,33 @@ Mit Verbindungen und Hebb-Genen (Standardwerte, 240 000 Steps, ein Seed): die Pr
 deutliche Plastizitaet (rate ~0.03) mit eigener Regel (A 0.73, C -0.86: Verbindungen zu sehr aktiven Neuronen
 werden schwaecher, ein selbststabilisierendes Hebb-Lernen), mehr Verbindungen (Verdrahtungs-Gen ~0.95, Dichte
 30 % -> ~40 %) und groessere Netze (11 x 10). Die Hunter blieben nahe an der reinen Hebb-Regel mit kleiner rate.
+
+## Preset "Oekosystem"
+
+`presets/Oekosystem.cfg` ist ein getestetes Startpreset, bei dem sich beide Arten ohne Zuwanderung halten
+(je 110 bis 150 Epochen a 2000 Steps, 2 Seeds, normale Phase ab Epoche 40):
+
+| | Seed 7 | Seed 2 |
+|---|---|---|
+| Hunter (min..max, Mittel) | 9..210, 100 | 32..210, 175 |
+| Preys | 29..540, 386 | 100..471, 334 |
+| Hunter-Geburten / Zuwanderer | 9596 / 0 | 12656 / 0 |
+| Preys gefressen / verhungert | 67737 / 36093 | 73597 / 25461 |
+| Hunter-Generationen | 143 | 153 |
+
+Was den Unterschied macht (gegenueber Presets, in denen Hunter nur von Zuwanderung leben):
+- **Fortpflanzung muss moeglich sein:** 20 Start-Hunter, alle ungeschlechtlich (`evo_sexual_start=0`), Mutation
+  0.03 (das Gen "sexuell" kippt seltener), Fress-/Paarungsreichweite 6. Mit 2-3 sexuellen Huntern in einer grossen
+  Welt finden sie nie einen Partner; sterile Hunter leben laenger, weil sie keine Energie in Kinder stecken, und
+  die Zuwanderung kopiert genau diese Lebenden. Ergebnis: eine Population aus sterilen Huntern am Minimum.
+- **Bewegung je Step < Fressreichweite:** `dt=0.002` (1.2 Einheiten je Step bei Tempo 600) statt 0.005 (3 Einheiten).
+- **Genug Gras:** Schwelle 0.4, Gras-Energie 5, Wachstum 0.005; Raster 40 bei Kantenlaenge 400.
+- **Beute lohnt sich:** `evo_body_value=3`, `evo_catch_efficiency=1`, Hunter fressen Beute bis 2x eigene Masse.
+- **Platz:** 600 Agenten, Hunter hoechstens 35 % (210, die Grenze wird zeitweise erreicht).
+
+Ohne Waende (Preset-Standard, 110 Epochen, Seed 7): Hunter 2..210 (Mittel 89) mit 10424 Geburten und 1
+Zuwanderer, Preys 26..531, 107324 gefressen gegen 18967 verhungert. Preys werden zu Sprintern (Muskel-Gen 0.94
+statt ~0.4 mit Waenden): ohne Ecken zaehlt Weglaufen.
+
+Rechenzeit: etwa 2.5 bis 3.5 s je Epoche (2000 Steps) bei 400-600 Agenten.
+Headless: `evo_check preset=presets/Oekosystem.cfg epochs=150 log`.

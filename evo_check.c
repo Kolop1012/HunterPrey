@@ -1,5 +1,5 @@
 // Headless-Test des Evolutions-Modus: baut eine evo_world und laesst sie laufen.
-// Aufruf: evo_check epochs=N seed=N log key=value ...  (jeder Registry-Schluessel)
+// Aufruf: evo_check preset=datei.cfg epochs=N seed=N log key=value ...  (jeder Registry-Schluessel; spaetere Argumente gewinnen)
 // Bauen: gcc -O3 -fopenmp evo_check.c Model/Evolution.c Model/NeuralLogic.c Model/Config.c -o evo_check -lm
 #include <omp.h>
 #include <stdio.h>
@@ -19,6 +19,11 @@ int main(int argc, char** argv){
     for(int i = 1; i < argc; i++){
         if(strncmp(argv[i], "seed=", 5) == 0){ seed = (unsigned)atoi(argv[i] + 5); continue; }
         if(strcmp(argv[i], "log") == 0){ log = true; continue; }
+        if(strncmp(argv[i], "preset=", 7) == 0){
+            if(!cfg_load_file(&cfg, argv[i] + 7)) printf("Preset nicht lesbar: %s\n", argv[i] + 7);
+            cfg.evo_mode = true;
+            continue;
+        }
         const char* eq = strchr(argv[i], '=');
         if(eq == NULL) continue;
         char key[64];
