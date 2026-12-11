@@ -5,6 +5,7 @@
 #include "../Model/Config.h"
 #include "../Model/Simulation.h"
 #include "../Model/Persistence.h"
+#include "../Model/Evolution.h"
 #include "../View/View.h"
 #include "App.h"
 
@@ -19,6 +20,22 @@ int main(void){
 
     unsigned seed = (unsigned)time(NULL);
     srand(seed);
+
+    // Evolutions-Modus: eigene Welt, eigenes Fenster, kein Dashboard/Backprop
+    if(cfg.evo_mode){
+        app.evo = evo_create(&cfg, seed);
+        if(app.evo == NULL){
+            printf("Evolutions-Welt konnte nicht angelegt werden\n");
+            return 1;
+        }
+        app.render_running = true;
+        evo_open_log(app.evo, PERSIST_DIR, seed);
+        printf("Evolutions-Modus: %d Hunter, %d Preys, Welt %g, Gras %dx%d\n", cfg.evo_start_hunters, cfg.evo_start_prey,
+               cfg.border_length, cfg.evo_grid, cfg.evo_grid);
+        app_run_evo();
+        evo_destroy(app.evo);
+        return 0;
+    }
 
     app.a = arena_create(&cfg);
     if(app.a == NULL){

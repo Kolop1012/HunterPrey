@@ -141,7 +141,7 @@ PPO is worse for both roles and slower; it stays available but is off by default
 
 - **Start values:** each tribe draws every hyperparameter log-uniformly from [value / `pbt_init_spread`, value x `pbt_init_spread`] around the "(PBT-Start)" value of the config (spread 2 by default). Values near 1 (gamma, Adam betas) are drawn and mutated on the scale of 1 - value.
 - **Explore:** after a copy, every hyperparameter of the copy is multiplied or divided by `pbt_perturb` (1.25). Integers (n-step, BPTT window, batch) move by at least 1. Every copy additionally gets uniform weight noise of its tribe's `mutation_strength` (identical tribes add nothing to the search).
-- **Bounds:** learning rate 1e-6..0.1, beta1 0..0.999, beta2 0.9..0.99999, gamma 0.5..0.9999, std 0.01..1, grad clip 0.1..100, advantage EMA 1e-5..0.1, z-clip 0.5..10, mutation 1e-5..0.1, batch 8..512, GAE window 1..`PBT_N_STEP_MAX` (128), lambda 0..0.999, BPTT 1..`PBT_BPTT_MAX` (32).
+- **Bounds:** learning rate 1e-6..0.1, beta1 0..0.999, beta2 0.9..0.99999, gamma 0.5..0.9999, std 0.01..1, grad clip >= 0.1, advantage EMA 1e-5..1, z-clip >= 0.5, mutation 1e-5..10, batch >= 8, lambda 0..0.999. GAE and BPTT windows take any configured value; mutation alone does not push them above 128 / 32.
 - `pbt_log.csv` in the session folder lists the hyperparameters of all tribes of a group after each generation with replacements.
 
 ## Reshaping (Net2Net)
@@ -151,7 +151,7 @@ PPO is worse for both roles and slower; it stays available but is off by default
 - **Wider** (encoder or GRU, Net2WiderNet): every new unit is a copy of a random existing unit; the outgoing weights of the original are split between original and copies with random shares that sum to 1. Exact: the grown network computes the same function, but the copies get different gradients and drift apart. Because of the residual paths a new encoder unit is the same copy in all encoder layers.
 - **Deeper:** a new residual layer is appended with W = 0, b = 0, i.e. exactly the identity; it still gets gradients and starts to learn.
 - **Narrower / shallower / smaller GRU:** the units with the smallest outgoing weights, or the residual layer with the smallest weights, are dropped. This changes the network a little; evolution decides whether that was a good idea.
-- Limits: `grow_max_hidden` (<= 64), `NN_MAX_LAYERS` (5), `grow_max_memory` (<= 64), minimum width 2, 1 layer, GRU 1. In Everything-Mode the encoder is as wide as the input and only depth and GRU change.
+- Limits: `grow_max_hidden`, `grow_max_layers`, `grow_max_memory` (set freely; `NN_MAX_*` are only sanity bounds), minimum width 2, 1 layer, GRU 1. In Everything-Mode the encoder is as wide as the input and only depth and GRU change.
 
 ## Anchors, plateau and growth
 

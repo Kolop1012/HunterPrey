@@ -1,0 +1,144 @@
+#ifndef EVOLUTION_H
+#define EVOLUTION_H
+
+// Evolutions-Modus: eine eigene Welt ohne Backpropagation. Jeder Agent hat ein Genom (Koerper, Fortpflanzung,
+// Mutation) und ein eigenes Netz (Gewichte + Form werden vererbt). Energie ist die einzige Waehrung: sie entsteht
+// nur im Gras, Preys grasen, Hunter fressen Preys, alles andere kostet. Fitness = Nachkommen.
+// Fester Ablauf je Step: Sinne + Netz (parallel) -> Bewegung + Kosten (parallel) -> Grasen, Fressen, Tod,
+// Fortpflanzung, Zuwanderung, Graswachstum (seriell). Kein GUI-Code hier.
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "Config.h"
+#include "NeuralLogic.h"
+
+#define EVO_HUNTER 0
+#define EVO_PREY   1
+
+// Eingaben je Nachbar-Slot: Naehe-Vektor x/y, Geschwindigkeit x/y, relative Masse
+#define EVO_SLOT_VALUES 5
+// Anhang: 4 Wand-Abstaende, eigene Geschwindigkeit x/y, eigene Energie, Gras hier, Gras-Gefaelle x/y
+#define EVO_TAIL 10
+#define EVO_INPUT (NN_NEIGHBOURS * EVO_SLOT_VALUES + EVO_TAIL)
+
+// Gene. Die Abwaegungen (Kosten, Geschwindigkeit, Wendigkeit) sind fest verdrahtet, siehe evo_body_*() in Evolution.c.
+typedef struct evo_genome{
+    double size;        // Masse (1 = Grundgroesse): mehr Speicher, schneller, aber traeger und teurer
+    double muscle;      // 0..1: Muskelbudget Hoechstgeschwindigkeit (1) gegen Wendigkeit (0)
+    double sight;       // x Grund-Sichtweite, Kosten ~ sight^2
+    double threshold;   // fruchtbar ab diesem Anteil der Kapazitaet
+    double invest;      // Anteil der eigenen Energie fuers Kind
+    double fertility;   // Steps seit Geburt bzw. letzter Fortpflanzung, bis man wieder fruchtbar ist
+    double mutation;    // eigene Mutationsstaerke (vererbt und selbst mutiert)
+    bool   sexual;      // true: nur mit Partner (beide sexuell, fruchtbar, in Fressreichweite); false: Teilung
+    double wiring;      // 0..1: Anteil "Verbindung hinzufuegen" (Rest: entfernen) bei Verbindungs-Mutationen
+    double hebb_rate;   // Staerke des Hebb-Lernens (0 = Gewichte bleiben wie geerbt)
+    double hebb[4];     // Regel dw = rate * (A*pre*post + B*pre + C*post + D), nur fuer vorhandene Verbindungen
+} evo_genome;
+
+#define EVO_GENES 14   // Anzahl Gen-Werte in der Statistik (siehe evo_gene_names)
+extern const char* evo_gene_names[EVO_GENES];
+
+typedef struct evo_agent{
+    bool       alive;
+    int        species;          // EVO_HUNTER / EVO_PREY
+    double     pos[2], vel[2];
+    double     energy;
+    long long  age;
+    long long  since_birth_given;  // Steps seit der letzten eigenen Fortpflanzung (bzw. seit Geburt)
+    evo_genome g;
+    neural_net brain;            // das Netz, mit dem der Agent handelt (aendert sich durch Hebb-Lernen)
+    neural_net born;             // das geerbte Netz; Kinder erben dieses, nicht das Gelernte (Darwin, nicht Lamarck)
+    double*    h;                // GRU-Zustand (brain.L.memory Werte)
+    double*    h_next;
+    int        h_cap;
+    int        synapses;         // vorhandene Verbindungen (Gewichte != 0) im geerbten Netz
+    double     wish[2];          // Netz-Ausgabe dieses Steps
+    uint64_t   rng;
+    int        generation;
+    int        children;
+    long long  id;
+} evo_agent;
+
+typedef enum { EVO_PHASE_BASELINE, EVO_PHASE_EASY, EVO_PHASE_RAMP, EVO_PHASE_NORMAL } evo_phase;
+
+typedef struct evo_species_stats{
+    int    alive;
+    long long births, deaths_eaten, deaths_starved, deaths_age, immigrants;
+    // Ueberlebensdauer = Lebens-Steps / Todesfaelle (Sterberate-Schaetzung, zaehlt Lebende mit)
+    double base_exposure, base_deaths;     // Zufalls-Basislinie (erste evo_baseline_steps)
+    double ema_exposure, ema_deaths;       // gleitend ueber evo_survival_window
+    double mean[EVO_GENES];                // Gen-Mittel, Reihenfolge wie evo_gene_names
+    double mean_hidden, mean_memory, mean_energy, mean_age;
+    double mean_density;                   // Anteil vorhandener Verbindungen
+    int    max_generation;
+} evo_species_stats;
+
+typedef struct evo_world{
+    sim_config cfg;
+    int        max_agents;           // Geburten-Grenze (lebende Agenten)
+    int        slots;                // Array-Groesse = max_agents + Reserve fuer Zuwanderer
+    evo_agent* agents;
+    int        count;                // hoechster benutzter Index + 1
+    long long  step;
+    long long  next_id;
+    uint64_t   rng;
+
+    // Gras
+    int        grid;
+    double*    grass;                // aktuelle Energie je Zelle
+    double*    fertility;            // 0..1, aus dem Rauschen
+    double*    zshift;               // Verschiebung des Rauschens je Zelle (waechst beim Abgrasen)
+    double*    zshift_tmp;
+    double     noise_seed;
+
+    // Raumgitter fuer die Nachbarsuche
+    int        sgrid;
+    double     scell;
+    int*       cell_start;
+    int*       cell_items;
+    int*       agent_cell;
+
+    double*    inputs;               // [max_agents * EVO_INPUT]
+
+    evo_phase  phase;
+    long long  phase_since;
+    double     easy;                 // 0 = voll leicht, 1 = normal (Uebergang)
+    evo_species_stats st[2];
+    double     auto_start[CFG_AUTO_MAX];
+
+    // Verlauf fuer die Anzeige: alle EVO_HIST_EVERY Steps die Populationen
+    #define EVO_HIST_MAX 2000
+    #define EVO_HIST_EVERY 100
+    int        hist_count;
+    float      hist_pop[2][EVO_HIST_MAX];
+
+    FILE*      log;
+    char       session_dir[512];
+} evo_world;
+
+evo_world* evo_create(const sim_config* cfg, unsigned seed);
+void       evo_destroy(evo_world* w);
+void       evo_step(evo_world* w);
+// Epochenbeginn: Automatisierungen anwenden, bei evo_reset_epochs Welt neu aufsetzen.
+void       evo_epoch_begin(evo_world* w, int epoch);
+// Epochenende: Statistik ausrechnen, CSV-Zeile schreiben.
+void       evo_epoch_end(evo_world* w, int epoch, double seconds);
+void       evo_update_stats(evo_world* w);
+void       evo_open_log(evo_world* w, const char* root_dir, unsigned seed);
+const char* evo_phase_name(evo_phase p);
+
+// Abgeleitete Koerperwerte (feste Abwaegungen)
+double evo_mass(const evo_agent* a);
+double evo_radius(const evo_world* w, const evo_agent* a);
+double evo_top_speed(const evo_world* w, const evo_agent* a);
+double evo_agility(const evo_world* w, const evo_agent* a);
+double evo_sight(const evo_world* w, const evo_agent* a);
+double evo_capacity(const evo_world* w, const evo_agent* a);
+// Ueberlebensdauer (Steps) einer Art: gleitend bzw. Basislinie
+double evo_survival(const evo_world* w, int species);
+double evo_baseline_survival(const evo_world* w, int species);
+double evo_fertility_at(const evo_world* w, int cx, int cy);
+
+#endif

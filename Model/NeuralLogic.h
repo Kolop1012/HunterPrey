@@ -78,6 +78,15 @@ void mutate_brain(neural_net* brain, double strength);
 void copy_brain(neural_net* dest, const neural_net* src);  // uebernimmt auch die Form (dest wird ggf. neu angelegt)
 bool crossover_brain(neural_net* dest, const neural_net* a, const neural_net* b, double mix);
 
+// Ein Step mit allen Aktivierungen (fuer Hebb-Lernen). act braucht nn_step_stride() Werte, Aufbau:
+// Encoder [layers*hidden] | z [M] | r [M] | n [M] | U_n h [M] | h_neu [M] | Ausgaenge [output]
+int  nn_step_stride(const nn_layout* L);
+void nn_step_activations(const neural_net* brain, const double* input, const double* h_prev, double* act);
+// Gewicht (Verbindung) oder Bias? Gewichte: W_in, W_h, GRU W/U, W_out.
+static inline bool nn_is_weight(const nn_layout* L, int k){
+    return k < L->off_b_h || (k >= L->off_gru_w && k < L->off_gru_b) || (k >= L->off_w_out && k < L->off_b_out);
+}
+
 // Ein Step: Input + GRU-Zustand h_prev -> neuer Zustand h_out und Ausgaenge (tanh).
 void nn_step(const neural_net* brain, const double* input, const double* h_prev, double* h_out, double* output);
 

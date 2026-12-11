@@ -1,0 +1,254 @@
+#include <stdio.h>
+#include <stdbool.h>
+#include <math.h>
+#include <string.h>
+#include <wchar.h>
+#include <windows.h>
+#include "../Model/Config.h"
+#include "../Model/Evolution.h"
+#include "View.h"
+#include "../Control/App.h"
+
+// Fenster des Evolutions-Modus: links die Welt (Gras als Bild, Agenten als Kreise), rechts Kennzahlen und
+// die Populationen im Verlauf. Tasten: Pfeil hoch/runter = schneller/langsamer, Ende = volle Geschwindigkeit,
+// Leertaste = Pause. Die View liest die Welt nur.
+
+static HWND evo_window = NULL;
+static double evo_speed = 0.0;       // Steps pro Sekunde, 0 = so schnell wie moeglich
+static bool evo_paused = false;
+static bool evo_dirty = true;
+static unsigned* grass_pixels = NULL;
+static int grass_pixels_n = 0;
+
+#define EVO_PANEL_X (WINDOW_PADDING + ARENA_SIZE + 40)
+#define EVO_FRAME_RATE 30.0
+
+static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam){
+    if(msg == WM_CLOSE){
+        app.render_running = false;
+        ShowWindow(hwnd, SW_HIDE);
+        printf("  Fenster geschlossen, die Evolution laeuft ohne Anzeige weiter (Konsole: Strg+C beendet)\n");
+        return 0;
+    }
+    if(msg == WM_ERASEBKGND) return 1;
+    if(msg == WM_PAINT){
+        PAINTSTRUCT ps;
+        BeginPaint(hwnd, &ps);
+        EndPaint(hwnd, &ps);
+        evo_dirty = true;
+        return 0;
+    }
+    if(msg == WM_KEYDOWN){
+        if(wparam == VK_UP) evo_speed = evo_speed <= 0.0 ? 0.0 : evo_speed * 2.0;
+        if(wparam == VK_DOWN) evo_speed = evo_speed <= 0.0 ? 2000.0 : (evo_speed / 2.0 < 1.0 ? 1.0 : evo_speed / 2.0);
+        if(wparam == VK_END) evo_speed = 0.0;
+        if(wparam == VK_SPACE) evo_paused = !evo_paused;
+        if(evo_speed > 100000.0) evo_speed = 0.0;
+        evo_dirty = true;
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+static bool ensure_window(void){
+    if(evo_window != NULL) return app.render_running;
+    if(!register_window_class(L"HunterPreyEvo", evo_proc)) return false;
+    init_fonts();
+    evo_window = CreateWindowExW(0, L"HunterPreyEvo", L"HunterPrey Evolution", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        CW_USEDEFAULT, CW_USEDEFAULT, WINDOW_WIDTH, WINDOW_HEIGHT, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    return evo_window != NULL;
+}
+
+static COLORREF mix(COLORREF a, COLORREF b, double t){
+    t = t < 0 ? 0 : (t > 1 ? 1 : t);
+    return RGB((int)(GetRValue(a) + (GetRValue(b) - GetRValue(a)) * t),
+               (int)(GetGValue(a) + (GetGValue(b) - GetGValue(a)) * t),
+               (int)(GetBValue(a) + (GetBValue(b) - GetBValue(a)) * t));
+}
+
+static void draw_grass(HDC dc, const evo_world* w){
+    int G = w->grid;
+    if(grass_pixels_n != G * G){
+        free(grass_pixels);
+        grass_pixels = malloc(sizeof(unsigned) * (size_t)G * (size_t)G);
+        grass_pixels_n = G * G;
+    }
+    double gm = w->cfg.evo_grass_max > 1e-12 ? w->cfg.evo_grass_max : 1.0;
+    COLORREF barren = RGB(214, 200, 170), fertile_empty = RGB(196, 206, 150), full = RGB(40, 140, 50);
+    for(int k = 0; k < G * G; k++){
+        // kahl -> fruchtbar, aber abgegrast -> volles Gras
+        COLORREF c = mix(barren, fertile_empty, w->fertility[k]);
+        c = mix(c, full, w->grass[k] / gm);
+        grass_pixels[k] = (unsigned)(GetBValue(c) | (GetGValue(c) << 8) | (GetRValue(c) << 16));
+    }
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = G;
+    bi.bmiHeader.biHeight = -G;   // von oben nach unten
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    SetStretchBltMode(dc, COLORONCOLOR);
+    StretchDIBits(dc, WINDOW_PADDING, WINDOW_PADDING, ARENA_SIZE, ARENA_SIZE, 0, 0, G, G, grass_pixels, &bi, DIB_RGB_COLORS, SRCCOPY);
+}
+
+static void draw_agents(HDC dc, const evo_world* w){
+    double scale = (double)ARENA_SIZE / w->cfg.border_length;
+    for(int i = 0; i < w->count; i++){
+        const evo_agent* a = &w->agents[i];
+        if(!a->alive) continue;
+        int x = WINDOW_PADDING + (int)(a->pos[0] * scale);
+        int y = WINDOW_PADDING + (int)(a->pos[1] * scale);
+        int r = (int)(evo_radius(w, a) * scale + 0.5);
+        if(r < 3) r = 3;
+        double e = a->energy / evo_capacity(w, a);
+        COLORREF base = a->species == EVO_HUNTER ? RGB(200, 30, 20) : RGB(30, 70, 210);
+        COLORREF fill = mix(RGB(250, 250, 250), base, 0.35 + 0.65 * e);   // blass = hungrig
+        HBRUSH brush = CreateSolidBrush(fill);
+        // sexuelle Agenten mit weissem Rand, ungeschlechtliche mit dunklem
+        HPEN pen = CreatePen(PS_SOLID, 2, a->g.sexual ? RGB(255, 255, 255) : RGB(20, 20, 20));
+        HGDIOBJ ob = SelectObject(dc, brush), op = SelectObject(dc, pen);
+        Ellipse(dc, x - r, y - r, x + r + 1, y + r + 1);
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
+        DeleteObject(brush);
+        DeleteObject(pen);
+    }
+}
+
+static void draw_history(HDC dc, const evo_world* w, int x0, int y0, int width, int height, int species, COLORREF color, const wchar_t* title){
+    fill_round_rect(dc, x0, y0, x0 + width, y0 + height, 6, RGB(250, 250, 250), RGB(200, 200, 200));
+    put_text(dc, x0 + 8, y0 + 4, font_small, RGB(60, 60, 60), ALIGN_LEFT, title);
+    int n = w->hist_count;
+    if(n < 2) return;
+    float vmax = 1.0f;
+    for(int k = 0; k < n; k++) if(w->hist_pop[species][k] > vmax) vmax = w->hist_pop[species][k];
+    wchar_t t[32];
+    swprintf(t, 32, L"%.0f", (double)vmax);
+    put_text(dc, x0 + width - 8, y0 + 4, font_small, RGB(120, 120, 120), ALIGN_RIGHT, t);
+    HPEN pen = CreatePen(PS_SOLID, 2, color);
+    HGDIOBJ op = SelectObject(dc, pen);
+    int top = y0 + 22, bottom = y0 + height - 8;
+    for(int k = 0; k < n; k++){
+        int x = x0 + 8 + (int)((double)k / (double)(n - 1) * (width - 16));
+        int y = bottom - (int)(w->hist_pop[species][k] / vmax * (bottom - top));
+        if(k == 0) MoveToEx(dc, x, y, NULL); else LineTo(dc, x, y);
+    }
+    SelectObject(dc, op);
+    DeleteObject(pen);
+}
+
+static void draw_panel(HDC dc, const evo_world* w, int epoch){
+    int x = EVO_PANEL_X, y = WINDOW_PADDING;
+    wchar_t t[256];
+    put_text(dc, x, y, font_title, RGB(20, 60, 20), ALIGN_LEFT, L"Evolution (ohne Backprop)");
+    y += 40;
+    swprintf(t, 256, L"Epoche %d  ·  Step %lld  ·  Phase: %hs%ls", epoch, w->step, evo_phase_name(w->phase),
+             w->phase == EVO_PHASE_RAMP ? L" " : L"");
+    put_text(dc, x, y, font_text, RGB(30, 30, 30), ALIGN_LEFT, t);
+    y += 24;
+    if(w->phase == EVO_PHASE_RAMP){
+        swprintf(t, 256, L"Uebergang zu normal: %.0f %%", 100.0 * w->easy);
+        put_text(dc, x, y, font_text, RGB(30, 30, 30), ALIGN_LEFT, t);
+        y += 24;
+    }
+    if(evo_speed > 0.0) swprintf(t, 256, L"Tempo: %.0f Steps/s%ls  (Pfeile hoch/runter, Ende = max, Leertaste = Pause)", evo_speed, evo_paused ? L"  PAUSE" : L"");
+    else swprintf(t, 256, L"Tempo: maximal%ls  (Pfeil runter = langsamer, Leertaste = Pause)", evo_paused ? L"  PAUSE" : L"");
+    put_text(dc, x, y, font_small, RGB(90, 90, 90), ALIGN_LEFT, t);
+    y += 30;
+    for(int s = 0; s < 2; s++){
+        const evo_species_stats* st = &w->st[s];
+        COLORREF col = s == EVO_HUNTER ? RGB(170, 30, 20) : RGB(30, 60, 170);
+        swprintf(t, 256, L"%ls: %d lebend  ·  Generation bis %d", s == EVO_HUNTER ? L"Hunter" : L"Preys", st->alive, st->max_generation);
+        put_text(dc, x, y, font_bold, col, ALIGN_LEFT, t);
+        y += 24;
+        swprintf(t, 256, L"Geburten %lld  ·  gefressen %lld  ·  verhungert %lld  ·  Alter %lld  ·  Zuwanderer %lld",
+                 st->births, st->deaths_eaten, st->deaths_starved, st->deaths_age, st->immigrants);
+        put_text(dc, x, y, font_small, RGB(50, 50, 50), ALIGN_LEFT, t);
+        y += 20;
+        double base = evo_baseline_survival(w, s);
+        if(w->phase == EVO_PHASE_BASELINE) swprintf(t, 256, L"Ueberlebensdauer %.0f Steps (Basislinie wird gemessen)", evo_survival(w, s));
+        else swprintf(t, 256, L"Ueberlebensdauer %.0f Steps  ·  Basislinie %.0f  ·  Ziel leicht->normal %.0f",
+                      evo_survival(w, s), base, base * w->cfg.evo_easy_target);
+        put_text(dc, x, y, font_small, RGB(50, 50, 50), ALIGN_LEFT, t);
+        y += 20;
+        swprintf(t, 256, L"Groesse %.2f  ·  Muskel %.2f  ·  Sicht %.2f  ·  Schwelle %.2f  ·  Invest %.2f",
+                 st->mean[0], st->mean[1], st->mean[2], st->mean[3], st->mean[4]);
+        put_text(dc, x, y, font_small, RGB(50, 50, 50), ALIGN_LEFT, t);
+        y += 20;
+        swprintf(t, 256, L"Fruchtbar nach %.0f  ·  Mutation %.3f  ·  sexuell %.0f %%  ·  Energie %.0f %%",
+                 st->mean[5], st->mean[6], 100.0 * st->mean[7], 100.0 * st->mean_energy);
+        put_text(dc, x, y, font_small, RGB(50, 50, 50), ALIGN_LEFT, t);
+        y += 20;
+        swprintf(t, 256, L"Netz %.1f x %.1f  ·  Verbindungen %.0f %%  ·  Verdrahtung %.2f  ·  Hebb %.4f (A %.2f B %.2f C %.2f D %.2f)",
+                 st->mean_hidden, st->mean_memory, 100.0 * st->mean_density, st->mean[8], st->mean[9], st->mean[10], st->mean[11], st->mean[12], st->mean[13]);
+        put_text(dc, x, y, font_small, RGB(50, 50, 50), ALIGN_LEFT, t);
+        y += 32;
+    }
+    put_text(dc, x, y, font_small, RGB(90, 90, 90), ALIGN_LEFT,
+             L"Kreise: rot = Hunter, blau = Preys, blass = hungrig, weisser Rand = sexuell. Gras: braun = karg, gruen = Gras.");
+    y += 30;
+    draw_history(dc, w, x, y, 720, 170, EVO_PREY, RGB(30, 70, 210), L"Preys");
+    y += 180;
+    draw_history(dc, w, x, y, 720, 170, EVO_HUNTER, RGB(200, 30, 20), L"Hunter");
+}
+
+static void draw_world(const evo_world* w, int epoch){
+    HDC hdc = GetDC(evo_window);
+    RECT rect;
+    GetClientRect(evo_window, &rect);
+    int width = rect.right, height = rect.bottom;
+    HDC dc = CreateCompatibleDC(hdc);
+    HBITMAP bmp = CreateCompatibleBitmap(hdc, width, height);
+    HGDIOBJ old = SelectObject(dc, bmp);
+    HBRUSH bg = CreateSolidBrush(RGB(232, 244, 228));
+    FillRect(dc, &rect, bg);
+    DeleteObject(bg);
+    SetBkMode(dc, TRANSPARENT);
+    draw_grass(dc, w);
+    draw_agents(dc, w);
+    HPEN border = CreatePen(PS_SOLID, 3, RGB(0, 0, 0));
+    HGDIOBJ op = SelectObject(dc, border), ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    Rectangle(dc, WINDOW_PADDING, WINDOW_PADDING, WINDOW_PADDING + ARENA_SIZE, WINDOW_PADDING + ARENA_SIZE);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(border);
+    draw_panel(dc, w, epoch);
+    BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, old);
+    DeleteObject(bmp);
+    DeleteDC(dc);
+    ReleaseDC(evo_window, hdc);
+}
+
+// Einmal je Step aufrufen. Zeichnet hoechstens EVO_FRAME_RATE mal pro Sekunde und bremst auf evo_speed.
+void view_evo_frame(const evo_world* w, int epoch){
+    if(!app.render_running || !ensure_window()) return;
+    static double last_draw = 0.0, next_step = 0.0, last_pump = 0.0;
+    double now = now_seconds();
+    if(now - last_pump > 0.01){
+        process_window_messages();
+        last_pump = now;
+    }
+    if(!app.render_running) return;
+    if(evo_dirty || now - last_draw >= 1.0 / EVO_FRAME_RATE){
+        draw_world(w, epoch);
+        last_draw = now_seconds();
+        evo_dirty = false;
+    }
+    while(evo_paused && app.render_running){
+        process_window_messages();
+        if(evo_dirty){ draw_world(w, epoch); evo_dirty = false; }
+        Sleep(15);
+    }
+    if(evo_speed > 0.0){
+        if(next_step < now - 0.1) next_step = now;
+        next_step += 1.0 / evo_speed;
+        while(app.render_running && now_seconds() < next_step){
+            process_window_messages();
+            double left = next_step - now_seconds();
+            if(left > 0.002) Sleep((DWORD)(left * 1000.0 * 0.8));
+        }
+    }
+}

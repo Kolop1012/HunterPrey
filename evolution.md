@@ -1,0 +1,128 @@
+# Evolutions-Modus
+
+Schalter **EVOLUTIONS-MODUS** oben links im Startfenster: das Fenster wird hellgruen, zeigt nur noch die Parameter
+dieses Modus (plus Welt, Grund-Koerperwerte, Startform der Netze) und startet mit "Evolution starten" eine eigene
+Welt (`Model/Evolution.c`, Fenster `View/ViewEvo.c`). Kein Backprop, kein Dashboard, keine Checkpoints. Jeder Agent
+hat ein eigenes Netz; gelernt wird nur ueber Geburt, Mutation und Tod.
+
+## Energie: die einzige Waehrung
+
+- **Gras** ist die einzige Energiequelle. Raster `evo_grid` x `evo_grid`. Fruchtbarkeit je Zelle = 3D-Value-Noise
+  (fBm, `evo_noise_octaves`, `evo_noise_scale` Flecken je Seite) ueber der Schwelle `evo_fertile_threshold`, plus
+  kleine hochfrequente Sprenkel (`evo_speck_amount`). Gras waechst logistisch (`evo_grass_growth`) bis
+  Fruchtbarkeit x `evo_grass_max`, plus Aussaat (`evo_grass_seed`), damit kahle Zellen zurueckkommen.
+- **Wandern:** jede abgegraste Energie schiebt die Zelle entlang der dritten Rauschachse (`evo_shift_rate`); eine
+  Glaettung (`evo_shift_diffusion`) verteilt das auf die Nachbarn. Abgegraste Flecken verschwinden so und tauchen
+  daneben neu auf. Alle 25 Steps wird die Fruchtbarkeit neu berechnet.
+- **Preys grasen** bis `evo_graze_rate` x Masse je Step, Wirkungsgrad `evo_graze_efficiency`.
+- **Hunter fressen Preys** in Fressreichweite (`eat_tolerance`, mit der Koerpergroesse skaliert), wenn die Beute
+  hoechstens `evo_predation_size_ratio` x eigene Masse hat (0 = jede Groesse). Gewinn = `evo_catch_efficiency` x
+  (Energie der Beute + `evo_body_value` x Masse der Beute).
+- **Speicher** = `evo_capacity` x Masse. Tod bei Energie <= 0, mit `evo_max_age` oder gefressen.
+
+## Kosten je Step (fest, fuer alle gleich)
+
+    Grundumsatz  evo_cost_base   x Masse^0.75             (Kleiber: grosse Tiere sind sparsamer je kg)
+    Bewegung     evo_cost_move   x Masse x (v / v_Grund)^2 (Sprinten ist teuer)
+    Lenken       evo_cost_turn   x Masse x |dv| / v_Grund  (Beschleunigen, Wenden)
+    Sinne        evo_cost_sight  x Sicht-Gen^2
+    Gehirn       evo_cost_neuron x (Encoder-Breite x Schichten + GRU)
+
+## Gene
+
+| Gen | Wirkung (feste Abwaegung) |
+|---|---|
+| Groesse (Masse) | Speicher ~ m, Hoechstgeschwindigkeit ~ m^0.25, Wendigkeit ~ m^-0.25, Radius ~ sqrt(m), Kosten s. o. |
+| Muskel 0..1 | Hoechstgeschwindigkeit x (0.5 + Muskel), Wendigkeit x (1.5 - Muskel) |
+| Sicht | Sichtweite x Gen, Kosten ~ Gen^2 |
+| Schwelle | fruchtbar ab diesem Anteil der Kapazitaet |
+| Investition | Anteil der eigenen Energie fuers Kind |
+| Fruchtbarkeit | Steps seit Geburt bzw. letzter Fortpflanzung, bis man wieder fruchtbar ist |
+| Mutation | eigene Mutationsstaerke, mutiert selbst mit |
+| sexuell an/aus | kippt bei jeder Geburt mit Wahrscheinlichkeit = Mutationsstaerke |
+| Netzform | Encoder-Breite, Schichten, GRU: je Geburt mit `evo_arch_mutation` +-1 (Net2Net, Verhalten bleibt) |
+
+Grundwerte fuer Geschwindigkeit, Wendigkeit und Sicht sind die normalen Parameter (`max_speed_*`, `*_agility`,
+`sight_radius`, `hunter_sight_factor`).
+
+## Verbindungen und Mutation des Netzes
+
+- Eine **Verbindung** ist ein Gewicht ungleich 0; fehlende Verbindungen sind genau 0 (Biases zaehlen nicht, jedes
+  Neuron hat einen). Zufallsnetze haben `evo_connect_start` der moeglichen Verbindungen.
+- **Gewichts-Mutation:** je Geburt ~ Poisson(Mutations-Gen x `evo_weight_mutations`) zufaellige *vorhandene*
+  Verbindungen bzw. Biases bekommen einen Schritt N(0, `evo_weight_sigma`). Alle anderen bleiben unveraendert
+  (frueher: Rauschen auf alle Gewichte).
+- **Verbindungs-Mutation:** ~ Poisson(Mutations-Gen x `evo_struct_mutations`) Mal: mit Wahrscheinlichkeit =
+  **Verdrahtungs-Gen** eine fehlende Verbindung anlegen (Zufallsgewicht), sonst eine vorhandene entfernen.
+  Das Gen bestimmt also die Neigung zu dichter oder duenner Verdrahtung und mutiert selbst mit.
+- **Kosten:** `evo_cost_synapse` je Verbindung und Step (zusaetzlich `evo_cost_neuron` je Neuron).
+- Formmutationen (+-1 Neuron/Schicht, Net2Net) wie bisher; fehlende Verbindungen bleiben dabei fehlend.
+
+## Hebb-Lernen (Plastizitaet im Leben)
+
+- Gene: **Hebb-Staerke** (rate, Start `evo_hebb_start` = 0, Mutationsschritt `evo_hebb_mut`) und die **Regel**
+  A, B, C, D (Start 1, 0, 0, 0 = reine Hebb-Regel).
+- Je Step aendert sich jede vorhandene Verbindung um rate x (A x pre x post + B x pre + C x post + D), begrenzt auf
+  +-`evo_hebb_clip`. pre/post: Aktivitaet des sendenden/empfangenden Neurons (Input -> Encoder, Encoder ->
+  Encoder (Beitrag der residualen Schicht), Encoder/Gedaechtnis -> GRU-Tore, Gedaechtnis -> Ausgang).
+- Gelerntes gilt nur fuer dieses Leben: jeder Agent hat `brain` (handelt, lernt) und `born` (geerbt). Kinder
+  erben `born` (darwinsch, nicht lamarcksch). Mit rate 0 sind beide gleich.
+- Spaeter moeglich: eine eigene Hebb-Staerke je Verbindung (ein zweites Gen-Array neben den Gewichten).
+
+## Fortpflanzung
+
+- **Fruchtbar:** Steps seit der letzten Fortpflanzung >= Fruchtbarkeits-Gen und Energie >= Schwelle x Kapazitaet.
+- **Ungeschlechtlich** (Gen aus): Teilung, Kind = Kopie mit Mutation (eigene Mutationsstaerke).
+- **Sexuell** (Gen an): nur wenn ein zweiter fruchtbarer, sexueller Agent derselben Art in Fressreichweite ist.
+  Jedes Gen kommt zufaellig von einem Elternteil; die Netze werden Gewicht fuer Gewicht gemischt, wenn beide
+  dieselbe Form haben, sonst erbt das Kind das Netz eines Elternteils. Mutation mit dem Mittel beider
+  Mutationsstaerken. Beide Eltern zahlen ihre Investition.
+- **Kosten:** `evo_birth_overhead` der Investition geht verloren. Bekommt das Kind weniger als
+  `evo_min_birth_energy` seiner Kapazitaet, findet keine Geburt statt (sonst gewinnen winzige Kinder im Sekundentakt).
+- **Plaetze:** Geburten bis `evo_max_agents`; Preys hoechstens 90 %, Hunter hoechstens `evo_hunter_share`.
+  Zuwanderer (unter `evo_min_prey` / `evo_min_hunters`) haben eine eigene Reserve: mutierte Kopie eines
+  Lebenden, sonst ein Zufallsagent.
+
+## Sinne (170 Inputs)
+
+32 Nachbar-Slots wie im RL-Modus (Hunter: 27 Preys + 5 Hunter, Preys: 5 Hunter + 27 Preys), je 5 Werte:
+Naehe-Vektor x/y, Geschwindigkeit x/y, relative Masse (log). Dazu 4 Wand-Abstaende, eigene Geschwindigkeit,
+eigene Energie, Gras unter sich und Gras-Gefaelle x/y.
+
+## Leichter Start
+
+1. **Basislinie:** die ersten `evo_baseline_steps` laufen mit Zufallsnetzen in der leichten Welt (Kosten x
+   `evo_easy_cost_factor`, Graswachstum x `evo_easy_grass_factor`). Gemessen wird die Ueberlebensdauer je Art =
+   gelebte Steps / Todesfaelle (zaehlt Lebende mit). Hat eine Art noch keine 10 Todesfaelle, wird verlaengert
+   (hoechstens auf das 10-fache).
+2. **Leicht:** bleibt, bis die gleitende Ueberlebensdauer (`evo_survival_window`) beider Arten
+   >= `evo_easy_target` x Basislinie ist, spaetestens bis `evo_easy_max_steps`.
+3. **Uebergang** ueber `evo_easy_ramp_steps` auf normale Kosten, dann **normal**.
+
+## Laufzeit
+
+`evo_epoch_steps` Steps sind eine Epoche (Log-Zeile, Automatisierungen). `evo_reset_epochs` setzt die Welt jede
+Epoche neu auf (neues Gras, alle Lebenden an Zufallspositionen mit Startenergie); aus = eine durchlaufende Welt.
+Log: `network_persistent/evo_<Zeit>/evo_log.csv` (Populationen, Geburten, Todesarten, Ueberlebensdauer,
+Gen-Mittel je Art) und `session_config.cfg`.
+
+Headless: `gcc -O3 -fopenmp evo_check.c Model/Evolution.c Model/NeuralLogic.c Model/Config.c -o evo_check -lm`,
+Aufruf `evo_check epochs=N seed=N log key=value ...`.
+
+## Erste Beobachtungen (Standardwerte, 320 000 Steps, ein Seed)
+
+- Stabil: keine Art stirbt aus, die Populationen schwingen (Lotka-Volterra-artig, Preys 12..400, Hunter 3..290).
+- Preys werden klein (Masse ~0.2, das Minimum), schnell (Muskel 0.7), kurzsichtig (Sicht 0.5), bekommen sehr
+  frueh Kinder (Fruchtbarkeit ~50 Steps) und investieren viel (0.74): klare r-Strategie unter hohem Fressdruck.
+- Fast alle werden ungeschlechtlich (Preys ~5 % sexuell): Partnersuche kostet Zeit.
+- Netze schrumpfen bei den Preys (Encoder ~5, GRU ~6): Neuronen kosten Energie.
+- Das leichte Ende ueber das Ziel "20 % laenger als Zufall" wurde nicht erreicht: mit wachsender Population
+  sinkt die Lebensdauer durch Konkurrenz und Fressdruck, und kurze Leben mit vielen Kindern sind gerade die
+  erfolgreiche Strategie. Der Uebergang kam ueber `evo_easy_max_steps`.
+- Im normalen Modus finden die Hunter an den kleinen Preys kaum genug Energie und halten sich nahe der
+  Mindestpopulation. Stellschrauben: `evo_body_value` (Fleischwert), `evo_catch_efficiency`, `evo_cost_move`.
+
+Mit Verbindungen und Hebb-Genen (Standardwerte, 240 000 Steps, ein Seed): die Preys entwickelten aus Staerke 0 eine
+deutliche Plastizitaet (rate ~0.03) mit eigener Regel (A 0.73, C -0.86: Verbindungen zu sehr aktiven Neuronen
+werden schwaecher, ein selbststabilisierendes Hebb-Lernen), mehr Verbindungen (Verdrahtungs-Gen ~0.95, Dichte
+30 % -> ~40 %) und groessere Netze (11 x 10). Die Hunter blieben nahe an der reinen Hebb-Regel mit kleiner rate.

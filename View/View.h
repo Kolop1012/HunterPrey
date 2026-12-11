@@ -65,6 +65,10 @@ void view_pump_events(void);   // Nachrichten pumpen + Dashboard-Repaint-Takt
 // Ein Frame pro Simulationsschritt (mit interner Wiedergabe-Bremsung).
 void view_arena_frame(arena* a, int epoch, int step);
 
+// ===== Evolutions-Fenster =====
+struct evo_world;
+void view_evo_frame(const struct evo_world* w, int epoch);
+
 // ===== Dashboard-Fenster =====
 void view_dashboard_create(void);
 void view_dashboard_repaint(void);
