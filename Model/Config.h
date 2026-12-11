@@ -357,6 +357,9 @@ typedef struct cfg_param{
 int cfg_param_scope(const cfg_param* p);
 // Kurze Erklaerung eines Parameters (Tooltip im Startfenster); NULL wenn keine hinterlegt ist.
 const wchar_t* cfg_param_help(const char* key);
+// Felder des Startfensters in Anzeige-Reihenfolge: Kategorie-Ueberschriften (param = -1) und Parameter (Registry-Index).
+typedef struct cfg_layout_item { int param; const wchar_t* header; } cfg_layout_item;
+int cfg_layout_items(bool evo, cfg_layout_item* out, int max);
 static inline bool cfg_param_visible(const cfg_param* p, bool evo_mode){
     int s = cfg_param_scope(p);
     return s == CFG_SCOPE_BOTH || (s == CFG_SCOPE_EVO) == evo_mode;

@@ -33,7 +33,7 @@
 #define CFG_COLS 5
 #define CFG_COL_W 290
 #define CFG_WIN_W (16 + CFG_COLS * CFG_COL_W + 30)
-#define CFG_ROW_H 30
+#define CFG_ROW_H 26
 #define CFG_GRID_TOP 92
 
 static sim_config* cfg_target = NULL;
@@ -58,10 +58,41 @@ static HWND cfg_train_btn = NULL, session_label = NULL;
 static HBRUSH evo_brush = NULL;
 #define EVO_BG RGB(214, 240, 208)
 
+// ===== Anordnung: Kategorien (Ueberschrift + Felder), spaltenweise von oben nach unten =====
+// Reihenfolge und Gruppen kommen aus cfg_layout_items() (Config.c). Eine Ueberschrift belegt eine Zeile; eine
+// Gruppe, die in eine Spalte passt, wird nicht auf zwei Spalten verteilt.
+#define CFG_ITEMS_MAX 400
+#define CFG_HEADERS_MAX 40
+static HWND cfg_headers[CFG_HEADERS_MAX];
+static HFONT cfg_header_font = NULL;
+
+// Setzt col/row fuer alle Eintraege bei gegebener Zeilenzahl; Rueckgabe: benoetigte Spalten.
+static int cfg_place(const cfg_layout_item* items, int n, int rows, int* col, int* row){
+    int c = 0, r = 0;
+    for(int k = 0; k < n; k++){
+        if(items[k].param < 0 && r > 0){
+            int size = 1;                          // Ueberschrift + Felder der Gruppe
+            while(k + size < n && items[k + size].param >= 0) size++;
+            r++;                                   // Leerzeile vor einer neuen Gruppe
+            // Gruppe zusammenhalten, wenn sie in eine Spalte passt; Ueberschrift nie in der letzten Zeile
+            if(r >= rows - 1 || (size <= rows && r + size > rows)){ c++; r = 0; }
+        }
+        col[k] = c;
+        row[k] = r;
+        r++;
+        if(r >= rows){ c++; r = 0; }
+    }
+    return r == 0 ? c : c + 1;
+}
+
 static int cfg_rows_for(bool evo){
-    int n = 0;
-    for(int i = 0; i < cfg_edit_count; i++) if(cfg_param_visible(cfg_param_at(i), evo)) n++;
-    return (n + CFG_COLS - 1) / CFG_COLS;
+    cfg_layout_item items[CFG_ITEMS_MAX];
+    int col[CFG_ITEMS_MAX], row[CFG_ITEMS_MAX];
+    int n = cfg_layout_items(evo, items, CFG_ITEMS_MAX);
+    int rows = (n + CFG_COLS - 1) / CFG_COLS;
+    if(rows < 1) rows = 1;
+    while(cfg_place(items, n, rows, col, row) > CFG_COLS) rows++;
+    return rows;
 }
 
 static int cfg_max_rows(void){
@@ -69,28 +100,62 @@ static int cfg_max_rows(void){
     return a > b ? a : b;
 }
 
-// Ordnet die sichtbaren Felder spaltenweise an und versteckt die des anderen Modus.
+static void cfg_create_headers(HWND hwnd, HINSTANCE inst){
+    if(cfg_header_font == NULL){
+        cfg_header_font = CreateFontW(-15, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                      CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    }
+    for(int h = 0; h < CFG_HEADERS_MAX; h++){
+        cfg_headers[h] = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_LEFTNOWORDWRAP,
+            0, 0, CFG_COL_W - 16, 20, hwnd, NULL, inst, NULL);
+        SendMessageW(cfg_headers[h], WM_SETFONT, (WPARAM)cfg_header_font, FALSE);
+    }
+}
+
+static bool cfg_is_header(HWND w){
+    for(int h = 0; h < CFG_HEADERS_MAX; h++) if(cfg_headers[h] == w) return true;
+    return false;
+}
+
+// Ordnet die Felder des aktuellen Modus nach Kategorien an und versteckt alles andere.
 static void cfg_layout_fields(void){
+    cfg_layout_item items[CFG_ITEMS_MAX];
+    int col[CFG_ITEMS_MAX], row[CFG_ITEMS_MAX];
+    int n = cfg_layout_items(evo_view, items, CFG_ITEMS_MAX);
     int rows = cfg_rows_for(evo_view);
-    if(rows < 1) rows = 1;
-    int k = 0;
-    for(int i = 0; i < cfg_edit_count; i++){
+    cfg_place(items, n, rows, col, row);
+    bool* shown = calloc((size_t)(cfg_edit_count > 0 ? cfg_edit_count : 1), sizeof(bool));
+    int h = 0;
+    for(int k = 0; k < n; k++){
+        int x = 16 + col[k] * CFG_COL_W;
+        int y = CFG_GRID_TOP + row[k] * CFG_ROW_H;
+        if(items[k].param < 0){
+            if(h >= CFG_HEADERS_MAX || cfg_headers[h] == NULL) continue;
+            SetWindowTextW(cfg_headers[h], items[k].header);
+            SetWindowPos(cfg_headers[h], NULL, x, y + 6, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+            ShowWindow(cfg_headers[h], auto_mode ? SW_HIDE : SW_SHOW);
+            h++;
+            continue;
+        }
+        int i = items[k].param;
+        if(i >= cfg_edit_count) continue;
         const cfg_param* p = cfg_param_at(i);
-        bool vis = cfg_param_visible(p, evo_view) && !auto_mode;
-        ShowWindow(cfg_labels[i], vis ? SW_SHOW : SW_HIDE);
-        ShowWindow(cfg_edits[i], vis ? SW_SHOW : SW_HIDE);
-        if(!cfg_param_visible(p, evo_view)) continue;
-        int col = k / rows, row = k % rows;
-        k++;
-        int x = 16 + col * CFG_COL_W;
-        int y = CFG_GRID_TOP + row * CFG_ROW_H;
+        shown[i] = true;
         SetWindowPos(cfg_labels[i], NULL, x, y + 4, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
         if(p->type == CFG_T_BOOL) SetWindowPos(cfg_edits[i], NULL, x + CFG_COL_W - 60, y + 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
         else SetWindowPos(cfg_edits[i], NULL, x + CFG_COL_W - 88, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
     }
+    for(; h < CFG_HEADERS_MAX; h++) if(cfg_headers[h]) ShowWindow(cfg_headers[h], SW_HIDE);
+    for(int i = 0; i < cfg_edit_count; i++){
+        bool vis = shown[i] && !auto_mode;
+        ShowWindow(cfg_labels[i], vis ? SW_SHOW : SW_HIDE);
+        ShowWindow(cfg_edits[i], vis ? SW_SHOW : SW_HIDE);
+    }
+    free(shown);
     if(session_combo) ShowWindow(session_combo, evo_view ? SW_HIDE : SW_SHOW);
     if(session_label) ShowWindow(session_label, evo_view ? SW_HIDE : SW_SHOW);
     if(cfg_train_btn) SetWindowTextW(cfg_train_btn, evo_view ? L"Evolution starten" : L"Training starten");
+    if(cfg_edit_count > 0) InvalidateRect(GetParent(cfg_labels[0]), NULL, TRUE);
 }
 
 static void cfg_set_evo_view(HWND hwnd, bool on){
@@ -782,6 +847,7 @@ static void cfg_create_controls(HWND hwnd){
 
     // Schrift fuer alle Kind-Controls
     EnumChildWindows(hwnd, set_child_font, (LPARAM)font_text);
+    cfg_create_headers(hwnd, inst);
     cfg_create_tooltips(hwnd, inst);
     SendMessageW(train, WM_SETFONT, (WPARAM)font_bold, TRUE);
 }
@@ -871,6 +937,11 @@ static LRESULT CALLBACK config_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         return 0;
     }
     if(msg == WM_ERASEBKGND) return 1;   // Hintergrund malt WM_PAINT
+    if(msg == WM_CTLCOLORSTATIC && cfg_is_header((HWND)lparam)){
+        SetTextColor((HDC)wparam, evo_view ? RGB(30, 100, 40) : RGB(30, 80, 150));
+        SetBkColor((HDC)wparam, evo_view ? EVO_BG : GetSysColor(COLOR_3DFACE));
+        return (LRESULT)cfg_bg_brush();
+    }
     if(msg == WM_CTLCOLORSTATIC && evo_view){
         SetBkColor((HDC)wparam, EVO_BG);
         return (LRESULT)cfg_bg_brush();
@@ -937,13 +1008,7 @@ bool view_config_run(sim_config* cfg, char* checkpoint_out, size_t checkpoint_si
     init_fonts();
 
     // Hoehe fuer den laengeren der beiden Modi (RL / Evolution); die Felder kennt das Fenster erst nach WM_CREATE.
-    int n_rl = 0, n_evo = 0;
-    for(int i = 0; i < cfg_param_count() && i < CFG_EDIT_MAX; i++){
-        if(cfg_param_visible(cfg_param_at(i), false)) n_rl++;
-        if(cfg_param_visible(cfg_param_at(i), true)) n_evo++;
-    }
-    int n = n_rl > n_evo ? n_rl : n_evo;
-    int rows = (n + CFG_COLS - 1) / CFG_COLS;
+    int rows = cfg_max_rows();
     int win_h = CFG_GRID_TOP + rows * CFG_ROW_H + 14 + 32 + 60;
     HWND hwnd = CreateWindowExW(
         0,
