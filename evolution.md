@@ -13,6 +13,17 @@ Alles laeuft ueber den Rand: Abstaende (kuerzester Weg), Nachbarsuche, Fressen u
 Glaettung der Gras-Wanderung und das Rauschen selbst (kachelbar; die Fleckenzahl je Seite wird dafuer auf eine
 ganze Zahl gerundet). Die vier Wand-Inputs stehen dann konstant auf "weit weg". Aus = feste Waende wie bisher.
 
+## Vier Quadranten
+
+`evo_quadrants` (unter "Gras"): die Welt ist in vier Quadranten geteilt, jeder mit eigener Gras-Physik (Gruppen
+"Quadrant 1..4" im Startfenster: Energie je Zelle, Wachstum, Aussaat, Fleckenzahl, Sprenkel, Fruchtbarkeits-Schwelle,
+Kontrast, Wanderung). Q1 oben links, Q2 oben rechts, Q3 unten links, Q4 unten rechts. Die allgemeinen Gras-Werte
+gelten dann nicht; Oktaven, Normierung und Glaettung bleiben gemeinsam. Normiert wird je Quadrant (die staerkste
+Stelle eines Quadranten hat dessen volle Gras-Energie). Die Grenzen sind harte Lebensraum-Grenzen; ohne Waende
+grenzt jeder Quadrant ueber den Rand auch an die anderen. Die Gras-Sinne der Agenten sind auf die groesste
+Gras-Energie aller Quadranten normiert, damit "viel Gras" ueberall dasselbe bedeutet. Fenster: gestrichelte
+Grenzen und die Lebenden je Quadrant; Log: Spalten `prey_q1..q4`, `hunter_q1..q4`.
+
 ## Energie: die einzige Waehrung
 
 - **Gras** ist die einzige Energiequelle. Raster `evo_grid` x `evo_grid`. Fruchtbarkeit je Zelle = 3D-Value-Noise
@@ -270,3 +281,20 @@ Gelernt beim Abstimmen:
   (2e-7 je Verbindung) ein Drittel ihres Energiebudgets, die Netze schrumpften auf 2 Neuronen.
 - Harte Regeln muessen im leichten Start aus sein (Zufallsnetze rennen immer), sonst stirbt fast alles in der
   ersten Epoche.
+
+## Preset "VierWelten"
+
+`presets/VierWelten.cfg`: die Weideland-Grundeinstellung auf doppelter Kantenlaenge (2000, Raster 200, gleiche
+Zellgroesse, doppelte Fleckenzahl je Seite) mit vier Lebensraeumen:
+
+| Quadrant | Charakter | Kapazitaet | max. Nachwuchs/Step | bewachsen |
+|---|---|---|---|---|
+| Q1 oben links | Weideland (Grundeinstellung) | 13 800 | 14.1 | 42 % |
+| Q2 oben rechts | Steppe: duenn, ueberall | 8 000 | 12.4 | 95 % |
+| Q3 unten links | Oasen: selten, sehr dicht, ortsfest | ~11 400 | ~11.7 | 9 % |
+| Q4 unten rechts | Wandernde Weiden: schnell wachsend und wandernd | 5 400 | 10.8 | 26 % |
+
+Gleiches Futterangebot, verschiedene Art, an das Futter zu kommen. 1800 Agenten, 1200 Preys und 60 Hunter am
+Start. Erster Lauf (13 Epochen, leichter Start): alle Quadranten besiedelt, Hunter vermehren sich ohne Zuwanderung,
+die Preys verlagern sich zeitweise stark (Epoche 11: 950 von 1266 in den Oasen). Rechenzeit hier 34 s je Epoche
+(2 Kerne); auf einem Rechner mit mehr Kernen entsprechend schneller.

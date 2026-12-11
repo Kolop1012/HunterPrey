@@ -62,21 +62,44 @@ static double fbm(double x, double y, double z, int octaves, uint32_t seed, int 
 }
 
 // Fruchtbarkeit einer Zelle: grosse Flecken (fBm ueber der Schwelle) + kleine Sprenkel (hochfrequent, nur die Spitzen).
+// Gras-Physik je Quadrant aus der Konfiguration lesen (live aenderbar, daher jeden Step).
+static void refresh_grass_cfg(evo_world* w){
+    const sim_config* c = &w->cfg;
+    double ref = 0.0;
+    for(int q = 0; q < 4; q++){
+        evo_grass_cfg* g = &w->gq[q];
+        if(c->evo_quadrants){
+            g->grass_max = c->evo_q_grass_max[q]; g->growth = c->evo_q_grass_growth[q]; g->seed = c->evo_q_grass_seed[q];
+            g->noise_scale = c->evo_q_noise_scale[q]; g->speck = c->evo_q_speck_amount[q];
+            g->threshold = c->evo_q_fertile_threshold[q]; g->contrast = c->evo_q_grass_contrast[q]; g->shift = c->evo_q_shift_rate[q];
+        } else {
+            g->grass_max = c->evo_grass_max; g->growth = c->evo_grass_growth; g->seed = c->evo_grass_seed;
+            g->noise_scale = c->evo_noise_scale; g->speck = c->evo_speck_amount;
+            g->threshold = c->evo_fertile_threshold; g->contrast = c->evo_grass_contrast; g->shift = c->evo_shift_rate;
+        }
+        if(g->grass_max > ref) ref = g->grass_max;
+    }
+    w->grass_ref = ref > 1e-12 ? ref : 1.0;
+}
+
+double evo_grass_reference(const evo_world* w){ return w->grass_ref; }
+
 double evo_fertility_at(const evo_world* w, int cx, int cy){
     const sim_config* c = &w->cfg;
+    const evo_grass_cfg* gc = &w->gq[w->cell_q[cy * w->grid + cx]];
     // Ohne Waende muss das Rauschen am Rand nahtlos weitergehen: ganzzahlige Fleckenzahl je Seite, Gitter periodisch.
-    int period = c->evo_wrap ? (int)floor(c->evo_noise_scale + 0.5) : 0;
+    int period = c->evo_wrap ? (int)floor(gc->noise_scale + 0.5) : 0;
     if(c->evo_wrap && period < 1) period = 1;
-    double scale = c->evo_wrap ? (double)period : c->evo_noise_scale;
+    double scale = c->evo_wrap ? (double)period : gc->noise_scale;
     double u = ((double)cx + 0.5) / (double)w->grid * scale;
     double v = ((double)cy + 0.5) / (double)w->grid * scale;
     double z = w->zshift[cy * w->grid + cx];
     uint32_t seed = (uint32_t)w->noise_seed;
     double base = fbm(u, v, z, c->evo_noise_octaves, seed, period);
-    double thr = c->evo_fertile_threshold;
+    double thr = gc->threshold;
     double f = clampd((base - thr) / (1.0 - thr + 1e-9), 0.0, 1.0);
     double s = vnoise(u * 9.0, v * 9.0, z * 3.0, seed + 7777u, period * 9);
-    if(s > 0.82) f += c->evo_speck_amount * (s - 0.82) / 0.18;
+    if(s > 0.82) f += gc->speck * (s - 0.82) / 0.18;
     return clampd(f, 0.0, 1.0);
 }
 
@@ -84,21 +107,24 @@ double evo_fertility_at(const evo_world* w, int cx, int cy){
 // Kontrast-Exponenten geschaerft (wenige dichte Flecken, dazwischen fast nichts).
 static void recompute_fertility(evo_world* w){
     int cells = w->grid * w->grid;
-    double mx = 0.0;
+    refresh_grass_cfg(w);
+    double mx[4] = {0.0, 0.0, 0.0, 0.0};   // Normierung je Gebiet (ohne Quadranten sind alle vier gleich)
     for(int cy = 0; cy < w->grid; cy++){
         for(int cx = 0; cx < w->grid; cx++){
             int k = cy * w->grid + cx;
             w->fertility[k] = evo_fertility_at(w, cx, cy);
-            if(w->fertility[k] > mx) mx = w->fertility[k];
+            int q = w->cfg.evo_quadrants ? w->cell_q[k] : 0;
+            if(w->fertility[k] > mx[q]) mx[q] = w->fertility[k];
         }
     }
-    double norm = (w->cfg.evo_grass_normalize && mx > 1e-9) ? 1.0 / mx : 1.0;
-    double gamma = w->cfg.evo_grass_contrast;
     for(int k = 0; k < cells; k++){
+        int q = w->cfg.evo_quadrants ? w->cell_q[k] : 0;
+        const evo_grass_cfg* gc = &w->gq[w->cell_q[k]];
+        double norm = (w->cfg.evo_grass_normalize && mx[q] > 1e-9) ? 1.0 / mx[q] : 1.0;
         double f = w->fertility[k] * norm;
-        if(gamma != 1.0 && f > 0.0) f = pow(f, gamma);
+        if(gc->contrast != 1.0 && f > 0.0) f = pow(f, gc->contrast);
         w->fertility[k] = f;
-        double cap = f * w->cfg.evo_grass_max;
+        double cap = f * gc->grass_max;
         if(w->grass[k] > cap) w->grass[k] = cap;
     }
 }
@@ -511,7 +537,7 @@ static void reset_grass(evo_world* w){
     int G = w->grid;
     for(int k = 0; k < G * G; k++) w->zshift[k] = 0.0;
     recompute_fertility(w);
-    for(int k = 0; k < G * G; k++) w->grass[k] = w->fertility[k] * w->cfg.evo_grass_max;
+    for(int k = 0; k < G * G; k++) w->grass[k] = w->fertility[k] * w->gq[w->cell_q[k]].grass_max;
 }
 
 evo_world* evo_create(const sim_config* cfg, unsigned seed){
@@ -531,6 +557,13 @@ evo_world* evo_create(const sim_config* cfg, unsigned seed){
     w->zshift = calloc(cells, sizeof(double));
     w->zshift_tmp = calloc(cells, sizeof(double));
     w->grass_sat = calloc((size_t)(w->grid + 1) * (size_t)(w->grid + 1), sizeof(double));
+    w->cell_q = calloc(cells, 1);
+    if(w->cell_q){
+        for(int cy = 0; cy < w->grid; cy++){
+            for(int cx = 0; cx < w->grid; cx++) w->cell_q[cy * w->grid + cx] = (unsigned char)((cx >= w->grid / 2 ? 1 : 0) + (cy >= w->grid / 2 ? 2 : 0));
+        }
+    }
+    refresh_grass_cfg(w);
     w->inputs = calloc((size_t)w->slots * EVO_INPUT, sizeof(double));
     // Raumgitter: Zellen so gross wie die kleinere Grund-Sichtweite
     double sight = cfg->sight_radius * (cfg->hunter_sight_factor < 1.0 ? cfg->hunter_sight_factor : 1.0);
@@ -542,7 +575,7 @@ evo_world* evo_create(const sim_config* cfg, unsigned seed){
     w->cell_start = calloc((size_t)w->sgrid * (size_t)w->sgrid + 1, sizeof(int));
     w->cell_items = calloc((size_t)w->slots, sizeof(int));
     w->agent_cell = calloc((size_t)w->slots, sizeof(int));
-    if(!w->agents || !w->grass || !w->grass_sat || !w->fertility || !w->zshift || !w->zshift_tmp || !w->inputs || !w->cell_start || !w->cell_items || !w->agent_cell){
+    if(!w->agents || !w->grass || !w->grass_sat || !w->cell_q || !w->fertility || !w->zshift || !w->zshift_tmp || !w->inputs || !w->cell_start || !w->cell_items || !w->agent_cell){
         evo_destroy(w);
         return NULL;
     }
@@ -570,6 +603,7 @@ void evo_destroy(evo_world* w){
     }
     if(w->log) fclose(w->log);
     free(w->grass_sat);
+    free(w->cell_q);
     free(w->agents); free(w->grass); free(w->fertility); free(w->zshift); free(w->zshift_tmp); free(w->inputs);
     free(w->cell_start); free(w->cell_items); free(w->agent_cell);
     free(w);
@@ -651,8 +685,7 @@ static double grass_box_clamped(const evo_world* w, int x0, int y0, int x1, int 
     int n = (x1 - x0) * (y1 - y0);
     if(n <= 0) return 0.0;
     double sum = w->grass_sat[y1 * S + x1] - w->grass_sat[y0 * S + x1] - w->grass_sat[y1 * S + x0] + w->grass_sat[y0 * S + x0];
-    double gm = w->cfg.evo_grass_max > 1e-12 ? w->cfg.evo_grass_max : 1.0;
-    return sum / ((double)n * gm);
+    return sum / ((double)n * w->grass_ref);
 }
 
 static void insert_nearest(int* idx, double* dist, int n, int who, double d){
@@ -732,7 +765,7 @@ static void sense(const evo_world* w, int i, double* in){
     t[4] = a->vel[0] / top;
     t[5] = a->vel[1] / top;
     t[6] = a->energy / evo_capacity(w, a);
-    double gm = c->evo_grass_max > 1e-12 ? c->evo_grass_max : 1.0;
+    double gm = w->grass_ref;
     int G = w->grid;
     int gx = (int)(a->pos[0] / L * G), gy = (int)(a->pos[1] / L * G);
     gx = gx < 0 ? 0 : (gx >= G ? G - 1 : gx);
@@ -918,7 +951,8 @@ static void graze(evo_world* w){
         if(eat <= 0.0) continue;
         w->grass[k] -= eat;
         a->energy += eat * c->evo_graze_efficiency;
-        if(c->evo_grass_max > 1e-12) w->zshift[k] += c->evo_shift_rate * eat / c->evo_grass_max;
+        const evo_grass_cfg* gc = &w->gq[w->cell_q[k]];
+        if(gc->grass_max > 1e-12) w->zshift[k] += gc->shift * eat / gc->grass_max;
     }
 }
 
@@ -1059,6 +1093,7 @@ void evo_step(evo_world* w){
     w->step++;
     build_grid(w);
     build_grass_sat(w);
+    refresh_grass_cfg(w);
     double cf = cost_factor(w);
     // Gedraenge: Kosten steigen mit der Auslastung der eigenen Art (weiche Grenze vor dem harten Deckel)
     double crowd[2] = {1.0, 1.0};
@@ -1161,10 +1196,11 @@ void evo_step(evo_world* w){
     double gf = grass_factor(w);
     int cells = w->grid * w->grid;
     for(int k = 0; k < cells; k++){
-        double cap = w->fertility[k] * c->evo_grass_max;
+        const evo_grass_cfg* gc = &w->gq[w->cell_q[k]];
+        double cap = w->fertility[k] * gc->grass_max;
         if(cap <= 0.0){ w->grass[k] = 0.0; continue; }
         double g = w->grass[k];
-        g += gf * (c->evo_grass_growth * g * (1.0 - g / cap) + c->evo_grass_seed * cap);
+        g += gf * (gc->growth * g * (1.0 - g / cap) + gc->seed * cap);
         w->grass[k] = g > cap ? cap : g;
     }
     if(w->step % 25 == 0){
@@ -1228,6 +1264,7 @@ void evo_update_stats(evo_world* w){
         evo_species_stats* st = &w->st[s];
         double sum[EVO_GENES] = {0};
         double hid = 0, mem = 0, lay = 0, en = 0, age = 0, dens = 0, spd = 0;
+        for(int q = 0; q < 4; q++) st->alive_q[q] = 0;
         int n = 0;
         for(int i = 0; i < w->count; i++){
             const evo_agent* a = &w->agents[i];
@@ -1241,6 +1278,7 @@ void evo_update_stats(evo_world* w){
             en += a->energy / evo_capacity(w, a);
             age += (double)a->age;
             spd += sqrt(a->vel[0] * a->vel[0] + a->vel[1] * a->vel[1]) / evo_top_speed(w, a);
+            st->alive_q[w->cell_q[cell_of(w, a->pos[0], a->pos[1])]]++;
             n++;
         }
         st->alive = n;
@@ -1278,6 +1316,7 @@ void evo_open_log(evo_world* w, const char* root_dir, unsigned seed){
         fprintf(w->log, ",%s_alive,%s_births,%s_eaten,%s_starved,%s_old,%s_immigrants,%s_survival,%s_baseline", p, p, p, p, p, p, p, p);
         for(int k = 0; k < EVO_GENES; k++) fprintf(w->log, ",%s_%s", p, evo_gene_names[k]);
         fprintf(w->log, ",%s_hidden,%s_layers,%s_memory,%s_density,%s_energy,%s_age,%s_generation,%s_speed", p, p, p, p, p, p, p, p);
+        for(int q = 0; q < 4; q++) fprintf(w->log, ",%s_q%d", p, q + 1);
     }
     fprintf(w->log, "\n");
     (void)seed;
@@ -1302,6 +1341,7 @@ void evo_epoch_end(evo_world* w, int epoch, double seconds){
                 st->deaths_age, st->immigrants, evo_survival(w, s), evo_baseline_survival(w, s));
         for(int k = 0; k < EVO_GENES; k++) fprintf(w->log, ",%.6g", st->mean[k]);
         fprintf(w->log, ",%.4g,%.4g,%.4g,%.4g,%.4g,%.6g,%d,%.4g", st->mean_hidden, st->mean_layers, st->mean_memory, st->mean_density, st->mean_energy, st->mean_age, st->max_generation, st->mean_speed);
+        for(int q = 0; q < 4; q++) fprintf(w->log, ",%d", st->alive_q[q]);
     }
     fprintf(w->log, "\n");
     fflush(w->log);

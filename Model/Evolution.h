@@ -68,6 +68,11 @@ typedef struct evo_agent{
     long long  id;
 } evo_agent;
 
+// Gras-Physik eines Gebiets: die allgemeinen Werte oder (mit evo_quadrants) die eines Quadranten.
+typedef struct evo_grass_cfg{
+    double grass_max, growth, seed, noise_scale, speck, threshold, contrast, shift;
+} evo_grass_cfg;
+
 typedef enum { EVO_PHASE_BASELINE, EVO_PHASE_EASY, EVO_PHASE_RAMP, EVO_PHASE_NORMAL } evo_phase;
 
 typedef struct evo_species_stats{
@@ -80,6 +85,7 @@ typedef struct evo_species_stats{
     double mean_hidden, mean_memory, mean_layers, mean_energy, mean_age;
     double mean_density;                   // Anteil vorhandener Verbindungen
     double mean_speed;                     // Tempo / eigenes Hoechsttempo (0 = steht, 1 = Vollgas)
+    int    alive_q[4];                     // Lebende je Quadrant (0 oben links .. 3 unten rechts)
     int    max_generation;
 } evo_species_stats;
 
@@ -100,7 +106,10 @@ typedef struct evo_world{
     double*    zshift;               // Verschiebung des Rauschens je Zelle (waechst beim Abgrasen)
     double*    zshift_tmp;
     double     noise_seed;
-    double*    grass_sat;            // Summen-Tabelle (grid+1)^2 des Grases, jeden Step neu: Fenster-Mittel in O(1)
+    double*    grass_sat;
+    unsigned char* cell_q;           // Quadrant je Graszelle (0 oben links .. 3 unten rechts)
+    evo_grass_cfg gq[4];             // Gras-Physik je Quadrant (ohne evo_quadrants alle gleich), jeden Step aktualisiert
+    double     grass_ref;            // groesste Gras-Energie je Zelle aller Gebiete (Normierung der Sinne und der Anzeige)            // Summen-Tabelle (grid+1)^2 des Grases, jeden Step neu: Fenster-Mittel in O(1)
 
     // Raumgitter fuer die Nachbarsuche
     int        sgrid;
@@ -149,5 +158,7 @@ double evo_capacity(const evo_world* w, const evo_agent* a);
 double evo_survival(const evo_world* w, int species);
 double evo_baseline_survival(const evo_world* w, int species);
 double evo_fertility_at(const evo_world* w, int cx, int cy);
+// Groesste Gras-Energie je Zelle (fuer Normierung und Anzeige)
+double evo_grass_reference(const evo_world* w);
 
 #endif

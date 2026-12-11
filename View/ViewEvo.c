@@ -150,7 +150,7 @@ static void draw_grass(HDC dc, const evo_world* w){
         grass_pixels = malloc(sizeof(unsigned) * (size_t)G * (size_t)G);
         grass_pixels_n = G * G;
     }
-    double gm = w->cfg.evo_grass_max > 1e-12 ? w->cfg.evo_grass_max : 1.0;
+    double gm = evo_grass_reference(w);
     COLORREF barren = RGB(214, 200, 170), fertile_empty = RGB(196, 206, 150), full = RGB(40, 140, 50);
     for(int k = 0; k < G * G; k++){
         // kahl -> fruchtbar, aber abgegrast -> volles Gras
@@ -271,7 +271,11 @@ static void draw_panel(HDC dc, const evo_world* w, int epoch){
     for(int s = 0; s < 2; s++){
         const evo_species_stats* st = &w->st[s];
         COLORREF col = s == EVO_HUNTER ? RGB(170, 30, 20) : RGB(30, 60, 170);
-        swprintf(t, 256, L"%ls: %d lebend  ·  Generation bis %d", s == EVO_HUNTER ? L"Hunter" : L"Preys", st->alive, st->max_generation);
+        if(w->cfg.evo_quadrants)
+            swprintf(t, 256, L"%ls: %d lebend (Q1 %d · Q2 %d · Q3 %d · Q4 %d)  ·  Generation bis %d", s == EVO_HUNTER ? L"Hunter" : L"Preys",
+                     st->alive, st->alive_q[0], st->alive_q[1], st->alive_q[2], st->alive_q[3], st->max_generation);
+        else
+            swprintf(t, 256, L"%ls: %d lebend  ·  Generation bis %d", s == EVO_HUNTER ? L"Hunter" : L"Preys", st->alive, st->max_generation);
         put_text(dc, x, y, font_bold, col, ALIGN_LEFT, t);
         y += 24;
         swprintf(t, 256, L"Geburten %lld  ·  gefressen %lld  ·  verhungert %lld  ·  Alter %lld  ·  Zuwanderer %lld",
@@ -325,6 +329,20 @@ static void draw_world(const evo_world* w, int epoch){
     SelectObject(dc, op);
     SelectObject(dc, ob);
     DeleteObject(border);
+    if(w->cfg.evo_quadrants){
+        // Quadrantengrenzen
+        HPEN qp = CreatePen(PS_DOT, 1, RGB(60, 60, 60));
+        HGDIOBJ oq = SelectObject(dc, qp);
+        int mid = WINDOW_PADDING + ARENA_SIZE / 2;
+        MoveToEx(dc, mid, WINDOW_PADDING, NULL); LineTo(dc, mid, WINDOW_PADDING + ARENA_SIZE);
+        MoveToEx(dc, WINDOW_PADDING, mid, NULL); LineTo(dc, WINDOW_PADDING + ARENA_SIZE, mid);
+        SelectObject(dc, oq);
+        DeleteObject(qp);
+        put_text(dc, WINDOW_PADDING + 6, WINDOW_PADDING + 4, font_small, RGB(40, 40, 40), ALIGN_LEFT, L"Q1");
+        put_text(dc, mid + 6, WINDOW_PADDING + 4, font_small, RGB(40, 40, 40), ALIGN_LEFT, L"Q2");
+        put_text(dc, WINDOW_PADDING + 6, mid + 4, font_small, RGB(40, 40, 40), ALIGN_LEFT, L"Q3");
+        put_text(dc, mid + 6, mid + 4, font_small, RGB(40, 40, 40), ALIGN_LEFT, L"Q4");
+    }
     draw_panel(dc, w, epoch);
     BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
     SelectObject(dc, old);
