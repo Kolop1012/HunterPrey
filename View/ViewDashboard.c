@@ -8,6 +8,7 @@
 #include "../Model/NeuralLogic.h"
 #include "../Model/Simulation.h"
 #include "../Model/Training.h"
+#include "../Model/Evolution.h"
 #include "View.h"
 #include "../Control/App.h"
 
@@ -36,6 +37,14 @@ enum {
     METRIC_CATCH_HOF_HUNTERS,
     METRIC_ACTION_STD,
     METRIC_SECONDS,
+    // Evolutions-Modus
+    EVO_M_PREY, EVO_M_HUNTER,
+    EVO_M_SURV_H, EVO_M_SURV_P,
+    EVO_M_PREY_BIRTHS, EVO_M_PREY_EATEN, EVO_M_HUNTER_BIRTHS, EVO_M_HUNTER_STARVED,
+    EVO_M_SIZE_H, EVO_M_SIZE_P, EVO_M_MUSCLE_H, EVO_M_MUSCLE_P, EVO_M_SIGHT_H, EVO_M_SIGHT_P,
+    EVO_M_FERT_H, EVO_M_FERT_P, EVO_M_SEXUAL_H, EVO_M_SEXUAL_P, EVO_M_HEBB_H, EVO_M_HEBB_P,
+    EVO_M_DENSITY_H, EVO_M_DENSITY_P, EVO_M_HIDDEN_H, EVO_M_HIDDEN_P, EVO_M_MEMORY_P,
+    EVO_M_GRASS, EVO_M_COST, EVO_M_GEN_P, EVO_M_STEP,
     METRIC_COUNT
 };
 
@@ -72,6 +81,24 @@ static const chart_def charts[] = {
     {L"Critic-Qualitaet / Exploration", 2, {{L"Critic Expl. Var. (links)", METRIC_CRITIC_EV, DASH_PBT}, {L"Action-STD (rechts)", METRIC_ACTION_STD, DASH_STD}}, true, true},
 };
 #define CHART_COUNT ((int)(sizeof(charts) / sizeof(charts[0])))
+
+// Evolutions-Modus: eigener Satz Diagramme (Werte je Epoche, Gene als Mittel der Lebenden)
+static const chart_def evo_charts[] = {
+    {L"Populationen", 2, {{L"Preys (links)", EVO_M_PREY, DASH_PREY}, {L"Hunter (rechts)", EVO_M_HUNTER, DASH_HUNTER}}, true, true},
+    {L"Ueberlebensdauer (Steps)", 2, {{L"Hunter (links)", EVO_M_SURV_H, DASH_HUNTER}, {L"Preys (rechts)", EVO_M_SURV_P, DASH_PREY}}, true, true},
+    {L"Preys je Epoche", 2, {{L"Geburten", EVO_M_PREY_BIRTHS, DASH_PREY}, {L"gefressen", EVO_M_PREY_EATEN, DASH_ALERT}}, false, true},
+    {L"Hunter je Epoche", 2, {{L"Geburten", EVO_M_HUNTER_BIRTHS, DASH_HUNTER}, {L"verhungert", EVO_M_HUNTER_STARVED, DASH_ALERT}}, false, true},
+    {L"Gen: Groesse (Masse)", 2, {{L"Hunter", EVO_M_SIZE_H, DASH_HUNTER}, {L"Preys", EVO_M_SIZE_P, DASH_PREY}}, false, true},
+    {L"Gen: Muskel (1 = schnell, 0 = wendig)", 2, {{L"Hunter", EVO_M_MUSCLE_H, DASH_HUNTER}, {L"Preys", EVO_M_MUSCLE_P, DASH_PREY}}, false, true},
+    {L"Gen: Sicht (x Grundweite)", 2, {{L"Hunter", EVO_M_SIGHT_H, DASH_HUNTER}, {L"Preys", EVO_M_SIGHT_P, DASH_PREY}}, false, true},
+    {L"Gen: fruchtbar nach (Steps)", 2, {{L"Hunter (links)", EVO_M_FERT_H, DASH_HUNTER}, {L"Preys (rechts)", EVO_M_FERT_P, DASH_PREY}}, true, true},
+    {L"Sexuell (%)", 2, {{L"Hunter", EVO_M_SEXUAL_H, DASH_HUNTER}, {L"Preys", EVO_M_SEXUAL_P, DASH_PREY}}, false, true},
+    {L"Hebb-Staerke", 2, {{L"Hunter", EVO_M_HEBB_H, DASH_HUNTER}, {L"Preys", EVO_M_HEBB_P, DASH_PREY}}, false, true},
+    {L"Netz: Verbindungen (%) / Encoder-Breite", 3, {{L"Verbindungen H (links)", EVO_M_DENSITY_H, DASH_HUNTER}, {L"Verbindungen P (links)", EVO_M_DENSITY_P, DASH_PREY}, {L"Encoder P (rechts)", EVO_M_HIDDEN_P, DASH_PBT}}, true, true},
+    {L"Gras gesamt / Kostenfaktor", 2, {{L"Gras (links)", EVO_M_GRASS, DASH_STEPS}, {L"Kosten x (rechts)", EVO_M_COST, DASH_RECORD}}, true, true},
+};
+#define EVO_CHART_COUNT ((int)(sizeof(evo_charts) / sizeof(evo_charts[0])))
+static const evo_world* dash_evo = NULL;
 
 static double last_metric_value(int metric){
     for(int i = metric_count - 1; i >= 0; i--){
@@ -266,6 +293,7 @@ static RECT tab_rect(int which, int width){
 }
 
 static void draw_tabs(HDC hdc, int width){
+    if(app.evo != NULL) return;   // Evolutions-Modus: keine Parameter-Ansicht
     const wchar_t* names[2] = {L"Parameter", L"Dashboard"};
     for(int i = 0; i < 2; i++){
         RECT r = tab_rect(i, width);
@@ -278,6 +306,58 @@ static void draw_tabs(HDC hdc, int width){
     }
 }
 
+static void draw_chart_grid(HDC hdc, int width, int height, int charts_top, const chart_def* list, int count){
+    const int margin = 16, gap = 12;
+    int columns = (width - 2 * margin + gap) / (320 + gap);
+    if(columns < 1) columns = 1;
+    if(columns > 4) columns = 4;
+    int rows = (count + columns - 1) / columns;
+    int cell_height = (height - charts_top - margin - gap * (rows - 1)) / rows;
+    if(cell_height < 190) cell_height = 190;
+    for(int c = 0; c < count; c++){
+        int column = c % columns, row = c / columns;
+        int cell_left = margin + (int)((long long)(width - 2 * margin + gap) * column / columns);
+        int cell_right = margin + (int)((long long)(width - 2 * margin + gap) * (column + 1) / columns) - gap;
+        draw_chart(hdc, cell_left, charts_top + row * (cell_height + gap), cell_right - cell_left, cell_height, &list[c]);
+    }
+}
+
+static void paint_evo_dashboard(HDC hdc, int width, int height){
+    const int margin = 16, gap = 12;
+    wchar_t text[256];
+    const evo_world* w = app.evo;
+    put_text(hdc, margin, 12, font_title, DASH_TEXT, ALIGN_LEFT, L"HunterPrey Evolution");
+    swprintf(text, 256, L"Step %lld  \u00b7  Phase: %hs  \u00b7  %d Preys, %d Hunter  \u00b7  Generation bis %d (Preys) / %d (Hunter)",
+             w->step, evo_phase_name(w->phase), w->st[EVO_PREY].alive, w->st[EVO_HUNTER].alive,
+             w->st[EVO_PREY].max_generation, w->st[EVO_HUNTER].max_generation);
+    put_text(hdc, margin, 42, font_text, DASH_TEXT_DIM, ALIGN_LEFT, text);
+    int pill_right = width - margin;
+    pill_right = draw_pill(hdc, pill_right, 14, dashboard_rendering ? L"Rendering" : L"Fast Training", dashboard_rendering ? DASH_STEPS : DASH_PREY);
+    if(w->phase != EVO_PHASE_NORMAL) pill_right = draw_pill(hdc, pill_right, 14, w->phase == EVO_PHASE_RAMP ? L"Uebergang" : L"leichter Start", DASH_RECORD);
+    put_text(hdc, width - margin, 44, font_small, DASH_TEXT_DIM, ALIGN_RIGHT, L"V: Rendering an/aus");
+
+    static const struct { const wchar_t* label; int metric; COLORREF color; } cards[] = {
+        {L"Epoche", -1, DASH_TEXT},
+        {L"Preys", EVO_M_PREY, DASH_PREY},
+        {L"Hunter", EVO_M_HUNTER, DASH_HUNTER},
+        {L"Ueberleben Preys", EVO_M_SURV_P, DASH_PREY},
+        {L"Ueberleben Hunter", EVO_M_SURV_H, DASH_HUNTER},
+        {L"Generation Preys", EVO_M_GEN_P, DASH_PBT},
+        {L"Kostenfaktor", EVO_M_COST, DASH_RECORD},
+        {L"Sekunden / Epoche", METRIC_SECONDS, DASH_SECONDS},
+    };
+    const int card_count = (int)(sizeof(cards) / sizeof(cards[0]));
+    int card_top = 72, card_height = 62;
+    for(int c = 0; c < card_count; c++){
+        int card_left = margin + (int)((long long)(width - 2 * margin + gap) * c / card_count);
+        int card_right = margin + (int)((long long)(width - 2 * margin + gap) * (c + 1) / card_count) - gap;
+        if(cards[c].metric < 0) swprintf(text, 256, L"%d / %d", dashboard_epoch, w->cfg.epochs);
+        else format_value(text, 256, last_metric_value(cards[c].metric));
+        draw_card(hdc, card_left, card_top, card_right - card_left, card_height, cards[c].label, text, cards[c].color);
+    }
+    draw_chart_grid(hdc, width, height, card_top + card_height + gap, evo_charts, EVO_CHART_COUNT);
+}
+
 static void paint_dashboard(HDC hdc, int width, int height){
     const int margin = 16, gap = 12;
     wchar_t text[256];
@@ -286,6 +366,10 @@ static void paint_dashboard(HDC hdc, int width, int height){
     FillRect(hdc, &full, background);
     DeleteObject(background);
 
+    if(app.evo != NULL){
+        paint_evo_dashboard(hdc, width, height);
+        return;
+    }
     put_text(hdc, margin, 12, font_title, DASH_TEXT, ALIGN_LEFT, L"HunterPrey Dashboard");
     if(dash_arena != NULL){
         swprintf(text, 256, L"%d Agenten  \u00b7  %d J\u00e4ger  \u00b7  Encoder \u00d8 %.0f \u00d7 %.1f  \u00b7  GRU \u00d8 %.0f  \u00b7  N-Step \u00d8 %.1f",
@@ -328,19 +412,7 @@ static void paint_dashboard(HDC hdc, int width, int height){
         draw_card(hdc, card_left, card_top, card_right - card_left, card_height, cards[c].label, text, cards[c].color);
     }
 
-    int charts_top = card_top + card_height + gap;
-    int columns = (width - 2 * margin + gap) / (320 + gap);
-    if(columns < 1) columns = 1;
-    if(columns > 4) columns = 4;
-    int rows = (CHART_COUNT + columns - 1) / columns;
-    int cell_height = (height - charts_top - margin - gap * (rows - 1)) / rows;
-    if(cell_height < 190) cell_height = 190;
-    for(int c = 0; c < CHART_COUNT; c++){
-        int column = c % columns, row = c / columns;
-        int cell_left = margin + (int)((long long)(width - 2 * margin + gap) * column / columns);
-        int cell_right = margin + (int)((long long)(width - 2 * margin + gap) * (column + 1) / columns) - gap;
-        draw_chart(hdc, cell_left, charts_top + row * (cell_height + gap), cell_right - cell_left, cell_height, &charts[c]);
-    }
+    draw_chart_grid(hdc, width, height, card_top + card_height + gap, charts, CHART_COUNT);
 }
 
 // ===== param_adjust_view =====
@@ -581,7 +653,7 @@ static LRESULT CALLBACK dashboard_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
         RECT client;
         GetClientRect(hwnd, &client);
         int width = client.right - client.left;
-        for(int i = 0; i < 2; i++){
+        for(int i = 0; i < 2 && app.evo == NULL; i++){
             RECT r = tab_rect(i, width);
             if(mx >= r.left && mx <= r.right && my >= r.top && my <= r.bottom){
                 set_dashboard_mode(hwnd, i == 0 ? DASH_PARAMS : DASH_METRICS);
@@ -680,6 +752,73 @@ void view_dashboard_repaint(void){
 void view_dashboard_tick(void){
     ULONGLONG now = GetTickCount64();
     if(dashboard_dirty && now - dashboard_last_paint >= 100) view_dashboard_repaint();
+}
+
+static int dash_new_row(int epoch){
+    if(metric_count == MAX_EPOCH_HISTORY){
+        for(int m = 0; m < METRIC_COUNT; m++){
+            memmove(metric_history[m], metric_history[m] + 1, sizeof(double) * (MAX_EPOCH_HISTORY - 1));
+        }
+        metric_count--;
+    }
+    int i = metric_count++;
+    metric_first_epoch = epoch - i;
+    for(int m = 0; m < METRIC_COUNT; m++) metric_history[m][i] = NAN;
+    return i;
+}
+
+void dashboard_record_evo_epoch(const evo_world* w, int epoch, double seconds, bool rendered){
+    static long long prev[2][4];   // Geburten, gefressen, verhungert je Art beim letzten Aufruf
+    dash_evo = w;
+    int i = dash_new_row(epoch);
+    const evo_species_stats* h = &w->st[EVO_HUNTER];
+    const evo_species_stats* p = &w->st[EVO_PREY];
+    metric_history[EVO_M_PREY][i] = p->alive;
+    metric_history[EVO_M_HUNTER][i] = h->alive;
+    metric_history[EVO_M_SURV_H][i] = evo_survival(w, EVO_HUNTER);
+    metric_history[EVO_M_SURV_P][i] = evo_survival(w, EVO_PREY);
+    metric_history[EVO_M_PREY_BIRTHS][i] = (double)(p->births - prev[EVO_PREY][0]);
+    metric_history[EVO_M_PREY_EATEN][i] = (double)(p->deaths_eaten - prev[EVO_PREY][1]);
+    metric_history[EVO_M_HUNTER_BIRTHS][i] = (double)(h->births - prev[EVO_HUNTER][0]);
+    metric_history[EVO_M_HUNTER_STARVED][i] = (double)(h->deaths_starved - prev[EVO_HUNTER][2]);
+    for(int s = 0; s < 2; s++){
+        prev[s][0] = w->st[s].births;
+        prev[s][1] = w->st[s].deaths_eaten;
+        prev[s][2] = w->st[s].deaths_starved;
+    }
+    metric_history[EVO_M_SIZE_H][i] = h->mean[0];
+    metric_history[EVO_M_SIZE_P][i] = p->mean[0];
+    metric_history[EVO_M_MUSCLE_H][i] = h->mean[1];
+    metric_history[EVO_M_MUSCLE_P][i] = p->mean[1];
+    metric_history[EVO_M_SIGHT_H][i] = h->mean[2];
+    metric_history[EVO_M_SIGHT_P][i] = p->mean[2];
+    metric_history[EVO_M_FERT_H][i] = h->mean[5];
+    metric_history[EVO_M_FERT_P][i] = p->mean[5];
+    metric_history[EVO_M_SEXUAL_H][i] = 100.0 * h->mean[7];
+    metric_history[EVO_M_SEXUAL_P][i] = 100.0 * p->mean[7];
+    metric_history[EVO_M_HEBB_H][i] = h->mean[9];
+    metric_history[EVO_M_HEBB_P][i] = p->mean[9];
+    metric_history[EVO_M_DENSITY_H][i] = 100.0 * h->mean_density;
+    metric_history[EVO_M_DENSITY_P][i] = 100.0 * p->mean_density;
+    metric_history[EVO_M_HIDDEN_H][i] = h->mean_hidden;
+    metric_history[EVO_M_HIDDEN_P][i] = p->mean_hidden;
+    metric_history[EVO_M_MEMORY_P][i] = p->mean_memory;
+    double grass = 0.0;
+    for(int k = 0; k < w->grid * w->grid; k++) grass += w->grass[k];
+    metric_history[EVO_M_GRASS][i] = grass;
+    metric_history[EVO_M_COST][i] = w->cfg.evo_easy_cost_factor + (1.0 - w->cfg.evo_easy_cost_factor) * w->easy;
+    metric_history[EVO_M_GEN_P][i] = p->max_generation;
+    metric_history[EVO_M_STEP][i] = (double)w->step;
+    metric_history[METRIC_SECONDS][i] = seconds;
+    dashboard_epoch = epoch;
+    dashboard_rendering = rendered;
+    dashboard_dirty = true;
+}
+
+void dashboard_set_rendering(bool rendered){
+    if(dashboard_rendering == rendered) return;
+    dashboard_rendering = rendered;
+    dashboard_dirty = true;
 }
 
 void dashboard_record_epoch(arena* a, int epoch, double seconds, bool rendered){

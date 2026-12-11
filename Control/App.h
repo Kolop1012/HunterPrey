@@ -17,6 +17,7 @@ typedef struct app_state{
     bool pending_valid;       // CFG_EPOCH-Aenderungen uebernehmen beim naechsten Epochenbeginn
     bool render_running;      // Arena-Fenster offen
     bool force_render;        // V-Taste: Rendern erzwingen
+    bool evo_render;          // Evolutions-Modus: Welt zeichnen (V schaltet um)
     bool skip_current_epoch;  // Enter: Epoche abbrechen
     int selected_agent;       // Agent fuer die AgentPOV-Ansicht (-1 = keiner)
     int selected_is_hunter;   // Rolle der Auswahl, damit sie epochenuebergreifend erhalten bleibt

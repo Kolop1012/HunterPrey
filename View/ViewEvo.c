@@ -10,8 +10,9 @@
 #include "../Control/App.h"
 
 // Fenster des Evolutions-Modus: links die Welt (Gras als Bild, Agenten als Kreise), rechts Kennzahlen und
-// die Populationen im Verlauf. Tasten: Pfeil hoch/runter = schneller/langsamer, Ende = volle Geschwindigkeit,
-// Leertaste = Pause. Die View liest die Welt nur.
+// die Populationen im Verlauf. Tempo per Schieberegler (logarithmisch 10..100 000 Steps/s, ganz rechts = maximal)
+// oder Tasten (Pfeil hoch/runter, Ende = maximal), Leertaste = Pause, V = Rendering an/aus (App). Die View liest
+// die Welt nur.
 
 static HWND evo_window = NULL;
 static double evo_speed = 0.0;       // Steps pro Sekunde, 0 = so schnell wie moeglich
@@ -22,6 +23,57 @@ static int grass_pixels_n = 0;
 
 #define EVO_PANEL_X (WINDOW_PADDING + ARENA_SIZE + 40)
 #define EVO_FRAME_RATE 30.0
+
+// Tempo-Schieberegler
+#define EVO_SLIDER_X0 (EVO_PANEL_X + 10)
+#define EVO_SLIDER_X1 (EVO_PANEL_X + 520)
+#define EVO_SLIDER_Y  (WINDOW_PADDING + 128)
+#define EVO_SPEED_LOG_MIN 1.0    // 10 Steps/s
+#define EVO_SPEED_LOG_MAX 5.0    // 100 000 Steps/s
+#define EVO_SLIDER_MAX_ZONE 0.94 // rechts davon: so schnell wie moeglich
+static bool evo_slider_drag = false;
+
+static int evo_slider_x(void){
+    double t = evo_speed <= 0.0 ? 1.0 : (log10(evo_speed) - EVO_SPEED_LOG_MIN) / (EVO_SPEED_LOG_MAX - EVO_SPEED_LOG_MIN) * EVO_SLIDER_MAX_ZONE;
+    t = t < 0 ? 0 : (t > 1 ? 1 : t);
+    return EVO_SLIDER_X0 + (int)(t * (EVO_SLIDER_X1 - EVO_SLIDER_X0));
+}
+
+static void evo_slider_set(int x){
+    double t = (double)(x - EVO_SLIDER_X0) / (double)(EVO_SLIDER_X1 - EVO_SLIDER_X0);
+    t = t < 0 ? 0 : (t > 1 ? 1 : t);
+    if(t >= EVO_SLIDER_MAX_ZONE) evo_speed = 0.0;
+    else evo_speed = pow(10.0, EVO_SPEED_LOG_MIN + t / EVO_SLIDER_MAX_ZONE * (EVO_SPEED_LOG_MAX - EVO_SPEED_LOG_MIN));
+    evo_dirty = true;
+}
+
+static bool evo_slider_hit(int x, int y){
+    return x >= EVO_SLIDER_X0 - 12 && x <= EVO_SLIDER_X1 + 12 && y >= EVO_SLIDER_Y - 16 && y <= EVO_SLIDER_Y + 16;
+}
+
+static void draw_slider(HDC dc){
+    HPEN track = CreatePen(PS_SOLID, 3, RGB(90, 110, 90));
+    HGDIOBJ op = SelectObject(dc, track);
+    MoveToEx(dc, EVO_SLIDER_X0, EVO_SLIDER_Y, NULL);
+    LineTo(dc, EVO_SLIDER_X1, EVO_SLIDER_Y);
+    static const struct { double v; const wchar_t* label; } ticks[] = {{10, L"10"}, {100, L"100"}, {1000, L"1k"}, {10000, L"10k"}, {100000, L"100k"}};
+    for(int k = 0; k < 5; k++){
+        double t = (log10(ticks[k].v) - EVO_SPEED_LOG_MIN) / (EVO_SPEED_LOG_MAX - EVO_SPEED_LOG_MIN) * EVO_SLIDER_MAX_ZONE;
+        int x = EVO_SLIDER_X0 + (int)(t * (EVO_SLIDER_X1 - EVO_SLIDER_X0));
+        MoveToEx(dc, x, EVO_SLIDER_Y - 6, NULL);
+        LineTo(dc, x, EVO_SLIDER_Y + 6);
+        put_text(dc, x, EVO_SLIDER_Y + 10, font_small, RGB(90, 90, 90), ALIGN_CENTER, ticks[k].label);
+    }
+    put_text(dc, EVO_SLIDER_X1, EVO_SLIDER_Y + 10, font_small, RGB(90, 90, 90), ALIGN_CENTER, L"max");
+    SelectObject(dc, op);
+    DeleteObject(track);
+    HBRUSH knob = CreateSolidBrush(RGB(40, 140, 60));
+    HGDIOBJ ob = SelectObject(dc, knob);
+    int kx = evo_slider_x();
+    Ellipse(dc, kx - 9, EVO_SLIDER_Y - 9, kx + 10, EVO_SLIDER_Y + 10);
+    SelectObject(dc, ob);
+    DeleteObject(knob);
+}
 
 static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam){
     if(msg == WM_CLOSE){
@@ -38,6 +90,28 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         evo_dirty = true;
         return 0;
     }
+    if(msg == WM_LBUTTONDOWN){
+        int mx = (short)LOWORD(lparam), my = (short)HIWORD(lparam);
+        if(evo_slider_hit(mx, my)){
+            evo_slider_drag = true;
+            SetCapture(hwnd);
+            evo_slider_set(mx);
+        }
+        return 0;
+    }
+    if(msg == WM_MOUSEMOVE && evo_slider_drag){
+        evo_slider_set((short)LOWORD(lparam));
+        return 0;
+    }
+    if(msg == WM_LBUTTONUP && evo_slider_drag){
+        evo_slider_drag = false;
+        ReleaseCapture();
+        return 0;
+    }
+    if(msg == WM_CAPTURECHANGED){
+        evo_slider_drag = false;
+        return 0;
+    }
     if(msg == WM_KEYDOWN){
         if(wparam == VK_UP) evo_speed = evo_speed <= 0.0 ? 0.0 : evo_speed * 2.0;
         if(wparam == VK_DOWN) evo_speed = evo_speed <= 0.0 ? 2000.0 : (evo_speed / 2.0 < 1.0 ? 1.0 : evo_speed / 2.0);
@@ -51,7 +125,10 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 }
 
 static bool ensure_window(void){
-    if(evo_window != NULL) return app.render_running;
+    if(evo_window != NULL){
+        if(!IsWindowVisible(evo_window)) ShowWindow(evo_window, SW_SHOWNOACTIVATE);   // nach Schliessen per V wieder da
+        return true;
+    }
     if(!register_window_class(L"HunterPreyEvo", evo_proc)) return false;
     init_fonts();
     evo_window = CreateWindowExW(0, L"HunterPreyEvo", L"HunterPrey Evolution", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
@@ -153,10 +230,12 @@ static void draw_panel(HDC dc, const evo_world* w, int epoch){
         put_text(dc, x, y, font_text, RGB(30, 30, 30), ALIGN_LEFT, t);
         y += 24;
     }
-    if(evo_speed > 0.0) swprintf(t, 256, L"Tempo: %.0f Steps/s%ls  (Pfeile hoch/runter, Ende = max, Leertaste = Pause)", evo_speed, evo_paused ? L"  PAUSE" : L"");
-    else swprintf(t, 256, L"Tempo: maximal%ls  (Pfeil runter = langsamer, Leertaste = Pause)", evo_paused ? L"  PAUSE" : L"");
-    put_text(dc, x, y, font_small, RGB(90, 90, 90), ALIGN_LEFT, t);
-    y += 30;
+    if(evo_speed > 0.0) swprintf(t, 256, L"Tempo: %.0f Steps/s%ls", evo_speed, evo_paused ? L"  ·  PAUSE" : L"");
+    else swprintf(t, 256, L"Tempo: maximal%ls", evo_paused ? L"  ·  PAUSE" : L"");
+    put_text(dc, x, y, font_bold, RGB(30, 30, 30), ALIGN_LEFT, t);
+    put_text(dc, x + 260, y + 2, font_small, RGB(90, 90, 90), ALIGN_LEFT, L"Leertaste = Pause  ·  V = Fast Training");
+    draw_slider(dc);
+    y = EVO_SLIDER_Y + 36;
     for(int s = 0; s < 2; s++){
         const evo_species_stats* st = &w->st[s];
         COLORREF col = s == EVO_HUNTER ? RGB(170, 30, 20) : RGB(30, 60, 170);
