@@ -303,4 +303,8 @@ Rechenzeit hier etwa 11 s je 2000 Steps (2 Kerne).
 ### Fenster: Zoom
 Alles wird massstabsgetreu gezeichnet; zu kleine Koerper erscheinen als Punkt. Mausrad = Zoom um den
 Mauszeiger (1x bis 32x), Ziehen = Ausschnitt verschieben, Pos1 = ganze Welt. Bei Zoom 2 sieht ein Quadrant
-genauso aus wie frueher die ganze alte Arena.
+genauso aus wie frueher die ganze alte Arena: gleiche Agentengroesse (alte Mindestgroesse 5 px waechst mit dem
+Zoom mit), Grasfarbe je Quadrant auf dessen eigene Gras-Energie bezogen.
+
+`presets/VierWeideland.cfg`: Kontroll-Preset, alle vier Quadranten = Weideland. Jeder Quadrant muss bei Zoom 2
+aussehen wie die alte Weideland-Arena.
