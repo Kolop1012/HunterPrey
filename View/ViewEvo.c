@@ -227,8 +227,10 @@ static void draw_grass(HDC dc, const evo_world* w){
         for(int cc = 0; cc < nw; cc++){
             int k = (r0 + r) * G + (c0 + cc);
             // kahl -> fruchtbar, aber abgegrast -> volles Gras
+            // Farbe je Quadrant auf dessen eigene Gras-Energie bezogen: jeder Quadrant sieht aus wie seine alte Arena
+            double qm = w->cfg.evo_quadrants ? w->gq[w->cell_q[k]].grass_max : gm;
             COLORREF c = mix(barren, fertile_empty, w->fertility[k]);
-            c = mix(c, full, w->grass[k] / gm);
+            c = mix(c, full, w->grass[k] / (qm > 1e-12 ? qm : gm));
             grass_pixels[r * nw + cc] = (unsigned)(GetBValue(c) | (GetGValue(c) << 8) | (GetRValue(c) << 16));
         }
     }
@@ -292,7 +294,13 @@ static void draw_agents(HDC dc, const evo_world* w){
         if(a->pos[0] < x0 - rw || a->pos[0] > x0 + span + rw || a->pos[1] < y0 - rw || a->pos[1] > y0 + span + rw) continue;
         int x = WINDOW_PADDING + (int)lround((a->pos[0] - x0) * scale);
         int y = WINDOW_PADDING + (int)lround((a->pos[1] - y0) * scale);
-        int r = (int)lround(rw * scale);   // massstabsgetreu
+        // wie die alte Ansicht: 1.3-fach, mindestens 5 px bei einer 1000er-Arena auf 800 px.
+        // Die Mindestgroesse waechst mit dem Zoom mit, damit eine Arena-Kante (bei Quadranten: eine
+        // Quadranten-Kante) auf ganzem Fenster genau so aussieht wie frueher.
+        double arena = w->cfg.evo_quadrants ? 0.5 * w->cfg.border_length : w->cfg.border_length;
+        double rmin = 5.0 * scale * arena / ARENA_SIZE;
+        double rd = rw * scale * 1.3;
+        int r = (int)lround(rd > rmin ? rd : rmin);
         if(r < 2){
             // zu klein fuer eine Form: ein Punkt in der Artfarbe
             COLORREF c = look_color(a->species, a->g.look[2]);
