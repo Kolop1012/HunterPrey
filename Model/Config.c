@@ -436,10 +436,16 @@ static void preset_path(const char* name, char* out, int size){
     snprintf(out, (size_t)size, "%s/%s.cfg", PRESET_DIR, name);
 }
 
+// Ein Preset ist eine vollstaendige Beschreibung: fehlende Schluessel (z. B. Parameter, die es beim Speichern noch
+// nicht gab) bekommen ihren Standardwert statt den Wert des vorher geladenen Presets.
 bool cfg_load_preset(sim_config* cfg, const char* name){
     char path[256];
     preset_path(name, path, sizeof(path));
-    return cfg_load_file(cfg, path);
+    sim_config loaded;
+    cfg_defaults(&loaded);
+    if(!cfg_load_file(&loaded, path)) return false;
+    *cfg = loaded;
+    return true;
 }
 
 bool cfg_save_preset(const sim_config* cfg, const char* name){
