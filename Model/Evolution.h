@@ -18,8 +18,9 @@
 
 // Eingaben je Nachbar-Slot: Naehe-Vektor x/y, Geschwindigkeit x/y, relative Masse
 #define EVO_SLOT_VALUES 5
-// Anhang: 4 Wand-Abstaende, eigene Geschwindigkeit x/y, eigene Energie, Gras hier, Gras-Gefaelle x/y
-#define EVO_TAIL 10
+// Anhang: 4 Wand-Abstaende, eigene Geschwindigkeit x/y, eigene Energie, Gras hier,
+// mittlere Grasdichte im Sichtfenster, Richtung zu mehr Gras x/y (rechte minus linke bzw. untere minus obere Haelfte)
+#define EVO_TAIL 11
 #define EVO_INPUT (NN_NEIGHBOURS * EVO_SLOT_VALUES + EVO_TAIL)
 
 // Gene. Die Abwaegungen (Kosten, Geschwindigkeit, Wendigkeit) sind fest verdrahtet, siehe evo_body_*() in Evolution.c.
@@ -70,7 +71,7 @@ typedef struct evo_species_stats{
     double base_exposure, base_deaths;     // Zufalls-Basislinie (erste evo_baseline_steps)
     double ema_exposure, ema_deaths;       // gleitend ueber evo_survival_window
     double mean[EVO_GENES];                // Gen-Mittel, Reihenfolge wie evo_gene_names
-    double mean_hidden, mean_memory, mean_energy, mean_age;
+    double mean_hidden, mean_memory, mean_layers, mean_energy, mean_age;
     double mean_density;                   // Anteil vorhandener Verbindungen
     int    max_generation;
 } evo_species_stats;
@@ -92,6 +93,7 @@ typedef struct evo_world{
     double*    zshift;               // Verschiebung des Rauschens je Zelle (waechst beim Abgrasen)
     double*    zshift_tmp;
     double     noise_seed;
+    double*    grass_sat;            // Summen-Tabelle (grid+1)^2 des Grases, jeden Step neu: Fenster-Mittel in O(1)
 
     // Raumgitter fuer die Nachbarsuche
     int        sgrid;

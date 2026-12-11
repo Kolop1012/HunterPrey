@@ -43,9 +43,9 @@ int main(int argc, char** argv){
     evo_update_stats(w);
     for(int s = 0; s < 2; s++){
         const evo_species_stats* st = &w->st[s];
-        printf("%s: lebend %d | Gene: Groesse %.2f Muskel %.2f Sicht %.2f Schwelle %.2f Invest %.2f Fruchtbar %.0f Mutation %.3f sexuell %.0f%% | Netz %.1f/%.1f, Verbindungen %.0f%%, Verdrahtung %.2f | Hebb %.4f (A %.2f B %.2f C %.2f D %.2f) | Energie %.2f | Alter %.0f\n",
+        printf("%s: lebend %d | Gene: Groesse %.2f Muskel %.2f Sicht %.2f Schwelle %.2f Invest %.2f Fruchtbar %.0f Mutation %.3f sexuell %.0f%% | Netz %.1f x %.1f, GRU %.1f, Verbindungen %.0f%%, Verdrahtung %.2f | Hebb %.4f (A %.2f B %.2f C %.2f D %.2f) | Energie %.2f | Alter %.0f\n",
                s == 0 ? "Hunter" : "Preys", st->alive, st->mean[0], st->mean[1], st->mean[2], st->mean[3], st->mean[4], st->mean[5],
-               st->mean[6], 100.0 * st->mean[7], st->mean_hidden, st->mean_memory, 100.0 * st->mean_density, st->mean[8],
+               st->mean[6], 100.0 * st->mean[7], st->mean_hidden, st->mean_layers, st->mean_memory, 100.0 * st->mean_density, st->mean[8],
                st->mean[9], st->mean[10], st->mean[11], st->mean[12], st->mean[13], st->mean_energy, st->mean_age);
     }
     printf("Laufzeit %.1f s\n", omp_get_wtime() - t0);

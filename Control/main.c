@@ -29,7 +29,9 @@ int main(void){
             return 1;
         }
         app.render_running = true;
+        app.evo_render = cfg.render_start_epoch <= 1;
         evo_open_log(app.evo, PERSIST_DIR, seed);
+        view_dashboard_create();
         printf("Evolutions-Modus: %d Hunter, %d Preys, Welt %g, Gras %dx%d\n", cfg.evo_start_hunters, cfg.evo_start_prey,
                cfg.border_length, cfg.evo_grid, cfg.evo_grid);
         app_run_evo();

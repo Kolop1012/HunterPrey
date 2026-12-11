@@ -355,6 +355,8 @@ typedef struct cfg_param{
 #define CFG_SCOPE_EVO  1
 #define CFG_SCOPE_BOTH 2
 int cfg_param_scope(const cfg_param* p);
+// Kurze Erklaerung eines Parameters (Tooltip im Startfenster); NULL wenn keine hinterlegt ist.
+const wchar_t* cfg_param_help(const char* key);
 static inline bool cfg_param_visible(const cfg_param* p, bool evo_mode){
     int s = cfg_param_scope(p);
     return s == CFG_SCOPE_BOTH || (s == CFG_SCOPE_EVO) == evo_mode;

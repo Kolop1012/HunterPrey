@@ -74,6 +74,8 @@ void view_dashboard_create(void);
 void view_dashboard_repaint(void);
 void view_dashboard_tick(void);
 void dashboard_record_epoch(arena* a, int epoch, double seconds, bool rendered);
+void dashboard_record_evo_epoch(const struct evo_world* w, int epoch, double seconds, bool rendered);
+void dashboard_set_rendering(bool rendered);
 
 // ===== Start-Konfigurationsfenster (modal) =====
 // Befuellt cfg ueber die GUI; checkpoint_out erhaelt den gewaehlten Checkpoint-Pfad oder "".

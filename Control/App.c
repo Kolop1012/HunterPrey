@@ -27,10 +27,19 @@ static void toggle_render_mode(void){
     }
 }
 
+// Evolutions-Modus: V schaltet zwischen gezeichneter Welt und schnellem Durchlauf (das Dashboard laeuft weiter).
+static void toggle_evo_render(void){
+    app.evo_render = !app.evo_render;
+    if(app.evo_render) app.render_running = true;   // ein geschlossenes Fenster kommt wieder
+    dashboard_set_rendering(app.evo_render);
+    printf("  [V] %s\n", app.evo_render ? "Rendering aktiviert" : "Fast Training aktiviert");
+}
+
 void app_pump_input(void){
     static bool v_prev_state = false;
     bool v_now = (GetAsyncKeyState('V') & 0x8000) != 0;
-    if(v_now && !v_prev_state && app.a != NULL) toggle_render_mode();
+    if(v_now && !v_prev_state && app.evo != NULL) toggle_evo_render();
+    else if(v_now && !v_prev_state && app.a != NULL) toggle_render_mode();
     v_prev_state = v_now;
     view_pump_events();
 }
@@ -127,17 +136,22 @@ void app_run_evo(void){
     for(int e = 1; e <= w->cfg.epochs; e++){
         double t0 = omp_get_wtime();
         evo_epoch_begin(w, e);
-        bool render = e >= w->cfg.render_start_epoch && app.render_running;
+        if(e == w->cfg.render_start_epoch) app.evo_render = true;
+        bool rendered = false;
         for(int s = 0; s < w->cfg.evo_epoch_steps; s++){
             evo_step(w);
-            if(render){
+            if(app.evo_render && app.render_running){
                 if(s % 50 == 0) evo_update_stats(w);   // Kennzahlen fuer die Anzeige
                 view_evo_frame(w, e);
-            } else if(s % 256 == 0){
-                process_window_messages();
+                rendered = true;
+                if(s % 16 == 0) app_pump_input();
+            } else if(s % 128 == 0){
+                app_pump_input();
             }
         }
         evo_epoch_end(w, e, omp_get_wtime() - t0);
+        dashboard_record_evo_epoch(w, e, omp_get_wtime() - t0, rendered);
+        view_dashboard_repaint();
         app.last_epoch_done = e;
     }
 }

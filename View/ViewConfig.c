@@ -4,6 +4,7 @@
 #include <string.h>
 #include <wchar.h>
 #include <windows.h>
+#include <commctrl.h>
 #include "../Model/Config.h"
 #include "../Model/NeuralLogic.h"
 #include "../Model/Persistence.h"
@@ -96,6 +97,63 @@ static void cfg_set_evo_view(HWND hwnd, bool on){
     evo_view = on;
     cfg_layout_fields();
     InvalidateRect(hwnd, NULL, TRUE);
+}
+
+// ===== Tooltips: Erklaerung je Parameter beim Ueberfahren von Beschriftung oder Feld =====
+// comctl32 wird zur Laufzeit geladen, damit der Build-Befehl gleich bleibt.
+static HWND cfg_tooltip = NULL;
+
+static void cfg_create_tooltips(HWND hwnd, HINSTANCE inst){
+    HMODULE cc = LoadLibraryW(L"comctl32.dll");
+    if(cc == NULL) return;
+    typedef BOOL (WINAPI *icc_fn)(const INITCOMMONCONTROLSEX*);
+    icc_fn icc = (icc_fn)(void*)GetProcAddress(cc, "InitCommonControlsEx");
+    if(icc != NULL){
+        INITCOMMONCONTROLSEX x = {sizeof(x), ICC_WIN95_CLASSES};
+        icc(&x);
+    }
+    cfg_tooltip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, hwnd, NULL, inst, NULL);
+    if(cfg_tooltip == NULL) return;
+    SendMessageW(cfg_tooltip, TTM_SETMAXTIPWIDTH, 0, 440);
+    SendMessageW(cfg_tooltip, TTM_SETDELAYTIME, TTDT_AUTOPOP, 30000);
+    SendMessageW(cfg_tooltip, TTM_SETDELAYTIME, TTDT_INITIAL, 350);
+    for(int i = 0; i < cfg_edit_count; i++){
+        HWND parts[2] = {cfg_labels[i], cfg_edits[i]};
+        for(int k = 0; k < 2; k++){
+            TOOLINFOW ti;
+            memset(&ti, 0, sizeof(ti));
+            ti.cbSize = TTTOOLINFOW_V2_SIZE;   // ohne Manifest laeuft comctl32 v5; die volle Groesse lehnt es ab
+            ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+            ti.hwnd = hwnd;
+            ti.uId = (UINT_PTR)parts[k];
+            ti.lpszText = LPSTR_TEXTCALLBACKW;
+            SendMessageW(cfg_tooltip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+        }
+    }
+}
+
+// Text erst beim Anzeigen bauen: Erklaerung + Schluessel, Bereich und wann eine Aenderung wirkt.
+static bool cfg_tooltip_text(NMHDR* hdr){
+    if(cfg_tooltip == NULL || hdr->hwndFrom != cfg_tooltip || hdr->code != TTN_GETDISPINFOW) return false;
+    NMTTDISPINFOW* d = (NMTTDISPINFOW*)hdr;
+    HWND child = (HWND)d->hdr.idFrom;
+    static wchar_t text[900];
+    for(int i = 0; i < cfg_edit_count; i++){
+        if(child != cfg_labels[i] && child != cfg_edits[i]) continue;
+        const cfg_param* p = cfg_param_at(i);
+        const wchar_t* help = cfg_param_help(p->key);
+        const wchar_t* when = p->apply == CFG_LIVE ? L"sofort" : (p->apply == CFG_EPOCH ? L"ab naechster Epoche" : L"Neustart des Trainings");
+        wchar_t range[96];
+        if(p->type == CFG_T_BOOL) swprintf(range, 96, L"an/aus");
+        else if(p->max >= CFG_NO_MAX) swprintf(range, 96, L"ab %g", p->min);
+        else swprintf(range, 96, L"%g bis %g", p->min, p->max);
+        swprintf(text, 900, L"%ls\n\n%hs  \u00b7  %ls  \u00b7  Aenderung im Lauf: %ls",
+                 help != NULL ? help : p->label, p->key, range, when);
+        d->lpszText = text;
+        return true;
+    }
+    return false;
 }
 
 static HBRUSH cfg_bg_brush(void){
@@ -680,7 +738,7 @@ static void cfg_create_controls(HWND hwnd){
         int row = i % rows;
         int x = 16 + col * col_w;
         int y = CFG_GRID_TOP + row * CFG_ROW_H;
-        HWND label = CreateWindowExW(0, L"STATIC", p->label, WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP,
+        HWND label = CreateWindowExW(0, L"STATIC", p->label, WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP | SS_NOTIFY,
             x, y + 4, col_w - 92, 20, hwnd, NULL, inst, NULL);
         cfg_labels[i] = label;
         if(p->type == CFG_T_BOOL){
@@ -724,6 +782,7 @@ static void cfg_create_controls(HWND hwnd){
 
     // Schrift fuer alle Kind-Controls
     EnumChildWindows(hwnd, set_child_font, (LPARAM)font_text);
+    cfg_create_tooltips(hwnd, inst);
     SendMessageW(train, WM_SETFONT, (WPARAM)font_bold, TRUE);
 }
 
@@ -743,6 +802,7 @@ static LRESULT CALLBACK config_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         }
         return 0;
     }
+    if(msg == WM_NOTIFY && cfg_tooltip_text((NMHDR*)lparam)) return 0;
     if(msg == WM_COMMAND){
         int id = LOWORD(wparam);
         if(id == IDC_PRESET_SELECT && HIWORD(wparam) == BN_CLICKED){ cfg_on_select_preset(); return 0; }
