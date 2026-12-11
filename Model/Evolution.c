@@ -32,21 +32,28 @@ static double hash3(int x, int y, int z, uint32_t seed){
 }
 static double smooth(double t){ return t * t * (3.0 - 2.0 * t); }
 static double lerp(double a, double b, double t){ return a + (b - a) * t; }
-static double vnoise(double x, double y, double z, uint32_t seed){
+static int pmod(int a, int p){
+    if(p <= 0) return a;
+    int r = a % p;
+    return r < 0 ? r + p : r;
+}
+// period > 0: Gitter wiederholt sich alle period Einheiten in x und y (kachelbar, fuer die Welt ohne Waende).
+static double vnoise(double x, double y, double z, uint32_t seed, int period){
     int xi = (int)floor(x), yi = (int)floor(y), zi = (int)floor(z);
     double tx = smooth(x - xi), ty = smooth(y - yi), tz = smooth(z - zi);
+    int x0 = pmod(xi, period), x1 = pmod(xi + 1, period), y0 = pmod(yi, period), y1 = pmod(yi + 1, period);
     double c[2];
     for(int dz = 0; dz < 2; dz++){
-        double a = lerp(hash3(xi, yi, zi + dz, seed), hash3(xi + 1, yi, zi + dz, seed), tx);
-        double b = lerp(hash3(xi, yi + 1, zi + dz, seed), hash3(xi + 1, yi + 1, zi + dz, seed), tx);
+        double a = lerp(hash3(x0, y0, zi + dz, seed), hash3(x1, y0, zi + dz, seed), tx);
+        double b = lerp(hash3(x0, y1, zi + dz, seed), hash3(x1, y1, zi + dz, seed), tx);
         c[dz] = lerp(a, b, ty);
     }
     return lerp(c[0], c[1], tz);
 }
-static double fbm(double x, double y, double z, int octaves, uint32_t seed){
+static double fbm(double x, double y, double z, int octaves, uint32_t seed, int period){
     double sum = 0.0, amp = 1.0, norm = 0.0, f = 1.0;
     for(int o = 0; o < octaves; o++){
-        sum += amp * vnoise(x * f, y * f, z * f, seed + (uint32_t)o * 101u);
+        sum += amp * vnoise(x * f, y * f, z * f, seed + (uint32_t)o * 101u, period > 0 ? period * (int)f : 0);
         norm += amp;
         amp *= 0.5;
         f *= 2.0;
@@ -57,14 +64,18 @@ static double fbm(double x, double y, double z, int octaves, uint32_t seed){
 // Fruchtbarkeit einer Zelle: grosse Flecken (fBm ueber der Schwelle) + kleine Sprenkel (hochfrequent, nur die Spitzen).
 double evo_fertility_at(const evo_world* w, int cx, int cy){
     const sim_config* c = &w->cfg;
-    double u = ((double)cx + 0.5) / (double)w->grid * c->evo_noise_scale;
-    double v = ((double)cy + 0.5) / (double)w->grid * c->evo_noise_scale;
+    // Ohne Waende muss das Rauschen am Rand nahtlos weitergehen: ganzzahlige Fleckenzahl je Seite, Gitter periodisch.
+    int period = c->evo_wrap ? (int)floor(c->evo_noise_scale + 0.5) : 0;
+    if(c->evo_wrap && period < 1) period = 1;
+    double scale = c->evo_wrap ? (double)period : c->evo_noise_scale;
+    double u = ((double)cx + 0.5) / (double)w->grid * scale;
+    double v = ((double)cy + 0.5) / (double)w->grid * scale;
     double z = w->zshift[cy * w->grid + cx];
     uint32_t seed = (uint32_t)w->noise_seed;
-    double base = fbm(u, v, z, c->evo_noise_octaves, seed);
+    double base = fbm(u, v, z, c->evo_noise_octaves, seed, period);
     double thr = c->evo_fertile_threshold;
     double f = clampd((base - thr) / (1.0 - thr + 1e-9), 0.0, 1.0);
-    double s = vnoise(u * 9.0, v * 9.0, z * 3.0, seed + 7777u);
+    double s = vnoise(u * 9.0, v * 9.0, z * 3.0, seed + 7777u, period * 9);
     if(s > 0.82) f += c->evo_speck_amount * (s - 0.82) / 0.18;
     return clampd(f, 0.0, 1.0);
 }
@@ -89,10 +100,11 @@ static void diffuse_shift(evo_world* w){
         for(int cx = 0; cx < G; cx++){
             double sum = 0.0;
             int n = 0;
-            if(cx > 0){ sum += w->zshift[cy * G + cx - 1]; n++; }
-            if(cx < G - 1){ sum += w->zshift[cy * G + cx + 1]; n++; }
-            if(cy > 0){ sum += w->zshift[(cy - 1) * G + cx]; n++; }
-            if(cy < G - 1){ sum += w->zshift[(cy + 1) * G + cx]; n++; }
+            bool wrap = w->cfg.evo_wrap;
+            if(cx > 0 || wrap){ sum += w->zshift[cy * G + pmod(cx - 1, G)]; n++; }
+            if(cx < G - 1 || wrap){ sum += w->zshift[cy * G + pmod(cx + 1, G)]; n++; }
+            if(cy > 0 || wrap){ sum += w->zshift[pmod(cy - 1, G) * G + cx]; n++; }
+            if(cy < G - 1 || wrap){ sum += w->zshift[pmod(cy + 1, G) * G + cx]; n++; }
             double z = w->zshift[cy * G + cx];
             w->zshift_tmp[cy * G + cx] = z + d * (sum / (double)n - z);
         }
@@ -107,6 +119,31 @@ static int cell_of(const evo_world* w, double x, double y){
     cy = cy < 0 ? 0 : (cy >= w->grid ? w->grid - 1 : cy);
     return cy * w->grid + cx;
 }
+
+// ===== Welt ohne Waende (Torus) =====
+
+// Kuerzester Abstand entlang einer Achse (ueber den Rand, wenn die Welt keine Waende hat).
+static inline double wrap_delta(const evo_world* w, double d){
+    if(!w->cfg.evo_wrap) return d;
+    double L = w->cfg.border_length;
+    if(d > 0.5 * L) d -= L;
+    else if(d < -0.5 * L) d += L;
+    return d;
+}
+
+// Zellbereich [*lo, *hi] um Zelle c mit Radius range im Raumgitter; mit Torus ueber den Rand (Index dann mit
+// scell_wrap() abbilden), ohne Torus am Rand abgeschnitten. Nie doppelt, wenn das Fenster die ganze Welt umfasst.
+static void cell_span(const evo_world* w, int c, int range, int* lo, int* hi){
+    *lo = c - range;
+    *hi = c + range;
+    if(w->cfg.evo_wrap){
+        if(*hi - *lo + 1 >= w->sgrid){ *lo = 0; *hi = w->sgrid - 1; }
+    } else {
+        if(*lo < 0) *lo = 0;
+        if(*hi > w->sgrid - 1) *hi = w->sgrid - 1;
+    }
+}
+static inline int scell_wrap(const evo_world* w, int g){ return pmod(g, w->sgrid); }
 
 // ===== Koerper: feste Abwaegungen =====
 
@@ -301,8 +338,14 @@ static evo_agent* spawn(evo_world* w, int species, const evo_genome* g, const ne
     a->species = species;
     a->g = *g;
     double r = w->cfg.body_radius * sqrt(g->size);
-    a->pos[0] = clampd(x, r, w->cfg.border_length - r);
-    a->pos[1] = clampd(y, r, w->cfg.border_length - r);
+    if(w->cfg.evo_wrap){
+        double L = w->cfg.border_length;
+        a->pos[0] = x - L * floor(x / L);
+        a->pos[1] = y - L * floor(y / L);
+    } else {
+        a->pos[0] = clampd(x, r, w->cfg.border_length - r);
+        a->pos[1] = clampd(y, r, w->cfg.border_length - r);
+    }
     a->vel[0] = a->vel[1] = 0.0;
     a->age = 0;
     a->since_birth_given = 0;
@@ -518,7 +561,31 @@ static void build_grass_sat(evo_world* w){
 }
 
 // Mittleres Gras (0..1 von evo_grass_max) in den Zellen [x0, x1) x [y0, y1); leeres Fenster = 0.
+static double grass_box_clamped(const evo_world* w, int x0, int y0, int x1, int y1);
+
+// Mit Torus: das Fenster laeuft ueber den Rand und wird in bis zu 4 Teile zerlegt.
 static double grass_box(const evo_world* w, int x0, int y0, int x1, int y1){
+    if(!w->cfg.evo_wrap) return grass_box_clamped(w, x0, y0, x1, y1);
+    int G = w->grid;
+    if(x1 - x0 >= G){ x0 = 0; x1 = G; }
+    if(y1 - y0 >= G){ y0 = 0; y1 = G; }
+    if(x1 <= x0 || y1 <= y0) return 0.0;
+    int xs[2][2], ys[2][2], nx = 0, ny = 0;
+    int a0 = pmod(x0, G), a1 = a0 + (x1 - x0);
+    if(a1 <= G){ xs[0][0] = a0; xs[0][1] = a1; nx = 1; } else { xs[0][0] = a0; xs[0][1] = G; xs[1][0] = 0; xs[1][1] = a1 - G; nx = 2; }
+    int b0 = pmod(y0, G), b1 = b0 + (y1 - y0);
+    if(b1 <= G){ ys[0][0] = b0; ys[0][1] = b1; ny = 1; } else { ys[0][0] = b0; ys[0][1] = G; ys[1][0] = 0; ys[1][1] = b1 - G; ny = 2; }
+    double sum = 0.0;
+    for(int i = 0; i < nx; i++){
+        for(int j = 0; j < ny; j++){
+            int n = (xs[i][1] - xs[i][0]) * (ys[j][1] - ys[j][0]);
+            sum += grass_box_clamped(w, xs[i][0], ys[j][0], xs[i][1], ys[j][1]) * (double)n;
+        }
+    }
+    return sum / (double)((x1 - x0) * (y1 - y0));
+}
+
+static double grass_box_clamped(const evo_world* w, int x0, int y0, int x1, int y1){
     int G = w->grid, S = G + 1;
     x0 = x0 < 0 ? 0 : (x0 > G ? G : x0); x1 = x1 < 0 ? 0 : (x1 > G ? G : x1);
     y0 = y0 < 0 ? 0 : (y0 > G ? G : y0); y1 = y1 < 0 ? 0 : (y1 > G ? G : y1);
@@ -553,16 +620,17 @@ static void sense(const evo_world* w, int i, double* in){
     for(int k = 0; k < NN_NEIGHBOURS; k++){ idx_p[k] = idx_h[k] = -1; d_p[k] = d_h[k] = 1e30; }
     int range = (int)ceil(sight / w->scell);
     int cx = (int)(a->pos[0] / w->scell), cy = (int)(a->pos[1] / w->scell);
-    for(int gy = cy - range; gy <= cy + range; gy++){
-        if(gy < 0 || gy >= w->sgrid) continue;
-        for(int gx = cx - range; gx <= cx + range; gx++){
-            if(gx < 0 || gx >= w->sgrid) continue;
-            int cell = gy * w->sgrid + gx;
+    int ylo, yhi, xlo, xhi;
+    cell_span(w, cy, range, &ylo, &yhi);
+    cell_span(w, cx, range, &xlo, &xhi);
+    for(int gy = ylo; gy <= yhi; gy++){
+        for(int gx = xlo; gx <= xhi; gx++){
+            int cell = scell_wrap(w, gy) * w->sgrid + scell_wrap(w, gx);
             for(int q = w->cell_start[cell]; q < w->cell_start[cell + 1]; q++){
                 int o = w->cell_items[q];
                 if(o == i) continue;
                 const evo_agent* b = &w->agents[o];
-                double dx = b->pos[0] - a->pos[0], dy = b->pos[1] - a->pos[1];
+                double dx = wrap_delta(w, b->pos[0] - a->pos[0]), dy = wrap_delta(w, b->pos[1] - a->pos[1]);
                 double d = sqrt(dx * dx + dy * dy);
                 if(d > sight) continue;
                 if(b->species == EVO_PREY) insert_nearest(idx_p, d_p, n_prey, o, d);
@@ -587,18 +655,19 @@ static void sense(const evo_world* w, int i, double* in){
         const evo_agent* b = &w->agents[o];
         double closeness = d > 1e-9 ? (1.0 - d / sight) / d : 0.0;
         double* s = in + k * EVO_SLOT_VALUES;
-        s[0] = (b->pos[0] - a->pos[0]) * closeness;
-        s[1] = (b->pos[1] - a->pos[1]) * closeness;
+        s[0] = wrap_delta(w, b->pos[0] - a->pos[0]) * closeness;
+        s[1] = wrap_delta(w, b->pos[1] - a->pos[1]) * closeness;
         s[2] = b->vel[0] / vref;
         s[3] = b->vel[1] / vref;
         s[4] = clampd(log(b->g.size / a->g.size), -2.0, 2.0) * 0.5;
     }
     double* t = in + NN_NEIGHBOURS * EVO_SLOT_VALUES;
     double L = c->border_length;
-    t[0] = clampd((L - a->pos[1]) / sight, 0.0, 1.0);
-    t[1] = clampd(a->pos[1] / sight, 0.0, 1.0);
-    t[2] = clampd(a->pos[0] / sight, 0.0, 1.0);
-    t[3] = clampd((L - a->pos[0]) / sight, 0.0, 1.0);
+    // Wand-Abstaende (ohne Waende: immer "weit weg")
+    t[0] = c->evo_wrap ? 1.0 : clampd((L - a->pos[1]) / sight, 0.0, 1.0);
+    t[1] = c->evo_wrap ? 1.0 : clampd(a->pos[1] / sight, 0.0, 1.0);
+    t[2] = c->evo_wrap ? 1.0 : clampd(a->pos[0] / sight, 0.0, 1.0);
+    t[3] = c->evo_wrap ? 1.0 : clampd((L - a->pos[0]) / sight, 0.0, 1.0);
     double top = evo_top_speed(w, a);
     t[4] = a->vel[0] / top;
     t[5] = a->vel[1] / top;
@@ -731,17 +800,18 @@ static void reproduce(evo_world* w){
         double best_d = 1e30;
         int cell = scell_of(w, a->pos[0], a->pos[1]);
         int cx = cell % w->sgrid, cy = cell / w->sgrid;
-        for(int gy = cy - 1; gy <= cy + 1; gy++){
-            if(gy < 0 || gy >= w->sgrid) continue;
-            for(int gx = cx - 1; gx <= cx + 1; gx++){
-                if(gx < 0 || gx >= w->sgrid) continue;
-                int c2 = gy * w->sgrid + gx;
+        int ylo, yhi, xlo, xhi;
+        cell_span(w, cy, 1, &ylo, &yhi);
+        cell_span(w, cx, 1, &xlo, &xhi);
+        for(int gy = ylo; gy <= yhi; gy++){
+            for(int gx = xlo; gx <= xhi; gx++){
+                int c2 = scell_wrap(w, gy) * w->sgrid + scell_wrap(w, gx);
                 for(int q = w->cell_start[c2]; q < w->cell_start[c2 + 1]; q++){
                     int o = w->cell_items[q];
                     if(o == i || o >= n || used[o]) continue;
                     evo_agent* b = &w->agents[o];
                     if(b->species != a->species || !b->g.sexual || !fertile(w, b)) continue;
-                    double dx = b->pos[0] - a->pos[0], dy = b->pos[1] - a->pos[1];
+                    double dx = wrap_delta(w, b->pos[0] - a->pos[0]), dy = wrap_delta(w, b->pos[1] - a->pos[1]);
                     double d = sqrt(dx * dx + dy * dy);
                     if(d <= mate_distance(w, a, b) && d < best_d){ best = o; best_d = d; }
                 }
@@ -787,17 +857,18 @@ static void hunt(evo_world* w){
         double best_d = 1e30;
         int cell = scell_of(w, h->pos[0], h->pos[1]);
         int cx = cell % w->sgrid, cy = cell / w->sgrid;
-        for(int gy = cy - 1; gy <= cy + 1; gy++){
-            if(gy < 0 || gy >= w->sgrid) continue;
-            for(int gx = cx - 1; gx <= cx + 1; gx++){
-                if(gx < 0 || gx >= w->sgrid) continue;
-                int c2 = gy * w->sgrid + gx;
+        int ylo, yhi, xlo, xhi;
+        cell_span(w, cy, 1, &ylo, &yhi);
+        cell_span(w, cx, 1, &xlo, &xhi);
+        for(int gy = ylo; gy <= yhi; gy++){
+            for(int gx = xlo; gx <= xhi; gx++){
+                int c2 = scell_wrap(w, gy) * w->sgrid + scell_wrap(w, gx);
                 for(int q = w->cell_start[c2]; q < w->cell_start[c2 + 1]; q++){
                     int o = w->cell_items[q];
                     evo_agent* p = &w->agents[o];
                     if(!p->alive || p->species != EVO_PREY) continue;
                     if(c->evo_predation_size_ratio > 0.0 && p->g.size > c->evo_predation_size_ratio * h->g.size) continue;
-                    double dx = p->pos[0] - h->pos[0], dy = p->pos[1] - h->pos[1];
+                    double dx = wrap_delta(w, p->pos[0] - h->pos[0]), dy = wrap_delta(w, p->pos[1] - h->pos[1]);
                     double d = sqrt(dx * dx + dy * dy);
                     if(d <= mate_distance(w, h, p) && d < best_d){ best = o; best_d = d; }
                 }
@@ -950,6 +1021,10 @@ void evo_step(evo_world* w){
         double r = evo_radius(w, a);
         for(int axis = 0; axis < 2; axis++){
             double p = a->pos[axis] + a->vel[axis] * c->dt;
+            if(c->evo_wrap){
+                a->pos[axis] = p - c->border_length * floor(p / c->border_length);   // ueber den Rand auf die andere Seite
+                continue;
+            }
             if(p < r || p > c->border_length - r){
                 p = clampd(p, r, c->border_length - r);
                 a->vel[axis] = 0.0;
