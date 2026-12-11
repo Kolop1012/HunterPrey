@@ -30,7 +30,7 @@
 #define IDC_AUTO_MAX       4111
 #define IDC_AUTO_START     4112
 
-#define CFG_COLS 5
+#define CFG_COLS 6
 #define CFG_COL_W 290
 #define CFG_WIN_W (16 + CFG_COLS * CFG_COL_W + 30)
 #define CFG_ROW_H 26

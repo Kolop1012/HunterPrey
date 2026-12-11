@@ -301,6 +301,16 @@ typedef struct sim_config{
     double evo_grass_contrast;     // Fruchtbarkeit hoch diesem Wert: > 1 = schwache Stellen gegen 0, starke bleiben
     bool   evo_grass_normalize;    // staerkste Stelle der Karte = volle Gras-Energie
     double evo_graze_move_penalty; // Grasen x (1 - Wert x Tempo/Hoechsttempo): wer rennt, frisst weniger
+    // Vier Quadranten mit eigener Gras-Physik (Index 0 oben links, 1 oben rechts, 2 unten links, 3 unten rechts)
+    bool   evo_quadrants;
+    double evo_q_grass_max[4];
+    double evo_q_grass_growth[4];
+    double evo_q_grass_seed[4];
+    double evo_q_noise_scale[4];
+    double evo_q_speck_amount[4];
+    double evo_q_fertile_threshold[4];
+    double evo_q_grass_contrast[4];
+    double evo_q_shift_rate[4];
     int    evo_graze_dwell;        // so viele Steps muss ein Prey in derselben Graszelle sein, bevor es frisst
     double evo_speed_range;        // Hoechsttempo bei Muskel 1 (x Grundtempo); Muskel 0 = 0.5
     double evo_crowding;           // Kosten x (1 + Wert x (Lebende der Art / Platzgrenze der Art)^2)
