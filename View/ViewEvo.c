@@ -22,6 +22,30 @@ static unsigned* grass_pixels = NULL;
 static int grass_pixels_n = 0;
 
 #define EVO_PANEL_X (WINDOW_PADDING + ARENA_SIZE + 40)
+
+// Ausschnitt: zoom 1 = ganze Welt; Mausrad zoomt um den Mauszeiger, Ziehen verschiebt, Pos1 = ganze Welt.
+// Alles wird massstabsgetreu gezeichnet (Koerper, Gras, Abstaende im selben Verhaeltnis wie in der Simulation).
+static double view_zoom = 1.0;
+static double view_cx = -1.0, view_cy = -1.0;   // Mitte des Ausschnitts in Weltkoordinaten (-1 = noch nicht gesetzt)
+static double view_world = 1000.0;              // Kantenlaenge der Welt (fuer die Eingabe)
+static bool view_drag = false;
+static int view_drag_x, view_drag_y;
+static double view_drag_cx, view_drag_cy;
+
+static double view_span(void){ return view_world / view_zoom; }
+static double view_scale(void){ return (double)ARENA_SIZE / view_span(); }
+static void view_clamp(void){
+    double half = 0.5 * view_span();
+    if(view_cx < half) view_cx = half;
+    if(view_cy < half) view_cy = half;
+    if(view_cx > view_world - half) view_cx = view_world - half;
+    if(view_cy > view_world - half) view_cy = view_world - half;
+}
+static double view_x0(void){ return view_cx - 0.5 * view_span(); }
+static double view_y0(void){ return view_cy - 0.5 * view_span(); }
+static bool in_arena(int x, int y){
+    return x >= WINDOW_PADDING && x < WINDOW_PADDING + ARENA_SIZE && y >= WINDOW_PADDING && y < WINDOW_PADDING + ARENA_SIZE;
+}
 #define EVO_FRAME_RATE 30.0
 
 // Tempo-Schieberegler
@@ -96,7 +120,42 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
             evo_slider_drag = true;
             SetCapture(hwnd);
             evo_slider_set(mx);
+        } else if(in_arena(mx, my) && view_zoom > 1.0){
+            view_drag = true;
+            view_drag_x = mx; view_drag_y = my;
+            view_drag_cx = view_cx; view_drag_cy = view_cy;
+            SetCapture(hwnd);
         }
+        return 0;
+    }
+    if(msg == WM_MOUSEMOVE && view_drag){
+        double s = view_scale();
+        view_cx = view_drag_cx - ((short)LOWORD(lparam) - view_drag_x) / s;
+        view_cy = view_drag_cy - ((short)HIWORD(lparam) - view_drag_y) / s;
+        view_clamp();
+        evo_dirty = true;
+        return 0;
+    }
+    if(msg == WM_LBUTTONUP && view_drag){
+        view_drag = false;
+        ReleaseCapture();
+        return 0;
+    }
+    if(msg == WM_MOUSEWHEEL){
+        POINT pt = {(short)LOWORD(lparam), (short)HIWORD(lparam)};
+        ScreenToClient(hwnd, &pt);
+        if(!in_arena(pt.x, pt.y)) return 0;
+        // Weltpunkt unter dem Mauszeiger bleibt beim Zoomen an seiner Stelle
+        double s = view_scale();
+        double wx = view_x0() + (pt.x - WINDOW_PADDING) / s, wy = view_y0() + (pt.y - WINDOW_PADDING) / s;
+        int notches = GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA;
+        double z = view_zoom * pow(1.25, notches);
+        view_zoom = z < 1.0 ? 1.0 : (z > 32.0 ? 32.0 : z);
+        s = view_scale();
+        view_cx = wx - (pt.x - WINDOW_PADDING) / s + 0.5 * view_span();
+        view_cy = wy - (pt.y - WINDOW_PADDING) / s + 0.5 * view_span();
+        view_clamp();
+        evo_dirty = true;
         return 0;
     }
     if(msg == WM_MOUSEMOVE && evo_slider_drag){
@@ -110,6 +169,7 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     }
     if(msg == WM_CAPTURECHANGED){
         evo_slider_drag = false;
+        view_drag = false;
         return 0;
     }
     if(msg == WM_KEYDOWN){
@@ -117,6 +177,7 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         if(wparam == VK_DOWN) evo_speed = evo_speed <= 0.0 ? 2000.0 : (evo_speed / 2.0 < 1.0 ? 1.0 : evo_speed / 2.0);
         if(wparam == VK_END) evo_speed = 0.0;
         if(wparam == VK_SPACE) evo_paused = !evo_paused;
+        if(wparam == VK_HOME){ view_zoom = 1.0; view_cx = view_cy = 0.5 * view_world; }
         if(evo_speed > 100000.0) evo_speed = 0.0;
         evo_dirty = true;
         return 0;
@@ -152,22 +213,41 @@ static void draw_grass(HDC dc, const evo_world* w){
     }
     double gm = evo_grass_reference(w);
     COLORREF barren = RGB(214, 200, 170), fertile_empty = RGB(196, 206, 150), full = RGB(40, 140, 50);
-    for(int k = 0; k < G * G; k++){
-        // kahl -> fruchtbar, aber abgegrast -> volles Gras
-        COLORREF c = mix(barren, fertile_empty, w->fertility[k]);
-        c = mix(c, full, w->grass[k] / gm);
-        grass_pixels[k] = (unsigned)(GetBValue(c) | (GetGValue(c) << 8) | (GetRValue(c) << 16));
+    // sichtbare Zellen [c0, c1) x [r0, r1), als scharfe Bloecke (keine Glaettung)
+    double cell = w->cfg.border_length / G, s = view_scale();
+    int c0 = (int)floor(view_x0() / cell), c1 = (int)ceil((view_x0() + view_span()) / cell);
+    int r0 = (int)floor(view_y0() / cell), r1 = (int)ceil((view_y0() + view_span()) / cell);
+    if(c0 < 0) c0 = 0;
+    if(r0 < 0) r0 = 0;
+    if(c1 > G) c1 = G;
+    if(r1 > G) r1 = G;
+    int nw = c1 - c0, nh = r1 - r0;
+    if(nw <= 0 || nh <= 0) return;
+    for(int r = 0; r < nh; r++){
+        for(int cc = 0; cc < nw; cc++){
+            int k = (r0 + r) * G + (c0 + cc);
+            // kahl -> fruchtbar, aber abgegrast -> volles Gras
+            COLORREF c = mix(barren, fertile_empty, w->fertility[k]);
+            c = mix(c, full, w->grass[k] / gm);
+            grass_pixels[r * nw + cc] = (unsigned)(GetBValue(c) | (GetGValue(c) << 8) | (GetRValue(c) << 16));
+        }
     }
     BITMAPINFO bi;
     memset(&bi, 0, sizeof(bi));
     bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
-    bi.bmiHeader.biWidth = G;
-    bi.bmiHeader.biHeight = -G;   // von oben nach unten
+    bi.bmiHeader.biWidth = nw;
+    bi.bmiHeader.biHeight = -nh;   // von oben nach unten
     bi.bmiHeader.biPlanes = 1;
     bi.bmiHeader.biBitCount = 32;
     bi.bmiHeader.biCompression = BI_RGB;
+    int dx = WINDOW_PADDING + (int)lround((c0 * cell - view_x0()) * s);
+    int dy = WINDOW_PADDING + (int)lround((r0 * cell - view_y0()) * s);
+    int dw = (int)lround(nw * cell * s), dh = (int)lround(nh * cell * s);
+    SaveDC(dc);
+    IntersectClipRect(dc, WINDOW_PADDING, WINDOW_PADDING, WINDOW_PADDING + ARENA_SIZE, WINDOW_PADDING + ARENA_SIZE);
     SetStretchBltMode(dc, COLORONCOLOR);
-    StretchDIBits(dc, WINDOW_PADDING, WINDOW_PADDING, ARENA_SIZE, ARENA_SIZE, 0, 0, G, G, grass_pixels, &bi, DIB_RGB_COLORS, SRCCOPY);
+    StretchDIBits(dc, dx, dy, dw, dh, 0, 0, nw, nh, grass_pixels, &bi, DIB_RGB_COLORS, SRCCOPY);
+    RestoreDC(dc, -1);
 }
 
 // Farbe aus dem Farbton-Gen: Mitte = klassische Artfarbe, Rand = Nachbartoene
@@ -203,14 +283,25 @@ static void draw_shape(HDC dc, int x, int y, int r, const evo_agent* a){
 }
 
 static void draw_agents(HDC dc, const evo_world* w){
-    double scale = (double)ARENA_SIZE / w->cfg.border_length;
+    double scale = view_scale();
+    double x0 = view_x0(), y0 = view_y0(), span = view_span();
     for(int i = 0; i < w->count; i++){
         const evo_agent* a = &w->agents[i];
         if(!a->alive) continue;
-        int x = WINDOW_PADDING + (int)(a->pos[0] * scale);
-        int y = WINDOW_PADDING + (int)(a->pos[1] * scale);
-        int r = (int)(evo_radius(w, a) * scale * 1.3 + 0.5);   // etwas groesser, damit die Form erkennbar ist
-        if(r < 5) r = 5;
+        double rw = evo_radius(w, a);
+        if(a->pos[0] < x0 - rw || a->pos[0] > x0 + span + rw || a->pos[1] < y0 - rw || a->pos[1] > y0 + span + rw) continue;
+        int x = WINDOW_PADDING + (int)lround((a->pos[0] - x0) * scale);
+        int y = WINDOW_PADDING + (int)lround((a->pos[1] - y0) * scale);
+        int r = (int)lround(rw * scale);   // massstabsgetreu
+        if(r < 2){
+            // zu klein fuer eine Form: ein Punkt in der Artfarbe
+            COLORREF c = look_color(a->species, a->g.look[2]);
+            HBRUSH b = CreateSolidBrush(c);
+            RECT pr = {x - 1, y - 1, x + 2, y + 2};
+            FillRect(dc, &pr, b);
+            DeleteObject(b);
+            continue;
+        }
         double e = a->energy / evo_capacity(w, a);
         COLORREF base = look_color(a->species, a->g.look[2]);
         COLORREF fill = mix(RGB(250, 250, 250), base, 0.35 + 0.65 * e);   // blass = hungrig
@@ -265,7 +356,7 @@ static void draw_panel(HDC dc, const evo_world* w, int epoch){
     if(evo_speed > 0.0) swprintf(t, 256, L"Tempo: %.0f Steps/s%ls", evo_speed, evo_paused ? L"  ·  PAUSE" : L"");
     else swprintf(t, 256, L"Tempo: maximal%ls", evo_paused ? L"  ·  PAUSE" : L"");
     put_text(dc, x, y, font_bold, RGB(30, 30, 30), ALIGN_LEFT, t);
-    put_text(dc, x + 260, y + 2, font_small, RGB(90, 90, 90), ALIGN_LEFT, L"Leertaste = Pause  ·  V = Fast Training");
+    put_text(dc, x + 260, y + 2, font_small, RGB(90, 90, 90), ALIGN_LEFT, L"Leertaste = Pause  ·  V = Fast Training  ·  Mausrad = Zoom, Ziehen = verschieben, Pos1 = ganze Welt");
     draw_slider(dc);
     y = EVO_SLIDER_Y + 36;
     for(int s = 0; s < 2; s++){
@@ -330,18 +421,27 @@ static void draw_world(const evo_world* w, int epoch){
     SelectObject(dc, ob);
     DeleteObject(border);
     if(w->cfg.evo_quadrants){
-        // Quadrantengrenzen
+        // Quadrantengrenzen (in Weltkoordinaten, folgen Zoom und Ausschnitt)
+        double s = view_scale(), half = 0.5 * w->cfg.border_length;
+        int mx = WINDOW_PADDING + (int)lround((half - view_x0()) * s);
+        int my = WINDOW_PADDING + (int)lround((half - view_y0()) * s);
         HPEN qp = CreatePen(PS_DOT, 1, RGB(60, 60, 60));
         HGDIOBJ oq = SelectObject(dc, qp);
-        int mid = WINDOW_PADDING + ARENA_SIZE / 2;
-        MoveToEx(dc, mid, WINDOW_PADDING, NULL); LineTo(dc, mid, WINDOW_PADDING + ARENA_SIZE);
-        MoveToEx(dc, WINDOW_PADDING, mid, NULL); LineTo(dc, WINDOW_PADDING + ARENA_SIZE, mid);
+        if(in_arena(mx, WINDOW_PADDING)){ MoveToEx(dc, mx, WINDOW_PADDING, NULL); LineTo(dc, mx, WINDOW_PADDING + ARENA_SIZE); }
+        if(in_arena(WINDOW_PADDING, my)){ MoveToEx(dc, WINDOW_PADDING, my, NULL); LineTo(dc, WINDOW_PADDING + ARENA_SIZE, my); }
         SelectObject(dc, oq);
         DeleteObject(qp);
-        put_text(dc, WINDOW_PADDING + 6, WINDOW_PADDING + 4, font_small, RGB(40, 40, 40), ALIGN_LEFT, L"Q1");
-        put_text(dc, mid + 6, WINDOW_PADDING + 4, font_small, RGB(40, 40, 40), ALIGN_LEFT, L"Q2");
-        put_text(dc, WINDOW_PADDING + 6, mid + 4, font_small, RGB(40, 40, 40), ALIGN_LEFT, L"Q3");
-        put_text(dc, mid + 6, mid + 4, font_small, RGB(40, 40, 40), ALIGN_LEFT, L"Q4");
+        const wchar_t* names[4] = {L"Q1", L"Q2", L"Q3", L"Q4"};
+        for(int q = 0; q < 4; q++){
+            int lx = WINDOW_PADDING + (int)lround(((q & 1 ? half : 0.0) - view_x0()) * s) + 6;
+            int ly = WINDOW_PADDING + (int)lround(((q & 2 ? half : 0.0) - view_y0()) * s) + 4;
+            if(in_arena(lx, ly)) put_text(dc, lx, ly, font_small, RGB(40, 40, 40), ALIGN_LEFT, names[q]);
+        }
+    }
+    if(view_zoom > 1.0){
+        wchar_t zt[64];
+        swprintf(zt, 64, L"Zoom %.1fx", view_zoom);
+        put_text(dc, WINDOW_PADDING + ARENA_SIZE - 8, WINDOW_PADDING + ARENA_SIZE - 20, font_small, RGB(30, 30, 30), ALIGN_RIGHT, zt);
     }
     draw_panel(dc, w, epoch);
     BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
@@ -354,6 +454,11 @@ static void draw_world(const evo_world* w, int epoch){
 // Einmal je Step aufrufen. Zeichnet hoechstens EVO_FRAME_RATE mal pro Sekunde und bremst auf evo_speed.
 void view_evo_frame(const evo_world* w, int epoch){
     if(!app.render_running || !ensure_window()) return;
+    if(view_world != w->cfg.border_length || view_cx < 0.0){
+        view_world = w->cfg.border_length;
+        view_cx = view_cy = 0.5 * view_world;
+    }
+    view_clamp();
     static double last_draw = 0.0, next_step = 0.0, last_pump = 0.0;
     double now = now_seconds();
     if(now - last_pump > 0.01){

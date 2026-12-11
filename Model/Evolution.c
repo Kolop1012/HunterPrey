@@ -61,7 +61,6 @@ static double fbm(double x, double y, double z, int octaves, uint32_t seed, int 
     return sum / norm;
 }
 
-// Fruchtbarkeit einer Zelle: grosse Flecken (fBm ueber der Schwelle) + kleine Sprenkel (hochfrequent, nur die Spitzen).
 // Gras-Physik je Quadrant aus der Konfiguration lesen (live aenderbar, daher jeden Step).
 static void refresh_grass_cfg(evo_world* w){
     const sim_config* c = &w->cfg;
@@ -84,6 +83,7 @@ static void refresh_grass_cfg(evo_world* w){
 
 double evo_grass_reference(const evo_world* w){ return w->grass_ref; }
 
+// Fruchtbarkeit einer Zelle: grosse Flecken (fBm ueber der Schwelle) + kleine Sprenkel (hochfrequent, nur die Spitzen).
 double evo_fertility_at(const evo_world* w, int cx, int cy){
     const sim_config* c = &w->cfg;
     const evo_grass_cfg* gc = &w->gq[w->cell_q[cy * w->grid + cx]];
@@ -91,10 +91,21 @@ double evo_fertility_at(const evo_world* w, int cx, int cy){
     int period = c->evo_wrap ? (int)floor(gc->noise_scale + 0.5) : 0;
     if(c->evo_wrap && period < 1) period = 1;
     double scale = c->evo_wrap ? (double)period : gc->noise_scale;
-    double u = ((double)cx + 0.5) / (double)w->grid * scale;
-    double v = ((double)cy + 0.5) / (double)w->grid * scale;
+    // Mit Quadranten ist jeder Quadrant eine eigene alte Arena: eigene Koordinaten (0..1 ueber den Quadranten),
+    // "Flecken je Seite" bezogen auf die Quadranten-Seite, eigenes Rauschen.
+    int q = w->cell_q[cy * w->grid + cx];
+    int half = w->grid / 2;
+    int lx = cx, ly = cy, gx = w->grid, gy = w->grid;
+    if(c->evo_quadrants){
+        lx = cx >= half ? cx - half : cx;
+        ly = cy >= half ? cy - half : cy;
+        gx = cx >= half ? w->grid - half : half;
+        gy = cy >= half ? w->grid - half : half;
+    }
+    double u = ((double)lx + 0.5) / (double)gx * scale;
+    double v = ((double)ly + 0.5) / (double)gy * scale;
     double z = w->zshift[cy * w->grid + cx];
-    uint32_t seed = (uint32_t)w->noise_seed;
+    uint32_t seed = (uint32_t)w->noise_seed + (c->evo_quadrants ? (uint32_t)q * 7919u : 0u);
     double base = fbm(u, v, z, c->evo_noise_octaves, seed, period);
     double thr = gc->threshold;
     double f = clampd((base - thr) / (1.0 - thr + 1e-9), 0.0, 1.0);

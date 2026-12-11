@@ -284,17 +284,23 @@ Gelernt beim Abstimmen:
 
 ## Preset "VierWelten"
 
-`presets/VierWelten.cfg`: die Weideland-Grundeinstellung auf doppelter Kantenlaenge (2000, Raster 200, gleiche
-Zellgroesse, doppelte Fleckenzahl je Seite) mit vier Lebensraeumen:
+`presets/VierWelten.cfg`: vier alte 1000er-Arenen aneinandergesetzt (Kantenlaenge 2000, Raster 200, gleiche
+Zellgroesse). Jeder Quadrant rechnet sein Gras wie eine eigenstaendige 1000er-Arena: Fleckenzahl je
+Quadrantenseite, eigenes Rauschen. Mit Weideland-Werten ist Q1 Zelle fuer Zelle identisch mit der alten Arena.
+Agenten haben die gewohnte Groesse; der Massstab stimmt (siehe Fenster: Zoom). Bestand = Weideland x 4:
+1600 Preys, 80 Hunter, hoechstens 2400 Agenten, Mindestbestand 40 / 12.
 
-| Quadrant | Charakter | Kapazitaet | max. Nachwuchs/Step | bewachsen |
-|---|---|---|---|---|
-| Q1 oben links | Weideland (Grundeinstellung) | 13 800 | 14.1 | 42 % |
-| Q2 oben rechts | Steppe: duenn, ueberall | 8 000 | 12.4 | 95 % |
-| Q3 unten links | Oasen: selten, sehr dicht, ortsfest | ~11 400 | ~11.7 | 9 % |
-| Q4 unten rechts | Wandernde Weiden: schnell wachsend und wandernd | 5 400 | 10.8 | 26 % |
+| Quadrant | Charakter | Flecken | Kapazitaet | max. Nachwuchs/Step | bewachsen |
+|---|---|---|---|---|---|
+| Q1 oben links | Weideland (exakt die Grundeinstellung) | 8 | 15 000 | 15.3 | 44 % |
+| Q2 oben rechts | Steppe: duenn, ueberall | 8 | 7 900 | 12.3 | 96 % |
+| Q3 unten links | Oasen: selten, sehr dicht, ortsfest | 6 | 13 400 | 13.7 | 11 % |
+| Q4 unten rechts | Wandernde Weiden: schnell wachsend und wandernd | 12 | 5 300 | 10.8 | 26 % |
 
-Gleiches Futterangebot, verschiedene Art, an das Futter zu kommen. 1800 Agenten, 1200 Preys und 60 Hunter am
-Start. Erster Lauf (13 Epochen, leichter Start): alle Quadranten besiedelt, Hunter vermehren sich ohne Zuwanderung,
-die Preys verlagern sich zeitweise stark (Epoche 11: 950 von 1266 in den Oasen). Rechenzeit hier 34 s je Epoche
-(2 Kerne); auf einem Rechner mit mehr Kernen entsprechend schneller.
+Kurzlauf (4 Epochen, Seed 5): Einbruch und Erholung im leichten Start, danach 1351 Preys und 72 Hunter.
+Rechenzeit hier etwa 11 s je 2000 Steps (2 Kerne).
+
+### Fenster: Zoom
+Alles wird massstabsgetreu gezeichnet; zu kleine Koerper erscheinen als Punkt. Mausrad = Zoom um den
+Mauszeiger (1x bis 32x), Ziehen = Ausschnitt verschieben, Pos1 = ganze Welt. Bei Zoom 2 sieht ein Quadrant
+genauso aus wie frueher die ganze alte Arena.
