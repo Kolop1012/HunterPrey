@@ -910,7 +910,7 @@ static void immigrate(evo_world* w){
                 g = default_genome(w, s, &w->rng);
             }
             evo_agent* a = spawn(w, s, &g, pick >= 0 ? &brain : NULL, urand(&w->rng) * L, urand(&w->rng) * L,
-                                 w->cfg.evo_start_energy * w->cfg.evo_capacity * g.size, gen);
+                                 w->cfg.evo_immigrant_energy * w->cfg.evo_capacity * g.size, gen);
             nn_free(&brain);
             if(a == NULL) break;
             w->st[s].immigrants++;

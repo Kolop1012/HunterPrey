@@ -300,7 +300,8 @@ typedef struct sim_config{
     double evo_shift_diffusion;    // Glaettung der Verschiebung zwischen Nachbarzellen
     double evo_cost_base, evo_cost_move, evo_cost_turn, evo_cost_sight, evo_cost_neuron;
     double evo_capacity;           // Energiespeicher bei Groesse 1
-    double evo_start_energy;       // Anteil der Kapazitaet beim Start / fuer Zuwanderer
+    double evo_start_energy;       // Anteil der Kapazitaet fuer die Startagenten
+    double evo_immigrant_energy;   // Anteil der Kapazitaet, mit dem Zuwanderer ankommen
     double evo_graze_rate, evo_graze_efficiency;
     double evo_catch_efficiency, evo_body_value;
     double evo_birth_overhead;
