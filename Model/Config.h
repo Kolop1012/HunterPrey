@@ -312,6 +312,8 @@ typedef struct sim_config{
     double evo_arch_mutation;      // Wahrscheinlichkeit je Geburt fuer +-1 Neuron (Encoder oder GRU)
     double evo_sexual_start;       // Anteil der Startagenten mit Gen "sexuell"
     double evo_threshold_start, evo_invest_start;
+    double evo_look_spread;        // Streuung der Aussehens-Gene der Startagenten um die Mitte (0 = alle gleich)
+    double evo_tolerance_start;    // Startwert des Toleranz-Gens fuer die Partnerwahl (2 = jeder wird akzeptiert)
     int    evo_fertility_prey, evo_fertility_hunter;   // Startwert des Fruchtbarkeits-Gens (Steps bis fruchtbar)
     double evo_init_scale;         // Ausgangsschicht der Zufallsnetze
     double evo_connect_start;      // Anteil der moeglichen Verbindungen, die ein Zufallsnetz hat

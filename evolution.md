@@ -105,10 +105,30 @@ Mittelwerte stehen im Fenster, im Dashboard (Netzform je Art) und im Log.
   Zuwanderer (unter `evo_min_prey` / `evo_min_hunters`) haben eine eigene Reserve: mutierte Kopie eines
   Lebenden, sonst ein Zufallsagent.
 
-## Sinne (171 Inputs)
+## Aussehen und Partnerwahl
 
-32 Nachbar-Slots wie im RL-Modus (Hunter: 27 Preys + 5 Hunter, Preys: 5 Hunter + 27 Preys), je 5 Werte:
-Naehe-Vektor x/y, Geschwindigkeit x/y, relative Masse (log). Dazu 4 Wand-Abstaende, eigene Geschwindigkeit,
+- **Aussehens-Gene** (3 Werte 0..1): Ecken (3..8), Zacken (Vieleck -> Stern), Farbton innerhalb der Artfarbe
+  (Hunter orange-rot-magenta, Preys tuerkis-blau-violett). Das Fenster zeichnet jeden Agenten so, gedreht in
+  Laufrichtung. Startagenten streuen um `evo_look_spread` um die Mitte.
+- **Vorlieben-Gene** (3 Werte): das bevorzugte Aussehen eines Partners; zu Beginn das eigene Aussehen.
+- **Toleranz-Gen:** ein sexueller Agent akzeptiert einen Partner nur, wenn |Vorliebe - Aussehen des Partners|
+  <= Toleranz. Beide muessen zustimmen. Start `evo_tolerance_start` = 2 (jeder; der groesste moegliche Abstand ist
+  1.73). Deterministisch, damit Waehlerischsein nicht durch wiederholte Versuche verwaessert.
+- Alle drei vererben sich wie die anderen Gene (bei sexueller Fortpflanzung jedes einzeln von einem Elternteil)
+  und mutieren.
+- **Gehirne sehen das Aussehen:** jeder Nachbar-Slot hat 3 Werte mehr (8 statt 5); Preys koennen passende
+  Partner ansteuern, Hunter koennen sich auf bestimmte Formen spezialisieren.
+- Keine Artbestimmung im Programm: Arten erkennt man an Farbe und Form.
+
+Erster Test (Preset Oekosystem, 80 Epochen, 50 % sexuell am Start): die Preys werden fast sofort ungeschlechtlich
+(57 % -> 1 % nach 20 Epochen); Teilung braucht keinen Partner, und Rekombination bringt in dieser Welt wenig.
+Ohne sexuelle Fortpflanzung wirkt die Partnerwahl nicht, das Aussehen driftet nur (oder wird von den Huntern
+geformt). Fuer Artbildung muss Sexualitaet sich lohnen oder fest sein.
+
+## Sinne (267 Inputs)
+
+32 Nachbar-Slots wie im RL-Modus (Hunter: 27 Preys + 5 Hunter, Preys: 5 Hunter + 27 Preys), je 8 Werte:
+Naehe-Vektor x/y, Geschwindigkeit x/y, relative Masse (log), Aussehen (Ecken, Zacken, Farbton, je -1..1). Dazu 4 Wand-Abstaende, eigene Geschwindigkeit,
 eigene Energie und drei Gras-Sinne (beide Arten, Hunter koennen so an Weideflaechen lauern):
 
 - Gras unter sich (0..1 von `evo_grass_max`)

@@ -45,7 +45,7 @@ enum {
     EVO_M_FERT_H, EVO_M_FERT_P, EVO_M_SEXUAL_H, EVO_M_SEXUAL_P, EVO_M_HEBB_H, EVO_M_HEBB_P,
     EVO_M_DENSITY_H, EVO_M_DENSITY_P, EVO_M_HIDDEN_H, EVO_M_HIDDEN_P, EVO_M_MEMORY_P,
     EVO_M_LAYERS_H, EVO_M_LAYERS_P, EVO_M_MEMORY_H,
-    EVO_M_THRESH_H, EVO_M_THRESH_P, EVO_M_INVEST_H, EVO_M_INVEST_P,
+    EVO_M_THRESH_H, EVO_M_THRESH_P, EVO_M_INVEST_H, EVO_M_INVEST_P, EVO_M_TOL_H, EVO_M_TOL_P,
     EVO_M_GRASS, EVO_M_COST, EVO_M_GEN_P, EVO_M_STEP,
     METRIC_COUNT
 };
@@ -97,6 +97,7 @@ static const chart_def evo_charts[] = {
     {L"Gen: Investition ins Kind (Anteil Energie)", 2, {{L"Hunter", EVO_M_INVEST_H, DASH_HUNTER}, {L"Preys", EVO_M_INVEST_P, DASH_PREY}}, false, true},
     {L"Gen: fruchtbar nach (Steps)", 2, {{L"Hunter (links)", EVO_M_FERT_H, DASH_HUNTER}, {L"Preys (rechts)", EVO_M_FERT_P, DASH_PREY}}, true, true},
     {L"Sexuell (%)", 2, {{L"Hunter", EVO_M_SEXUAL_H, DASH_HUNTER}, {L"Preys", EVO_M_SEXUAL_P, DASH_PREY}}, false, true},
+    {L"Gen: Partner-Toleranz (2 = jeder, klein = waehlerisch)", 2, {{L"Hunter", EVO_M_TOL_H, DASH_HUNTER}, {L"Preys", EVO_M_TOL_P, DASH_PREY}}, false, true},
     {L"Hebb-Staerke", 2, {{L"Hunter", EVO_M_HEBB_H, DASH_HUNTER}, {L"Preys", EVO_M_HEBB_P, DASH_PREY}}, false, true},
     {L"Verbindungen (% der moeglichen)", 2, {{L"Hunter", EVO_M_DENSITY_H, DASH_HUNTER}, {L"Preys", EVO_M_DENSITY_P, DASH_PREY}}, false, true},
     {L"Netzform Preys", 3, {{L"Encoder-Breite", EVO_M_HIDDEN_P, DASH_ACTOR}, {L"GRU-Breite", EVO_M_MEMORY_P, DASH_PBT}, {L"Schichten", EVO_M_LAYERS_P, DASH_RECORD}}, false, true},
@@ -798,6 +799,8 @@ void dashboard_record_evo_epoch(const evo_world* w, int epoch, double seconds, b
     metric_history[EVO_M_MUSCLE_P][i] = p->mean[1];
     metric_history[EVO_M_SIGHT_H][i] = h->mean[2];
     metric_history[EVO_M_SIGHT_P][i] = p->mean[2];
+    metric_history[EVO_M_TOL_H][i] = h->mean[20];
+    metric_history[EVO_M_TOL_P][i] = p->mean[20];
     metric_history[EVO_M_THRESH_H][i] = h->mean[3];
     metric_history[EVO_M_THRESH_P][i] = p->mean[3];
     metric_history[EVO_M_INVEST_H][i] = h->mean[4];

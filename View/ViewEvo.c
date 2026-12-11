@@ -170,6 +170,38 @@ static void draw_grass(HDC dc, const evo_world* w){
     StretchDIBits(dc, WINDOW_PADDING, WINDOW_PADDING, ARENA_SIZE, ARENA_SIZE, 0, 0, G, G, grass_pixels, &bi, DIB_RGB_COLORS, SRCCOPY);
 }
 
+// Farbe aus dem Farbton-Gen: Mitte = klassische Artfarbe, Rand = Nachbartoene
+// (Hunter: orange - rot - magenta, Preys: tuerkis - blau - violett).
+static COLORREF look_color(int species, double t){
+    COLORREF stops[2][3] = {{RGB(230, 120, 20), RGB(200, 30, 20), RGB(185, 30, 150)},
+                            {RGB(20, 160, 170), RGB(30, 70, 210), RGB(125, 50, 210)}};
+    const COLORREF* s = stops[species == EVO_HUNTER ? 0 : 1];
+    return t < 0.5 ? mix(s[0], s[1], 2.0 * t) : mix(s[1], s[2], 2.0 * t - 1.0);
+}
+
+// Form aus den Aussehens-Genen: 3..8 Ecken, Zacken machen aus dem Vieleck einen Stern, gedreht in Laufrichtung.
+static void draw_shape(HDC dc, int x, int y, int r, const evo_agent* a){
+    int corners = 3 + (int)floor(a->g.look[0] * 5.0 + 0.5);
+    double inner = 1.0 - 0.6 * a->g.look[1];   // Radius der Zwischenpunkte (1 = Vieleck)
+    bool star = a->g.look[1] > 0.08;
+    double heading = (a->vel[0] != 0.0 || a->vel[1] != 0.0) ? atan2(a->vel[1], a->vel[0]) : -1.5707963;
+    POINT pts[16];
+    int n = 0;
+    for(int k = 0; k < corners; k++){
+        double ang = heading + 6.283185307179586 * k / corners;
+        pts[n].x = x + (int)lround(cos(ang) * r);
+        pts[n].y = y + (int)lround(sin(ang) * r);
+        n++;
+        if(star){
+            double mid = ang + 3.141592653589793 / corners;
+            pts[n].x = x + (int)lround(cos(mid) * r * inner);
+            pts[n].y = y + (int)lround(sin(mid) * r * inner);
+            n++;
+        }
+    }
+    Polygon(dc, pts, n);
+}
+
 static void draw_agents(HDC dc, const evo_world* w){
     double scale = (double)ARENA_SIZE / w->cfg.border_length;
     for(int i = 0; i < w->count; i++){
@@ -177,16 +209,16 @@ static void draw_agents(HDC dc, const evo_world* w){
         if(!a->alive) continue;
         int x = WINDOW_PADDING + (int)(a->pos[0] * scale);
         int y = WINDOW_PADDING + (int)(a->pos[1] * scale);
-        int r = (int)(evo_radius(w, a) * scale + 0.5);
-        if(r < 3) r = 3;
+        int r = (int)(evo_radius(w, a) * scale * 1.3 + 0.5);   // etwas groesser, damit die Form erkennbar ist
+        if(r < 5) r = 5;
         double e = a->energy / evo_capacity(w, a);
-        COLORREF base = a->species == EVO_HUNTER ? RGB(200, 30, 20) : RGB(30, 70, 210);
+        COLORREF base = look_color(a->species, a->g.look[2]);
         COLORREF fill = mix(RGB(250, 250, 250), base, 0.35 + 0.65 * e);   // blass = hungrig
         HBRUSH brush = CreateSolidBrush(fill);
         // sexuelle Agenten mit weissem Rand, ungeschlechtliche mit dunklem
-        HPEN pen = CreatePen(PS_SOLID, 2, a->g.sexual ? RGB(255, 255, 255) : RGB(20, 20, 20));
+        HPEN pen = CreatePen(PS_SOLID, 1, a->g.sexual ? RGB(255, 255, 255) : RGB(20, 20, 20));
         HGDIOBJ ob = SelectObject(dc, brush), op = SelectObject(dc, pen);
-        Ellipse(dc, x - r, y - r, x + r + 1, y + r + 1);
+        draw_shape(dc, x, y, r, a);
         SelectObject(dc, ob);
         SelectObject(dc, op);
         DeleteObject(brush);
@@ -260,13 +292,13 @@ static void draw_panel(HDC dc, const evo_world* w, int epoch){
                  st->mean[5], st->mean[6], 100.0 * st->mean[7], 100.0 * st->mean_energy);
         put_text(dc, x, y, font_small, RGB(50, 50, 50), ALIGN_LEFT, t);
         y += 20;
-        swprintf(t, 256, L"Netz %.1f x %.1f Schichten, GRU %.1f  ·  Verbindungen %.0f %%  ·  Verdrahtung %.2f  ·  Hebb %.4f (A %.2f B %.2f C %.2f D %.2f)",
-                 st->mean_hidden, st->mean_layers, st->mean_memory, 100.0 * st->mean_density, st->mean[8], st->mean[9], st->mean[10], st->mean[11], st->mean[12], st->mean[13]);
+        swprintf(t, 256, L"Netz %.1f x %.1f Schichten, GRU %.1f  ·  Verbindungen %.0f %%  ·  Hebb %.4f  ·  Partner-Toleranz %.2f",
+                 st->mean_hidden, st->mean_layers, st->mean_memory, 100.0 * st->mean_density, st->mean[9], st->mean[20]);
         put_text(dc, x, y, font_small, RGB(50, 50, 50), ALIGN_LEFT, t);
         y += 32;
     }
     put_text(dc, x, y, font_small, RGB(90, 90, 90), ALIGN_LEFT,
-             L"Kreise: rot = Hunter, blau = Preys, blass = hungrig, weisser Rand = sexuell. Gras: braun = karg, gruen = Gras.");
+             L"Formen: rote Toene = Hunter, blaue Toene = Preys; Ecken, Zacken und Farbton sind Aussehens-Gene. Blass = hungrig, weisser Rand = sexuell.");
     y += 30;
     draw_history(dc, w, x, y, 720, 170, EVO_PREY, RGB(30, 70, 210), L"Preys");
     y += 180;
