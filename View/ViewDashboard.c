@@ -47,6 +47,7 @@ enum {
     EVO_M_LAYERS_H, EVO_M_LAYERS_P, EVO_M_MEMORY_H,
     EVO_M_THRESH_H, EVO_M_THRESH_P, EVO_M_INVEST_H, EVO_M_INVEST_P, EVO_M_TOL_H, EVO_M_TOL_P, EVO_M_SPEED_H, EVO_M_SPEED_P,
     EVO_M_GRASS, EVO_M_COST, EVO_M_GEN_P, EVO_M_STEP,
+    EVO_M_CL_K_H, EVO_M_CL_K_P, EVO_M_CL_FST_H, EVO_M_CL_FST_P,
     METRIC_COUNT
 };
 
@@ -103,6 +104,8 @@ static const chart_def evo_charts[] = {
     {L"Verbindungen (% der moeglichen)", 2, {{L"Hunter", EVO_M_DENSITY_H, DASH_HUNTER}, {L"Preys", EVO_M_DENSITY_P, DASH_PREY}}, false, true},
     {L"Netzform Preys", 3, {{L"Encoder-Breite", EVO_M_HIDDEN_P, DASH_ACTOR}, {L"GRU-Breite", EVO_M_MEMORY_P, DASH_PBT}, {L"Schichten", EVO_M_LAYERS_P, DASH_RECORD}}, false, true},
     {L"Netzform Hunter", 3, {{L"Encoder-Breite", EVO_M_HIDDEN_H, DASH_ACTOR}, {L"GRU-Breite", EVO_M_MEMORY_H, DASH_PBT}, {L"Schichten", EVO_M_LAYERS_H, DASH_RECORD}}, false, true},
+    {L"Genetische Cluster K (live)", 2, {{L"Hunter", EVO_M_CL_K_H, DASH_HUNTER}, {L"Preys", EVO_M_CL_K_P, DASH_PREY}}, false, true},
+    {L"F_ST zwischen Clustern (live)", 2, {{L"Hunter", EVO_M_CL_FST_H, DASH_HUNTER}, {L"Preys", EVO_M_CL_FST_P, DASH_PREY}}, false, true},
     {L"Gras gesamt / Kostenfaktor", 2, {{L"Gras (links)", EVO_M_GRASS, DASH_STEPS}, {L"Kosten x (rechts)", EVO_M_COST, DASH_RECORD}}, true, true},
 };
 #define EVO_CHART_COUNT ((int)(sizeof(evo_charts) / sizeof(evo_charts[0])))
@@ -286,6 +289,20 @@ static void draw_card(HDC hdc, int left, int top, int width, int height, const w
     RestoreDC(hdc, saved);
 }
 
+// ===== Knopf "Live-Cluster" (Evolutions-Modus) =====
+static RECT live_cluster_rect = {0, 0, 0, 0};
+
+static void draw_live_cluster_button(HDC hdc, int left, int top){
+    const wchar_t* label = app.evo_live_cluster ? L"\u25CF Live-Cluster: an" : L"\u25CB Live-Cluster: aus";
+    COLORREF color = app.evo_live_cluster ? DASH_STEPS : DASH_TEXT_DIM;
+    int width = text_width(hdc, font_text, label) + 28;
+    fill_round_rect(hdc, left, top, left + width, top + 26, 12,
+                    blend_color(color, DASH_PANEL, app.evo_live_cluster ? 0.25 : 0.10), blend_color(color, DASH_PANEL, 0.55));
+    put_text(hdc, left + width / 2, top + 4, font_text, color, ALIGN_CENTER, label);
+    live_cluster_rect.left = left; live_cluster_rect.top = top;
+    live_cluster_rect.right = left + width; live_cluster_rect.bottom = top + 26;
+}
+
 // ===== A/B-Umschalter oben rechts =====
 #define TAB_W 86
 #define TAB_H 26
@@ -335,6 +352,7 @@ static void paint_evo_dashboard(HDC hdc, int width, int height){
     wchar_t text[256];
     const evo_world* w = app.evo;
     put_text(hdc, margin, 12, font_title, DASH_TEXT, ALIGN_LEFT, L"HunterPrey Evolution");
+    draw_live_cluster_button(hdc, margin + text_width(hdc, font_title, L"HunterPrey Evolution") + 24, 12);
     swprintf(text, 256, L"Step %lld  \u00b7  Phase: %hs  \u00b7  %d Preys, %d Hunter  \u00b7  Generation bis %d (Preys) / %d (Hunter)",
              w->step, evo_phase_name(w->phase), w->st[EVO_PREY].alive, w->st[EVO_HUNTER].alive,
              w->st[EVO_PREY].max_generation, w->st[EVO_HUNTER].max_generation);
@@ -658,6 +676,14 @@ static LRESULT CALLBACK dashboard_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
             }
             return 0;
         }
+        if(app.evo != NULL && mx >= live_cluster_rect.left && mx <= live_cluster_rect.right &&
+           my >= live_cluster_rect.top && my <= live_cluster_rect.bottom){
+            app.evo_live_cluster = !app.evo_live_cluster;
+            printf("  [Live-Cluster] %s\n", app.evo_live_cluster ? "an: Cluster-Analyse nach jeder Epoche" : "aus");
+            dashboard_dirty = true;
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
         RECT client;
         GetClientRect(hwnd, &client);
         int width = client.right - client.left;
@@ -828,6 +854,17 @@ void dashboard_record_evo_epoch(const evo_world* w, int epoch, double seconds, b
     metric_history[EVO_M_COST][i] = w->cfg.evo_easy_cost_factor + (1.0 - w->cfg.evo_easy_cost_factor) * w->easy;
     metric_history[EVO_M_GEN_P][i] = p->max_generation;
     metric_history[EVO_M_STEP][i] = (double)w->step;
+    {
+        // Live-Cluster: nur wenn die Analyse zu diesem Step gerechnet wurde, sonst Luecke
+        int k;
+        double fst;
+        bool hk = app.evo_live_cluster && view_cluster_latest(EVO_HUNTER, w->step, &k, &fst);
+        metric_history[EVO_M_CL_K_H][i] = hk ? k : NAN;
+        metric_history[EVO_M_CL_FST_H][i] = hk ? fst : NAN;
+        bool pk = app.evo_live_cluster && view_cluster_latest(EVO_PREY, w->step, &k, &fst);
+        metric_history[EVO_M_CL_K_P][i] = pk ? k : NAN;
+        metric_history[EVO_M_CL_FST_P][i] = pk ? fst : NAN;
+    }
     metric_history[METRIC_SECONDS][i] = seconds;
     dashboard_epoch = epoch;
     dashboard_rendering = rendered;

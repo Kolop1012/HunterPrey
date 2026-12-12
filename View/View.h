@@ -78,7 +78,9 @@ bool view_brain_tracks(long long id);
 // ===== Genetische Cluster (Evolutions-Modus, ViewCluster.c) =====
 // Rechnet beide Arten neu und zeigt sie (oeffnet das Fenster bei Bedarf, ohne den Fokus zu nehmen).
 // Tasten im Cluster-Fenster gehen an owner (das Weltfenster).
-void view_cluster_show(const struct evo_world* w, HWND owner);
+void view_cluster_show(const struct evo_world* w, HWND owner);   // owner NULL = bisherigen behalten
+// Ergebnis der letzten Rechnung fuer eine Art (false = noch keine oder nicht von diesem Step)
+bool view_cluster_latest(int species, long long step, int* k, double* fst);
 
 // ===== Dashboard-Fenster =====
 void view_dashboard_create(void);

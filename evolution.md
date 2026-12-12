@@ -348,6 +348,11 @@ Rechnung in `Model/EvoCluster.c` (auch headless: `evo_check ... cluster`), Vorge
    niedrige Werte zwischen zwei Clustern = beginnende Paarungsschranke).
 6. Karte: wo die Cluster leben. Maus ueber einer Tabellenzeile hebt den Cluster in PCA und Karte hervor.
 
+**Live-Cluster**: Knopf "Live-Cluster" oben im Dashboard (neben dem Titel). Eingeschaltet rechnet die Analyse
+nach jeder Epoche neu (auch im Fast Training ohne Weltfenster), frischt das Cluster-Fenster auf und traegt K und
+F_ST beider Arten in zwei Dashboard-Diagramme ein ("Genetische Cluster K (live)", "F_ST zwischen Clustern (live)");
+ausgeschaltet bleiben dort Luecken. Kostet etwa 0.25 s je Epoche bei 1350 Preys. Nur zur Laufzeit, nicht im Preset.
+
 Gepruefter Testfall (Preys, 500 Agenten): ohne Struktur K = 1; drei eingepflanzte Linien (nur Netze verschieden)
 K = 3, alle Agenten richtig zugeordnet, F_ST Marker 0.99; zwei Merkmalsgruppen (nur Gene verschieden) K = 2.
 Rechenzeit fuer 1350 Preys etwa 0.25 s.

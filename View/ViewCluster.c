@@ -324,8 +324,15 @@ static LRESULT CALLBACK cluster_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM 
     return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
+bool view_cluster_latest(int species, long long step, int* k, double* fst){
+    if(species < 0 || species > 1 || cl_step != step || cl_res[species].n == 0) return false;
+    *k = cl_res[species].k;
+    *fst = cl_res[species].fst_all;
+    return true;
+}
+
 void view_cluster_show(const evo_world* w, HWND owner){
-    cl_owner = owner;
+    if(owner != NULL) cl_owner = owner;
     evo_cluster_compute(w, EVO_PREY, &cl_res[EVO_PREY]);
     evo_cluster_compute(w, EVO_HUNTER, &cl_res[EVO_HUNTER]);
     cl_border = w->cfg.border_length;
