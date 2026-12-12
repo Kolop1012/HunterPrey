@@ -285,7 +285,10 @@ static inline int step_stride(const nn_layout* L){
     return L->layers * L->hidden + 5 * L->memory + L->output;
 }
 
-static void step_forward(const neural_net* brain, const double* input, const double* h_prev, double* act){
+// ranges (optional): Paare [von, bis) der Inputs, die nicht 0 sein koennen; alle anderen Inputs sind genau 0 und
+// werden in der ersten Schicht uebersprungen (gleiches Ergebnis bis auf die Rundung der Summen-Reihenfolge).
+static void step_forward_ranges(const neural_net* brain, const double* input, const double* h_prev, double* act,
+                                const int* ranges, int nranges){
     const nn_layout* L = &brain->L;
     int H = L->hidden, M = L->memory;
     double* enc = act;
@@ -296,7 +299,14 @@ static void step_forward(const neural_net* brain, const double* input, const dou
     double* h = un + M;
     double* out = h + M;
     for(int k = 0; k < H; k++){
-        enc[k] = tanh(dot_product(&NN_W_IN(L, brain, k, 0), input, L->input, NN_B_H(L, brain, 0, k)));
+        if(ranges == NULL){
+            enc[k] = tanh(dot_product(&NN_W_IN(L, brain, k, 0), input, L->input, NN_B_H(L, brain, 0, k)));
+        } else {
+            const double* row = &NN_W_IN(L, brain, k, 0);
+            double s = NN_B_H(L, brain, 0, k);
+            for(int q = 0; q < nranges; q++) s = dot_product(row + ranges[2 * q], input + ranges[2 * q], ranges[2 * q + 1] - ranges[2 * q], s);
+            enc[k] = tanh(s);
+        }
     }
     for(int l = 1; l < L->layers; l++){
         const double* below = enc + (l - 1) * H;
@@ -322,7 +332,16 @@ static void step_forward(const neural_net* brain, const double* input, const dou
     }
 }
 
+static void step_forward(const neural_net* brain, const double* input, const double* h_prev, double* act){
+    step_forward_ranges(brain, input, h_prev, act, NULL, 0);
+}
+
 int nn_step_stride(const nn_layout* L){ return step_stride(L); }
+
+void nn_step_activations_ranges(const neural_net* brain, const double* input, const double* h_prev, double* act,
+                                const int* ranges, int nranges){
+    step_forward_ranges(brain, input, h_prev, act, ranges, nranges);
+}
 
 void nn_step_activations(const neural_net* brain, const double* input, const double* h_prev, double* act){
     step_forward(brain, input, h_prev, act);
