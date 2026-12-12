@@ -284,6 +284,7 @@ typedef struct sim_config{
     bool   evo_reset_epochs;       // Welt (Gras, Positionen, Energie) jede Epoche neu; sonst laeuft sie durch
     bool   evo_wrap;               // Welt ohne Waende: wer rechts hinauslaeuft, kommt links wieder herein (Torus)
     bool   evo_mate_output;        // dritter Netz-Ausgang "Paarungsbereitschaft": Fortpflanzung nur, wenn er > 0 ist
+    bool   evo_invest_output;      // weiterer Netz-Ausgang "Investition": das Netz bestimmt den Energie-Anteil fuers Kind (statt Gen)
     int    evo_start_prey, evo_start_hunters;
     int    evo_min_prey, evo_min_hunters;   // darunter wandern Agenten zu (Kopien Lebender, sonst zufaellig)
     int    evo_max_agents;

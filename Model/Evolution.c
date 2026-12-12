@@ -239,6 +239,15 @@ static bool mates_accept(const evo_genome* a, const evo_genome* b){
 }
 
 void evo_genome_values(const evo_genome* g, double* v){ genome_values(g, v); }
+
+int evo_output_count(const sim_config* c){ return 2 + (c->evo_mate_output ? 1 : 0) + (c->evo_invest_output ? 1 : 0); }
+int evo_mate_index(const sim_config* c){ return c->evo_mate_output ? 2 : -1; }
+int evo_invest_index(const sim_config* c){ return c->evo_invest_output ? 2 + (c->evo_mate_output ? 1 : 0) : -1; }
+
+// Investition bei einer Geburt: vom Netz (evo_invest_output) oder vom Gen
+static double invest_of(const evo_world* w, const evo_agent* a){
+    return w->cfg.evo_invest_output ? a->invest_net : a->g.invest;
+}
 bool evo_mates_accept(const evo_genome* a, const evo_genome* b){ return mates_accept(a, b); }
 
 // Verbindungen = Gewichte ungleich 0. Biases zaehlen nicht als Verbindung (jedes Neuron hat einen).
@@ -256,7 +265,7 @@ static void clamp_genome(evo_genome* g){
     g->muscle = clampd(g->muscle, 0.0, 1.0);
     g->sight = clampd(g->sight, 0.1, 4.0);
     g->threshold = clampd(g->threshold, 0.05, 1.0);
-    g->invest = clampd(g->invest, 0.02, 0.95);
+    g->invest = clampd(g->invest, EVO_INVEST_MIN, EVO_INVEST_MAX);
     g->fertility = clampd(g->fertility, 10.0, 1e7);
     g->mutation = clampd(g->mutation, 1e-4, 0.5);
     g->wiring = clampd(g->wiring, 0.0, 1.0);
@@ -447,6 +456,7 @@ static evo_agent* spawn(evo_world* w, int species, const evo_genome* g, const ne
     a->since_birth_given = 0;
     a->children = 0;
     a->mate = 0.0;   // wird im ersten Step vom Netz gesetzt
+    a->invest_net = g->invest;
     a->generation = generation;
     a->id = w->next_id++;
     a->rng = xs_next(&w->rng) | 1ull;
@@ -454,15 +464,15 @@ static evo_agent* spawn(evo_world* w, int species, const evo_genome* g, const ne
         copy_brain(&a->born, brain);
     } else {
         nn_layout L = nn_make_layout(EVO_INPUT, w->cfg.nn_hidden, w->cfg.nn_layers, w->cfg.nn_memory);
-        if(w->cfg.evo_mate_output){
-            L.output = 3;   // Wunsch x, Wunsch y, Paarungsbereitschaft (linear, > 0 = bereit)
+        if(evo_output_count(&w->cfg) != L.output){
+            L.output = evo_output_count(&w->cfg);   // Wunsch x, Wunsch y, [Paarungsbereitschaft], [Investition]
             nn_update_layout(&L);
         }
         nn_alloc(&a->born, &L);
         randomize_brain(&a->born, w->cfg.evo_init_scale);
         if(L.output > 2){
-            // randomize_brain setzt Ausgang 2 als Critic-Wert auf 0; hier ist er die Paarungsbereitschaft und
-            // startet zufaellig wie die beiden Bewegungs-Ausgaenge
+            // randomize_brain setzt Ausgang 2 als Critic-Wert auf 0; hier ist er Paarungsbereitschaft oder
+            // Investition und startet zufaellig wie die beiden Bewegungs-Ausgaenge
             double limit = w->cfg.evo_init_scale * sqrt(6.0 / (double)(L.memory + L.output));
             for(int m = 0; m < L.memory; m++) NN_W_OUT(&L, &a->born, 2, m) = (2.0 * urand(&w->rng) - 1.0) * limit;
         }
@@ -876,16 +886,27 @@ static void give_birth(evo_world* w, int ia, int ib){
     mutate_hebb_rate(&g, sigma, w->cfg.evo_hebb_mut, &w->rng);
     // Lebensfaehigkeit: bekommt das Kind weniger als evo_min_birth_energy seiner Kapazitaet, findet keine Geburt
     // statt (die Eltern zahlen nichts). Sonst gewinnen winzige Kinder im Sekundentakt.
-    double offer = a->g.invest * a->energy + (b != NULL ? b->g.invest * b->energy : 0.0);
-    if(offer * (1.0 - w->cfg.evo_birth_overhead) < w->cfg.evo_min_birth_energy * w->cfg.evo_capacity * g.size){
+    double inv_a = invest_of(w, a), inv_b = b != NULL ? invest_of(w, b) : 0.0;
+    double offer = inv_a * a->energy + (b != NULL ? inv_b * b->energy : 0.0);
+    double need = w->cfg.evo_min_birth_energy * w->cfg.evo_capacity * g.size / (1.0 - w->cfg.evo_birth_overhead + 1e-12);
+    if(w->cfg.evo_invest_output && offer < need && offer > 0.0){
+        // Netz-Investition: der Ausgang bestimmt, wie viel UEBER dem Minimum gegeben wird. Zu wenig wird auf das
+        // Minimum fuer ein lebensfaehiges Kind angehoben (hoechstens EVO_INVEST_MAX je Elternteil); "jetzt nicht"
+        // sagt der Paarungs-Ausgang. Sonst gaebe es gesunde Agenten, die sich nie fortpflanzen koennen.
+        double f = need / offer;
+        inv_a = fmin(inv_a * f, EVO_INVEST_MAX);
+        if(b != NULL) inv_b = fmin(inv_b * f, EVO_INVEST_MAX);
+        offer = inv_a * a->energy + (b != NULL ? inv_b * b->energy : 0.0);
+    }
+    if(offer < need * (1.0 - 1e-9)){
         nn_free(&child_brain);
         return;
     }
     mutate_brain_evo(w, &child_brain, sigma, g.wiring);
-    double give = a->g.invest * a->energy;
+    double give = inv_a * a->energy;
     a->energy -= give;
     if(b != NULL){
-        double give_b = b->g.invest * b->energy;
+        double give_b = inv_b * b->energy;
         b->energy -= give_b;
         give += give_b;
         b->since_birth_given = 0;
@@ -893,6 +914,7 @@ static void give_birth(evo_world* w, int ia, int ib){
     }
     a->since_birth_given = 0;
     a->children++;
+    w->last_birth[a->species] = w->step;
     double e = give * (1.0 - w->cfg.evo_birth_overhead);
     double ang = urand(&w->rng) * 6.283185307179586;
     double off = 2.0 * evo_radius(w, a);
@@ -1029,9 +1051,12 @@ static void immigrate(evo_world* w){
         int alive = alive_count(w, s);
         while(alive < min){
             double L = w->cfg.border_length;
-            // Kopie eines Lebenden (mutiert), sonst zufaellig
+            // Kopie eines Lebenden (mutiert), sonst zufaellig. Hatte die Art eine ganze Epoche lang keine Geburt,
+            // sind die Lebenden offenbar unfruchtbar (z. B. Netze, die zu wenig investieren): dann kommen frische
+            // Zufalls-Agenten, sonst kopiert die Zuwanderung die Unfruchtbarkeit immer weiter.
             int pick = -1, seen = 0;
-            for(int i = 0; i < w->count; i++){
+            bool sterile = w->step - w->last_birth[s] > (long long)w->cfg.evo_epoch_steps;
+            for(int i = 0; i < w->count && !sterile; i++){
                 if(w->agents[i].alive && w->agents[i].species == s && urand(&w->rng) * (double)(++seen) < 1.0) pick = i;
             }
             evo_genome g;
@@ -1144,13 +1169,18 @@ void evo_step(evo_world* w){
         nn_step_activations(&a->brain, in, a->h, act);
         const double* hn = act + L->layers * L->hidden + 4 * L->memory;
         double* out = act + L->layers * L->hidden + 5 * L->memory;
-        // Ausgang 2 rechnet nn_step linear (Critic-Wert im RL-Modus); hier ist er die Paarungsbereitschaft und wird
-        // wie die Bewegung auf -1..1 begrenzt, bevor Hebb-Lernen ihn sieht
+        // Ausgang 2 rechnet nn_step linear (Critic-Wert im RL-Modus); hier ist er Paarungsbereitschaft oder
+        // Investition und wird wie die Bewegung auf -1..1 begrenzt, bevor Hebb-Lernen ihn sieht
         if(L->output > 2) out[2] = tanh(out[2]);
+        int mi = evo_mate_index(c), ii = evo_invest_index(c);
         memcpy(a->h_next, hn, sizeof(double) * (size_t)L->memory);
         a->wish[0] = out[0] + c->evo_action_noise * grand(&a->rng);
         a->wish[1] = out[1] + c->evo_action_noise * grand(&a->rng);
-        a->mate = L->output > 2 ? out[2] + c->evo_action_noise * grand(&a->rng) : 1.0;
+        a->mate = mi >= 0 && mi < L->output ? out[mi] + c->evo_action_noise * grand(&a->rng) : 1.0;
+        if(ii >= 0 && ii < L->output){
+            double v = clampd(out[ii] + c->evo_action_noise * grand(&a->rng), -1.0, 1.0);
+            a->invest_net = EVO_INVEST_MIN + (EVO_INVEST_MAX - EVO_INVEST_MIN) * 0.5 * (v + 1.0);
+        }
         if(a->g.hebb_rate > 0.0) hebb_update(&a->brain, &a->g, c->evo_hebb_clip, in, a->h, act);
         double* t = a->h; a->h = a->h_next; a->h_next = t;
     }
@@ -1294,7 +1324,7 @@ void evo_update_stats(evo_world* w){
     for(int s = 0; s < 2; s++){
         evo_species_stats* st = &w->st[s];
         double sum[EVO_GENES] = {0};
-        double hid = 0, mem = 0, lay = 0, en = 0, age = 0, dens = 0, spd = 0, mate = 0;
+        double hid = 0, mem = 0, lay = 0, en = 0, age = 0, dens = 0, spd = 0, mate = 0, inv = 0;
         for(int q = 0; q < 4; q++) st->alive_q[q] = 0;
         int n = 0;
         for(int i = 0; i < w->count; i++){
@@ -1310,6 +1340,7 @@ void evo_update_stats(evo_world* w){
             age += (double)a->age;
             spd += sqrt(a->vel[0] * a->vel[0] + a->vel[1] * a->vel[1]) / evo_top_speed(w, a);
             mate += a->mate > 0.0 ? 1.0 : 0.0;
+            inv += a->invest_net;
             st->alive_q[w->cell_q[cell_of(w, a->pos[0], a->pos[1])]]++;
             n++;
         }
@@ -1323,6 +1354,7 @@ void evo_update_stats(evo_world* w){
         st->mean_age = n > 0 ? age / n : 0.0;
         st->mean_speed = n > 0 ? spd / n : 0.0;
         st->mate_share = n > 0 ? mate / n : 0.0;
+        st->mean_invest_net = n > 0 ? inv / n : 0.0;
     }
 }
 
@@ -1348,7 +1380,7 @@ void evo_open_log(evo_world* w, const char* root_dir, unsigned seed){
         const char* p = s == EVO_HUNTER ? "hunter" : "prey";
         fprintf(w->log, ",%s_alive,%s_births,%s_eaten,%s_starved,%s_old,%s_immigrants,%s_survival,%s_baseline", p, p, p, p, p, p, p, p);
         for(int k = 0; k < EVO_GENES; k++) fprintf(w->log, ",%s_%s", p, evo_gene_names[k]);
-        fprintf(w->log, ",%s_hidden,%s_layers,%s_memory,%s_density,%s_energy,%s_age,%s_generation,%s_speed,%s_mate_ready", p, p, p, p, p, p, p, p, p);
+        fprintf(w->log, ",%s_hidden,%s_layers,%s_memory,%s_density,%s_energy,%s_age,%s_generation,%s_speed,%s_mate_ready,%s_invest_net", p, p, p, p, p, p, p, p, p, p);
         for(int q = 0; q < 4; q++) fprintf(w->log, ",%s_q%d", p, q + 1);
     }
     fprintf(w->log, "\n");
@@ -1373,7 +1405,7 @@ void evo_epoch_end(evo_world* w, int epoch, double seconds){
         fprintf(w->log, ",%d,%lld,%lld,%lld,%lld,%lld,%.6g,%.6g", st->alive, st->births, st->deaths_eaten, st->deaths_starved,
                 st->deaths_age, st->immigrants, evo_survival(w, s), evo_baseline_survival(w, s));
         for(int k = 0; k < EVO_GENES; k++) fprintf(w->log, ",%.6g", st->mean[k]);
-        fprintf(w->log, ",%.4g,%.4g,%.4g,%.4g,%.4g,%.6g,%d,%.4g,%.4g", st->mean_hidden, st->mean_layers, st->mean_memory, st->mean_density, st->mean_energy, st->mean_age, st->max_generation, st->mean_speed, st->mate_share);
+        fprintf(w->log, ",%.4g,%.4g,%.4g,%.4g,%.4g,%.6g,%d,%.4g,%.4g,%.4g", st->mean_hidden, st->mean_layers, st->mean_memory, st->mean_density, st->mean_energy, st->mean_age, st->max_generation, st->mean_speed, st->mate_share, st->mean_invest_net);
         for(int q = 0; q < 4; q++) fprintf(w->log, ",%d", st->alive_q[q]);
     }
     fprintf(w->log, "\n");

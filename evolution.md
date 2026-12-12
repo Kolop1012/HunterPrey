@@ -371,3 +371,22 @@ Partner in Reichweite). Ohne den Schalter entscheiden die Gene allein (Netze mit
 - Dashboard: "Paarungsbereit (% mit 3. Ausgang > 0)"; Log: Spalte `<art>_mate_ready`; Gehirn-Ansicht: Ausgang
   "Paarung".
 - Erster Lauf (Weideflecken, 8 Epochen): Preys steigen schnell auf 80-100 % Bereitschaft, Hunter pendeln um 55 %.
+
+## Investition aus dem Netz
+
+`evo_invest_output` (Gruppe "Fortpflanzung", Neustart noetig, frei kombinierbar mit `evo_mate_output`): ein
+weiterer Netz-Ausgang bestimmt, welchen Anteil seiner Energie ein Agent bei einer Geburt ans Kind gibt
+(tanh -1..+1 -> 2 %..95 %, der Bereich des Gens). Das Gen "Investition" wird dann nicht benutzt (es driftet frei).
+Ausgaenge: 0/1 Bewegung, dann Paarung (falls an), dann Investition (falls an); `evo_mate_index()` /
+`evo_invest_index()`.
+
+- Der Ausgang bestimmt, wie viel UEBER dem Minimum gegeben wird: liegt der Wunsch unter dem, was ein
+  lebensfaehiges Kind braucht (`evo_min_birth_energy`), wird er auf dieses Minimum angehoben (hoechstens 95 % je
+  Elternteil). "Jetzt nicht" sagt der Paarungs-Ausgang. Ohne diese Regel gab es gesunde Hunter, die nie Kinder
+  bekommen konnten und erst nach `evo_max_age` Steps verschwanden.
+- Dashboard: das Diagramm "Investition ins Kind" zeigt, was gilt (Netz-Wunsch bzw. Gen); Log: `<art>_invest_net`;
+  Gehirn-Ansicht: Ausgang "Investition" mit aktuellem Prozentwert.
+- Die eigene Energie in Prozent der Kapazitaet ist schon immer ein Input ("Energie", 0..1).
+
+Zuwanderung: hatte eine Art eine ganze Epoche lang keine Geburt, kommen Zuwanderer als frische Zufalls-Agenten
+statt als Kopien der (offenbar unfruchtbaren) Lebenden.
