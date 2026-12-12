@@ -64,6 +64,7 @@ typedef struct evo_agent{
     int        graze_steps;      // Steps ohne Unterbrechung in dieser Zelle
     double     age_debt;         // angesammeltes Zusatz-Altern durch Hunger (ganze Steps wandern nach age)
     double     wish[2];          // Netz-Ausgabe dieses Steps
+    double     mate;             // Paarungsbereitschaft (3. Ausgang, nur mit evo_mate_output; > 0 = bereit)
     uint64_t   rng;
     int        generation;
     int        children;
@@ -87,6 +88,7 @@ typedef struct evo_species_stats{
     double mean_hidden, mean_memory, mean_layers, mean_energy, mean_age;
     double mean_density;                   // Anteil vorhandener Verbindungen
     double mean_speed;                     // Tempo / eigenes Hoechsttempo (0 = steht, 1 = Vollgas)
+    double mate_share;                     // Anteil paarungsbereit (3. Ausgang > 0; ohne evo_mate_output 1)
     int    alive_q[4];                     // Lebende je Quadrant (0 oben links .. 3 unten rechts)
     int    max_generation;
 } evo_species_stats;

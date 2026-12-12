@@ -91,7 +91,7 @@ static void node_values(const brain_view* v, double* val){
     for(int o = 0; o < L->output; o++){
         double s = NN_B_OUT(L, n, o);
         for(int m = 0; m < M; m++) s += NN_W_OUT(L, n, o, m) * v->h[m];
-        out[o] = tanh(s);
+        out[o] = tanh(s);   // im Evolutions-Modus alle Ausgaenge begrenzt (auch die Paarungsbereitschaft)
     }
 }
 
@@ -116,7 +116,7 @@ static void node_name(const nn_layout* L, int node, wchar_t* buf, size_t size){
         return;
     }
     node -= L->memory;
-    swprintf(buf, size, L"Ausgang %ls", node == 0 ? L"Wunsch x" : L"Wunsch y");
+    swprintf(buf, size, L"Ausgang %ls", node == 0 ? L"Wunsch x" : (node == 1 ? L"Wunsch y" : L"Paarungsbereitschaft (> 0 = bereit)"));
 }
 
 // ---------- Verbindungen ----------
@@ -432,7 +432,7 @@ static void paint_brain(brain_view* v, HDC hdc, int W, int Hh){
     }
     for(int o = 0; o < L->output; o++){
         int i = node_out(L, o);
-        swprintf(t, 512, L"%ls %+.2f", o == 0 ? L"Wunsch x" : L"Wunsch y", val[i]);
+        swprintf(t, 512, L"%ls %+.2f", o == 0 ? L"Wunsch x" : (o == 1 ? L"Wunsch y" : L"Paarung"), val[i]);
         put_text(dc, v->nx[i] + 16, v->ny[i] - 7, font_small, DASH_TEXT, ALIGN_LEFT, t);
     }
 

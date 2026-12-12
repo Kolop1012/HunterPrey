@@ -446,6 +446,7 @@ static evo_agent* spawn(evo_world* w, int species, const evo_genome* g, const ne
     a->age = 0;
     a->since_birth_given = 0;
     a->children = 0;
+    a->mate = 0.0;   // wird im ersten Step vom Netz gesetzt
     a->generation = generation;
     a->id = w->next_id++;
     a->rng = xs_next(&w->rng) | 1ull;
@@ -453,8 +454,18 @@ static evo_agent* spawn(evo_world* w, int species, const evo_genome* g, const ne
         copy_brain(&a->born, brain);
     } else {
         nn_layout L = nn_make_layout(EVO_INPUT, w->cfg.nn_hidden, w->cfg.nn_layers, w->cfg.nn_memory);
+        if(w->cfg.evo_mate_output){
+            L.output = 3;   // Wunsch x, Wunsch y, Paarungsbereitschaft (linear, > 0 = bereit)
+            nn_update_layout(&L);
+        }
         nn_alloc(&a->born, &L);
         randomize_brain(&a->born, w->cfg.evo_init_scale);
+        if(L.output > 2){
+            // randomize_brain setzt Ausgang 2 als Critic-Wert auf 0; hier ist er die Paarungsbereitschaft und
+            // startet zufaellig wie die beiden Bewegungs-Ausgaenge
+            double limit = w->cfg.evo_init_scale * sqrt(6.0 / (double)(L.memory + L.output));
+            for(int m = 0; m < L.memory; m++) NN_W_OUT(&L, &a->born, 2, m) = (2.0 * urand(&w->rng) - 1.0) * limit;
+        }
         prune_brain(w, &a->born);
     }
     copy_brain(&a->brain, &a->born);
@@ -797,7 +808,9 @@ static void sense(const evo_world* w, int i, double* in){
 // ===== Fortpflanzung =====
 
 static bool fertile(const evo_world* w, const evo_agent* a){
-    return a->alive && (double)a->since_birth_given >= a->g.fertility && a->energy >= a->g.threshold * evo_capacity(w, a);
+    // mit evo_mate_output muss das Netz zusaetzlich bereit sein (3. Ausgang > 0)
+    return a->alive && (double)a->since_birth_given >= a->g.fertility && a->energy >= a->g.threshold * evo_capacity(w, a)
+        && (!w->cfg.evo_mate_output || a->mate > 0.0);
 }
 
 static double mate_distance(const evo_world* w, const evo_agent* a, const evo_agent* b){
@@ -1130,10 +1143,14 @@ void evo_step(evo_world* w){
         double* act = act_buffer((size_t)nn_step_stride(L));
         nn_step_activations(&a->brain, in, a->h, act);
         const double* hn = act + L->layers * L->hidden + 4 * L->memory;
-        const double* out = hn + L->memory;
+        double* out = act + L->layers * L->hidden + 5 * L->memory;
+        // Ausgang 2 rechnet nn_step linear (Critic-Wert im RL-Modus); hier ist er die Paarungsbereitschaft und wird
+        // wie die Bewegung auf -1..1 begrenzt, bevor Hebb-Lernen ihn sieht
+        if(L->output > 2) out[2] = tanh(out[2]);
         memcpy(a->h_next, hn, sizeof(double) * (size_t)L->memory);
         a->wish[0] = out[0] + c->evo_action_noise * grand(&a->rng);
         a->wish[1] = out[1] + c->evo_action_noise * grand(&a->rng);
+        a->mate = L->output > 2 ? out[2] + c->evo_action_noise * grand(&a->rng) : 1.0;
         if(a->g.hebb_rate > 0.0) hebb_update(&a->brain, &a->g, c->evo_hebb_clip, in, a->h, act);
         double* t = a->h; a->h = a->h_next; a->h_next = t;
     }
@@ -1277,7 +1294,7 @@ void evo_update_stats(evo_world* w){
     for(int s = 0; s < 2; s++){
         evo_species_stats* st = &w->st[s];
         double sum[EVO_GENES] = {0};
-        double hid = 0, mem = 0, lay = 0, en = 0, age = 0, dens = 0, spd = 0;
+        double hid = 0, mem = 0, lay = 0, en = 0, age = 0, dens = 0, spd = 0, mate = 0;
         for(int q = 0; q < 4; q++) st->alive_q[q] = 0;
         int n = 0;
         for(int i = 0; i < w->count; i++){
@@ -1292,6 +1309,7 @@ void evo_update_stats(evo_world* w){
             en += a->energy / evo_capacity(w, a);
             age += (double)a->age;
             spd += sqrt(a->vel[0] * a->vel[0] + a->vel[1] * a->vel[1]) / evo_top_speed(w, a);
+            mate += a->mate > 0.0 ? 1.0 : 0.0;
             st->alive_q[w->cell_q[cell_of(w, a->pos[0], a->pos[1])]]++;
             n++;
         }
@@ -1304,6 +1322,7 @@ void evo_update_stats(evo_world* w){
         st->mean_energy = n > 0 ? en / n : 0.0;
         st->mean_age = n > 0 ? age / n : 0.0;
         st->mean_speed = n > 0 ? spd / n : 0.0;
+        st->mate_share = n > 0 ? mate / n : 0.0;
     }
 }
 
@@ -1329,7 +1348,7 @@ void evo_open_log(evo_world* w, const char* root_dir, unsigned seed){
         const char* p = s == EVO_HUNTER ? "hunter" : "prey";
         fprintf(w->log, ",%s_alive,%s_births,%s_eaten,%s_starved,%s_old,%s_immigrants,%s_survival,%s_baseline", p, p, p, p, p, p, p, p);
         for(int k = 0; k < EVO_GENES; k++) fprintf(w->log, ",%s_%s", p, evo_gene_names[k]);
-        fprintf(w->log, ",%s_hidden,%s_layers,%s_memory,%s_density,%s_energy,%s_age,%s_generation,%s_speed", p, p, p, p, p, p, p, p);
+        fprintf(w->log, ",%s_hidden,%s_layers,%s_memory,%s_density,%s_energy,%s_age,%s_generation,%s_speed,%s_mate_ready", p, p, p, p, p, p, p, p, p);
         for(int q = 0; q < 4; q++) fprintf(w->log, ",%s_q%d", p, q + 1);
     }
     fprintf(w->log, "\n");
@@ -1354,7 +1373,7 @@ void evo_epoch_end(evo_world* w, int epoch, double seconds){
         fprintf(w->log, ",%d,%lld,%lld,%lld,%lld,%lld,%.6g,%.6g", st->alive, st->births, st->deaths_eaten, st->deaths_starved,
                 st->deaths_age, st->immigrants, evo_survival(w, s), evo_baseline_survival(w, s));
         for(int k = 0; k < EVO_GENES; k++) fprintf(w->log, ",%.6g", st->mean[k]);
-        fprintf(w->log, ",%.4g,%.4g,%.4g,%.4g,%.4g,%.6g,%d,%.4g", st->mean_hidden, st->mean_layers, st->mean_memory, st->mean_density, st->mean_energy, st->mean_age, st->max_generation, st->mean_speed);
+        fprintf(w->log, ",%.4g,%.4g,%.4g,%.4g,%.4g,%.6g,%d,%.4g,%.4g", st->mean_hidden, st->mean_layers, st->mean_memory, st->mean_density, st->mean_energy, st->mean_age, st->max_generation, st->mean_speed, st->mate_share);
         for(int q = 0; q < 4; q++) fprintf(w->log, ",%d", st->alive_q[q]);
     }
     fprintf(w->log, "\n");

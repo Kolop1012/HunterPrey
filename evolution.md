@@ -356,3 +356,18 @@ ausgeschaltet bleiben dort Luecken. Kostet etwa 0.25 s je Epoche bei 1350 Preys.
 Gepruefter Testfall (Preys, 500 Agenten): ohne Struktur K = 1; drei eingepflanzte Linien (nur Netze verschieden)
 K = 3, alle Agenten richtig zugeordnet, F_ST Marker 0.99; zwei Merkmalsgruppen (nur Gene verschieden) K = 2.
 Rechenzeit fuer 1350 Preys etwa 0.25 s.
+
+## Paarungsbereitschaft aus dem Netz
+
+`evo_mate_output` (Gruppe "Fortpflanzung", Neustart noetig): jedes Netz bekommt einen dritten Ausgang. Ein Agent
+pflanzt sich nur fort, wenn dieser Ausgang (tanh, plus Handlungsrauschen) ueber 0 liegt - zusaetzlich zu den
+Gen-Bedingungen (Fruchtbarkeits-Zeit `fertility`, Energie-Schwelle `threshold`, bei sexuellen ein passender
+Partner in Reichweite). Ohne den Schalter entscheiden die Gene allein (Netze mit 2 Ausgaengen).
+
+- Der Ausgang startet zufaellig verdrahtet wie die Bewegung (anfangs ist etwa die Haelfte bereit) und wird von
+  Mutation, Verbindungs-Mutation und Hebb-Lernen genauso veraendert.
+- Das Netz sieht dafuer seine Energie, die Nachbarn (Hunter-Naehe, Aussehen moeglicher Partner) und das Gras,
+  nicht aber, wie lange die letzte Geburt her ist.
+- Dashboard: "Paarungsbereit (% mit 3. Ausgang > 0)"; Log: Spalte `<art>_mate_ready`; Gehirn-Ansicht: Ausgang
+  "Paarung".
+- Erster Lauf (Weideflecken, 8 Epochen): Preys steigen schnell auf 80-100 % Bereitschaft, Hunter pendeln um 55 %.
