@@ -82,6 +82,10 @@ bool crossover_brain(neural_net* dest, const neural_net* a, const neural_net* b,
 // Encoder [layers*hidden] | z [M] | r [M] | n [M] | U_n h [M] | h_neu [M] | Ausgaenge [output]
 int  nn_step_stride(const nn_layout* L);
 void nn_step_activations(const neural_net* brain, const double* input, const double* h_prev, double* act);
+// wie nn_step_activations, aber Inputs ausserhalb der Bereiche ranges = {von0, bis0, von1, bis1, ...} sind
+// garantiert 0 und werden in der ersten Schicht uebersprungen (Evolutions-Modus: leere Nachbar-Plaetze)
+void nn_step_activations_ranges(const neural_net* brain, const double* input, const double* h_prev, double* act,
+                                const int* ranges, int nranges);
 // Gewicht (Verbindung) oder Bias? Gewichte: W_in, W_h, GRU W/U, W_out.
 static inline bool nn_is_weight(const nn_layout* L, int k){
     return k < L->off_b_h || (k >= L->off_gru_w && k < L->off_gru_b) || (k >= L->off_w_out && k < L->off_b_out);

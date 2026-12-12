@@ -41,11 +41,15 @@ int main(int argc, char** argv){
     evo_world* w = evo_create(&cfg, seed);
     if(w == NULL){ printf("evo_create fehlgeschlagen\n"); return 1; }
     if(log) evo_open_log(w, "network_persistent", seed);
+    double agent_steps = 0.0;
     double t0 = omp_get_wtime();
     for(int e = 1; e <= cfg.epochs; e++){
         double te = omp_get_wtime();
         evo_epoch_begin(w, e);
-        for(int s = 0; s < w->cfg.evo_epoch_steps; s++) evo_step(w);
+        for(int s = 0; s < w->cfg.evo_epoch_steps; s++){
+            evo_step(w);
+            for(int i = 0; i < w->count; i++) agent_steps += w->agents[i].alive;
+        }
         evo_epoch_end(w, e, omp_get_wtime() - te);
     }
     evo_update_stats(w);
@@ -56,7 +60,8 @@ int main(int argc, char** argv){
                st->mean[6], 100.0 * st->mean[7], st->mean_hidden, st->mean_layers, st->mean_memory, 100.0 * st->mean_density, st->mean[8],
                st->mean[9], st->mean[10], st->mean[11], st->mean[12], st->mean[13], st->mean_energy, st->mean_age);
     }
-    printf("Laufzeit %.1f s\n", omp_get_wtime() - t0);
+    printf("Laufzeit %.1f s  (%.0f Agenten-Steps, %.2f us je Agent und Step)\n", omp_get_wtime() - t0, agent_steps,
+        1e6 * (omp_get_wtime() - t0) / (agent_steps > 0 ? agent_steps : 1));
     if(cluster){
         // genetische Cluster-Analyse beider Arten (wie das Cluster-Fenster)
         for(int sp = 0; sp < 2; sp++){

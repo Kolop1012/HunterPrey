@@ -72,6 +72,7 @@ typedef struct evo_agent{
     double     wish[2];          // Netz-Ausgabe dieses Steps
     double     mate;             // Paarungsbereitschaft (3. Ausgang, nur mit evo_mate_output; > 0 = bereit)
     double     invest_net;       // vom Netz gewuenschte Investition 0.02..0.95 (nur mit evo_invest_output)
+    double     log_size;         // log(g.size), einmal bei der Geburt gerechnet (fuer die Groessen-Inputs)
     uint64_t   rng;
     int        generation;
     int        children;
@@ -128,6 +129,8 @@ typedef struct evo_world{
     double     scell;
     int*       cell_start;
     int*       cell_items;
+    double*    cell_pos;             // [2 * slots] Position je Eintrag von cell_items (zusammenhaengend, fuer die Nachbarsuche)
+    unsigned char* cell_sp;          // [slots] Art je Eintrag von cell_items
     int*       agent_cell;
 
     double*    inputs;               // [max_agents * EVO_INPUT]
