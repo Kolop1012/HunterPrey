@@ -43,6 +43,8 @@ typedef struct evo_genome{
 
 #define EVO_GENES 21   // Anzahl Gen-Werte in der Statistik (siehe evo_gene_names)
 extern const char* evo_gene_names[EVO_GENES];
+void evo_genome_values(const evo_genome* g, double* v);      // die EVO_GENES Gen-Werte in der Reihenfolge von evo_gene_names
+bool evo_mates_accept(const evo_genome* a, const evo_genome* b);   // wuerden sich beide als Partner akzeptieren?
 
 typedef struct evo_agent{
     bool       alive;

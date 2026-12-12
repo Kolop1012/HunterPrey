@@ -209,6 +209,7 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         if(wparam == VK_DOWN) evo_speed = evo_speed <= 0.0 ? 2000.0 : (evo_speed / 2.0 < 1.0 ? 1.0 : evo_speed / 2.0);
         if(wparam == VK_END) evo_speed = 0.0;
         if(wparam == VK_SPACE) evo_paused = !evo_paused;
+        if(wparam == 'G' && evo_cur != NULL) view_cluster_show(evo_cur, hwnd);
         if(wparam == VK_HOME){ view_zoom = 1.0; view_cx = view_cy = 0.5 * view_world; }
         if(evo_speed > 100000.0) evo_speed = 0.0;
         evo_dirty = true;
@@ -406,7 +407,7 @@ static void draw_panel(HDC dc, const evo_world* w, int epoch){
     if(evo_speed > 0.0) swprintf(t, 256, L"Tempo: %.0f Steps/s%ls", evo_speed, evo_paused ? L"  ·  PAUSE" : L"");
     else swprintf(t, 256, L"Tempo: maximal%ls", evo_paused ? L"  ·  PAUSE" : L"");
     put_text(dc, x, y, font_bold, RGB(30, 30, 30), ALIGN_LEFT, t);
-    put_text(dc, x + 260, y + 2, font_small, RGB(90, 90, 90), ALIGN_LEFT, L"Leertaste = Pause  ·  V = Fast Training  ·  Mausrad = Zoom, Ziehen = verschieben, Pos1 = ganze Welt  ·  Pause + Klick auf Agent = Gehirn");
+    put_text(dc, x + 260, y + 2, font_small, RGB(90, 90, 90), ALIGN_LEFT, L"Leertaste = Pause  ·  V = Fast Training  ·  Mausrad = Zoom, Ziehen = verschieben, Pos1 = ganze Welt  ·  Pause + Klick auf Agent = Gehirn  ·  G = Cluster");
     draw_slider(dc);
     y = EVO_SLIDER_Y + 36;
     for(int s = 0; s < 2; s++){
@@ -523,6 +524,7 @@ void view_evo_frame(const evo_world* w, int epoch){
         last_draw = now_seconds();
         evo_dirty = false;
     }
+    if(evo_paused && app.render_running) view_cluster_show(w, evo_window);   // jede Pause: Cluster neu rechnen
     while(evo_paused && app.render_running){
         process_window_messages();
         if(evo_dirty){ draw_world(w, epoch); evo_dirty = false; view_brain_update(w, true); }

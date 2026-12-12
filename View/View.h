@@ -75,6 +75,11 @@ void view_brain_open(const struct evo_world* w, int agent_index);
 void view_brain_update(const struct evo_world* w, bool force);   // Kopien auffrischen (gedrosselt, force = sofort)
 bool view_brain_tracks(long long id);
 
+// ===== Genetische Cluster (Evolutions-Modus, ViewCluster.c) =====
+// Rechnet beide Arten neu und zeigt sie (oeffnet das Fenster bei Bedarf, ohne den Fokus zu nehmen).
+// Tasten im Cluster-Fenster gehen an owner (das Weltfenster).
+void view_cluster_show(const struct evo_world* w, HWND owner);
+
 // ===== Dashboard-Fenster =====
 void view_dashboard_create(void);
 void view_dashboard_repaint(void);

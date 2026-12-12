@@ -238,6 +238,9 @@ static bool mates_accept(const evo_genome* a, const evo_genome* b){
     return look_distance(a->pref, b->look) <= a->tolerance && look_distance(b->pref, a->look) <= b->tolerance;
 }
 
+void evo_genome_values(const evo_genome* g, double* v){ genome_values(g, v); }
+bool evo_mates_accept(const evo_genome* a, const evo_genome* b){ return mates_accept(a, b); }
+
 // Verbindungen = Gewichte ungleich 0. Biases zaehlen nicht als Verbindung (jedes Neuron hat einen).
 static int count_synapses(const neural_net* n){
     int c = 0;
