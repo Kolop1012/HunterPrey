@@ -9,7 +9,8 @@ const char* evo_cl_trait_names[EVO_CL_TRAITS] = {
     "Groesse", "Muskel", "Sicht", "Schwelle", "Invest", "Fruchtbar", "Mutation", "sexuell",
     "Verdrahtung", "Hebb", "Hebb A", "Hebb B", "Hebb C", "Hebb D",
     "Ecken", "Zacken", "Farbton", "Vorliebe Ecken", "Vorliebe Zacken", "Vorliebe Farbton",
-    "Toleranz", "Neuronen", "Schichten", "GRU"};
+    "Toleranz", "Gewichts-Mut.", "Mut.-Schritt", "Verbind.-Mut.", "Formmut.", "Neuronen/Formmut.",
+    "Rauschen neu", "Hebb-Mut.", "Hebb-Grenze", "Neuronen", "Schichten", "GRU"};
 
 #define D_ALL (EVO_CL_TRAITS + EVO_CL_MARKERS)
 #define PC_MAX 10

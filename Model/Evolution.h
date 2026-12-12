@@ -39,9 +39,18 @@ typedef struct evo_genome{
     double look[3];     // Aussehen 0..1: Ecken (3..8), Zacken (Vieleck -> Stern), Farbton innerhalb der Artfarbe
     double pref[3];     // bevorzugtes Aussehen eines Partners
     double tolerance;   // Partner wird akzeptiert, wenn |pref - Aussehen des Partners| <= tolerance (>= 1.74 = jeder)
+    // Mutation & Lernen als Gene (nur benutzt mit evo_genetic_mutation; sonst gelten die Config-Werte)
+    double mut_weights; // erwartete Gewichts-Mutationen je Geburt (x Mutations-Gen)
+    double mut_sigma;   // Schrittweite einer Gewichts-Mutation
+    double mut_struct;  // erwartete Verbindungs-Mutationen je Geburt (x Mutations-Gen)
+    double arch_prob;   // Wahrscheinlichkeit einer Formmutation je Geburt
+    double arch_step;   // Neuronen je Formmutation (gerundet, >= 1)
+    double arch_noise;  // Rauschen auf die Eingaenge neuer Neuronen (x mut_sigma)
+    double hebb_mut;    // Schrittweite, mit der die Hebb-Staerke mutiert
+    double hebb_clip;   // Hebb-Lernen haelt jedes Gewicht innerhalb +-hebb_clip
 } evo_genome;
 
-#define EVO_GENES 21   // Anzahl Gen-Werte in der Statistik (siehe evo_gene_names)
+#define EVO_GENES 29   // Anzahl Gen-Werte in der Statistik (siehe evo_gene_names)
 extern const char* evo_gene_names[EVO_GENES];
 void evo_genome_values(const evo_genome* g, double* v);      // die EVO_GENES Gen-Werte in der Reihenfolge von evo_gene_names
 bool evo_mates_accept(const evo_genome* a, const evo_genome* b);   // wuerden sich beide als Partner akzeptieren?

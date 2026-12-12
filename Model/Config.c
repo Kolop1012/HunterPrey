@@ -143,6 +143,7 @@ static const cfg_param cfg_params[] = {
     CFG_BE(evo_reset_epochs,       "Evo: Welt jede Epoche neu",       CFG_EPOCH,   0.0),
     CFG_BE(evo_wrap,               "Evo: Welt ohne Waende (Torus)",   CFG_EPOCH,   1.0),
     CFG_BE(evo_mate_output,        "Evo: Netz entscheidet Fortpflanzung", CFG_RESTART, 0.0),
+    CFG_BE(evo_genetic_mutation,   "Evo: Mutation & Lernen als Gene", CFG_RESTART, 0.0),
     CFG_BE(evo_invest_output,      "Evo: Netz entscheidet Investition", CFG_RESTART, 0.0),
     CFG_IE(evo_start_prey,         "Evo: Start-Preys",                CFG_RESTART, 1.0, CFG_NO_MAX, 80),
     CFG_IE(evo_start_hunters,      "Evo: Start-Hunter",               CFG_RESTART, 1.0, CFG_NO_MAX, 10),
@@ -633,6 +634,7 @@ static const cfg_help_entry cfg_help[] = {
     {"save_every_epochs", L"Alle N Epochen wird ein Checkpoint der Netze gespeichert."},
     {"evo_epoch_steps", L"Steps je Epoche: nach jeder Epoche kommt eine Log-Zeile, ein Dashboard-Punkt und Automatisierungen greifen."},
     {"evo_mate_output", L"An: jedes Netz bekommt einen dritten Ausgang \"Paarungsbereitschaft\". Ein Agent pflanzt sich nur fort, wenn dieser Ausgang ueber 0 liegt - zusaetzlich zu den Gen-Bedingungen (Fruchtbarkeits-Zeit, Energie-Schwelle, bei sexuellen ein passender Partner). So kann das Netz lernen, mit dem Nachwuchs zu warten, etwa solange Hunter in der Naehe sind oder bis genug Energie gespart ist. Aus: die Gene allein entscheiden (Netze mit 2 Ausgaengen). Aendert die Netzform, gilt daher erst nach einem Neustart."},
+    {"evo_genetic_mutation", L"An: die acht Werte dieser Gruppe (Gewichts-Mutationen, Schrittweite, Verbindungs-Mutationen, Formmutation, Neuronen je Formmutation, Rauschen auf neue Neuronen, Hebb-Mutationsschritt, Hebb-Gewichtsgrenze) werden Gene. Die eingestellten Werte sind dann nur die Startwerte; jeder Agent erbt seine eigenen und sie mutieren bei jeder Geburt mit einem Faktor (log-normal, Staerke = Mutations-Gen). So kann die Evolution selbst herausfinden, wie stark sie mutiert und wie stark im Leben gelernt wird. Ein Startwert 0 wird dabei zu einem kleinen Mindestwert, damit sich das Gen ueberhaupt veraendern kann. Aus: die Werte gelten fest fuer alle (wie bisher)."},
     {"evo_invest_output", L"An: jedes Netz bekommt einen weiteren Ausgang \"Investition\". Er bestimmt, welchen Anteil seiner Energie ein Agent bei einer Geburt ans Kind gibt (-1 .. +1 wird zu 2 % .. 95 %, derselbe Bereich wie beim Gen). Das Gen \"Investition\" wird dann nicht mehr benutzt. So kann das Netz je nach Lage entscheiden, z. B. viel geben, wenn es satt ist, wenig, wenn Hunter nah sind. Die Mindest-Geburtsenergie gilt weiter: ist das Angebot zu klein, findet keine Geburt statt. Aus: das Gen entscheidet. Aendert die Netzform, gilt daher erst nach einem Neustart."},
     {"evo_wrap", L"An: keine Waende. Wer an einer Seite hinauslaeuft, kommt auf der gegenueberliegenden wieder herein (Torus); es gibt keine Ecken, in die Agenten gedraengt werden koennen. Gras, Sicht und Abstaende laufen ueber den Rand. Aus: feste Waende."},
     {"evo_reset_epochs", L"An: Gras, Positionen und Energie werden jede Epoche neu gesetzt (Gene und Netze bleiben). Aus: eine durchlaufende Welt."},
@@ -779,7 +781,7 @@ static const cfg_group cfg_groups_evo[] = {
     {L"Fortpflanzung", "evo_mate_output evo_invest_output evo_birth_overhead evo_min_birth_energy"},
     {L"Gene (Startwerte)", "evo_mutation_start evo_sexual_start evo_threshold_start evo_invest_start evo_look_spread evo_tolerance_start evo_fertility_prey evo_fertility_hunter evo_wiring_start evo_hebb_start"},
     {L"Gehirn (Startform)", "nn_hidden nn_layers nn_memory evo_connect_start evo_init_scale evo_action_noise"},
-    {L"Mutation & Lernen im Leben", "evo_weight_mutations evo_weight_sigma evo_struct_mutations evo_arch_mutation evo_arch_step evo_arch_noise evo_hebb_mut evo_hebb_clip"},
+    {L"Mutation & Lernen im Leben", "evo_genetic_mutation evo_weight_mutations evo_weight_sigma evo_struct_mutations evo_arch_mutation evo_arch_step evo_arch_noise evo_hebb_mut evo_hebb_clip"},
     {L"Leichter Start", "evo_baseline_steps evo_easy_target evo_easy_cost_factor evo_easy_grass_factor evo_easy_max_steps evo_easy_ramp_steps evo_survival_window"},
 };
 
@@ -819,4 +821,56 @@ int cfg_layout_items(bool evo, cfg_layout_item* out, int max){
     }
     free(used);
     return n;
+}
+
+// ===== Genetisch veraenderlich? (Tooltip im Evolutions-Modus) =====
+typedef struct cfg_genetics_entry{ const char* key; const wchar_t* text; } cfg_genetics_entry;
+
+static const cfg_genetics_entry cfg_genetics[] = {
+    // Startwerte von Genen
+    {"evo_mutation_start",   L"Genetisch: JA - Startwert des Gens \"Mutation\" (vererbt, mutiert mit sich selbst)."},
+    {"evo_sexual_start",     L"Genetisch: JA - Anteil sexueller Agenten beim Start; das Gen \"sexuell\" wird vererbt und kann bei Mutation kippen."},
+    {"evo_threshold_start",  L"Genetisch: JA - Startwert des Gens \"Schwelle\" (vererbt und mutiert)."},
+    {"evo_invest_start",     L"Genetisch: JA - Startwert des Gens \"Investition\" (vererbt und mutiert). Mit evo_invest_output entscheidet stattdessen das (vererbte) Netz."},
+    {"evo_look_spread",      L"Genetisch: JA - Streuung der Startwerte der Gene Aussehen und Vorliebe (vererbt und mutiert)."},
+    {"evo_tolerance_start",  L"Genetisch: JA - Startwert des Gens \"Toleranz\" (vererbt und mutiert)."},
+    {"evo_fertility_prey",   L"Genetisch: JA - Startwert des Gens \"Fruchtbarkeit\" der Preys (vererbt und mutiert)."},
+    {"evo_fertility_hunter", L"Genetisch: JA - Startwert des Gens \"Fruchtbarkeit\" der Hunter (vererbt und mutiert)."},
+    {"evo_wiring_start",     L"Genetisch: JA - Startwert des Gens \"Verdrahtung\" (vererbt und mutiert)."},
+    {"evo_hebb_start",       L"Genetisch: JA - Startwert des Gens \"Hebb-Staerke\" (vererbt; Schrittweite siehe evo_hebb_mut)."},
+    // Nur mit dem Schalter
+    {"evo_weight_mutations", L"Genetisch: mit \"Mutation & Lernen als Gene\" JA (Startwert des Gens \"Gewichts-Mutationen\"), sonst fest fuer alle."},
+    {"evo_weight_sigma",     L"Genetisch: mit \"Mutation & Lernen als Gene\" JA (Startwert des Gens \"Mutations-Schritt\"), sonst fest fuer alle."},
+    {"evo_struct_mutations", L"Genetisch: mit \"Mutation & Lernen als Gene\" JA (Startwert des Gens \"Verbindungs-Mutationen\"), sonst fest fuer alle."},
+    {"evo_arch_mutation",    L"Genetisch: mit \"Mutation & Lernen als Gene\" JA (Startwert des Gens \"Formmutation\"), sonst fest fuer alle."},
+    {"evo_arch_step",        L"Genetisch: mit \"Mutation & Lernen als Gene\" JA (Startwert des Gens \"Neuronen je Formmutation\"), sonst fest fuer alle."},
+    {"evo_arch_noise",       L"Genetisch: mit \"Mutation & Lernen als Gene\" JA (Startwert des Gens \"Rauschen auf neue Neuronen\"), sonst fest fuer alle."},
+    {"evo_hebb_mut",         L"Genetisch: mit \"Mutation & Lernen als Gene\" JA (Startwert des Gens \"Hebb-Mutationsschritt\"), sonst fest fuer alle."},
+    {"evo_hebb_clip",        L"Genetisch: mit \"Mutation & Lernen als Gene\" JA (Startwert des Gens \"Hebb-Grenze\"), sonst fest fuer alle."},
+    {"evo_genetic_mutation", L"Genetisch: nein - Schalter; macht die acht Werte dieser Gruppe zu Genen."},
+    {"evo_mate_output",      L"Genetisch: nein - Schalter; die Entscheidung trifft dann das Netz, und das Netz wird vererbt und mutiert."},
+    {"evo_invest_output",    L"Genetisch: nein - Schalter; die Investition bestimmt dann das Netz, und das Netz wird vererbt und mutiert."},
+    // Startform des vererbten Netzes
+    {"nn_hidden",            L"Genetisch: JA (ueber das Netz) - Startbreite; die Netzform wird vererbt und aendert sich durch Formmutationen."},
+    {"nn_layers",            L"Genetisch: JA (ueber das Netz) - Start-Schichtzahl; die Netzform wird vererbt und aendert sich durch Formmutationen."},
+    {"nn_memory",            L"Genetisch: JA (ueber das Netz) - Start-GRU-Groesse; die Netzform wird vererbt und aendert sich durch Formmutationen."},
+    {"evo_connect_start",    L"Genetisch: JA (ueber das Netz) - Startdichte; Verbindungen werden vererbt und durch Verbindungs-Mutationen angelegt oder entfernt."},
+    {"evo_init_scale",       L"Genetisch: JA (ueber das Netz) - Groesse der Startgewichte; die Gewichte werden vererbt und mutieren."},
+    // Grundwerte, die ein Gen je Agent skaliert
+    {"sight_radius",         L"Genetisch: Grundwert fest; das Gen \"Sicht\" multipliziert ihn je Agent."},
+    {"hunter_sight_factor",  L"Genetisch: Grundwert fest; das Gen \"Sicht\" multipliziert ihn je Agent."},
+    {"max_speed_hunter",     L"Genetisch: Grundwert fest; die Gene \"Muskel\" und \"Groesse\" bestimmen je Agent, wie viel davon er erreicht."},
+    {"max_speed_prey",       L"Genetisch: Grundwert fest; die Gene \"Muskel\" und \"Groesse\" bestimmen je Agent, wie viel davon er erreicht."},
+    {"evo_speed_range",      L"Genetisch: Bereich fest; das Gen \"Muskel\" legt fest, wo im Bereich ein Agent liegt."},
+    {"hunter_agility",       L"Genetisch: Grundwert fest; die Gene \"Muskel\" und \"Groesse\" veraendern ihn je Agent."},
+    {"prey_agility",         L"Genetisch: Grundwert fest; die Gene \"Muskel\" und \"Groesse\" veraendern ihn je Agent."},
+    {"body_radius",          L"Genetisch: Grundwert fest; das Gen \"Groesse\" skaliert ihn je Agent (Radius ~ Wurzel der Groesse)."},
+    {"evo_capacity",         L"Genetisch: Grundwert fest; das Gen \"Groesse\" skaliert die Kapazitaet je Agent."},
+};
+
+const wchar_t* cfg_param_genetics(const char* key){
+    for(size_t i = 0; i < sizeof(cfg_genetics) / sizeof(cfg_genetics[0]); i++){
+        if(strcmp(cfg_genetics[i].key, key) == 0) return cfg_genetics[i].text;
+    }
+    return L"Genetisch: nein - gilt fest fuer alle Agenten.";
 }
