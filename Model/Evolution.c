@@ -221,11 +221,27 @@ static int brain_neurons(const evo_agent* a){ return a->brain.L.hidden * a->brai
 const char* evo_gene_names[EVO_GENES] = {"size", "muscle", "sight", "threshold", "invest", "fertility", "mutation", "sexual",
                                          "wiring", "hebb_rate", "hebb_a", "hebb_b", "hebb_c", "hebb_d",
                                          "look_corners", "look_spikes", "look_shade", "pref_corners", "pref_spikes", "pref_shade",
-                                         "tolerance"};
+                                         "tolerance", "mut_weights", "mut_sigma", "mut_struct", "arch_prob", "arch_step",
+                                         "arch_noise", "hebb_mut", "hebb_clip"};
+
+// Mutations- und Lern-Parameter: mit evo_genetic_mutation aus dem Genom, sonst fest aus der Config
+static double gm_weights(const evo_world* w, const evo_genome* g){ return w->cfg.evo_genetic_mutation ? g->mut_weights : w->cfg.evo_weight_mutations; }
+static double gm_sigma(const evo_world* w, const evo_genome* g){ return w->cfg.evo_genetic_mutation ? g->mut_sigma : w->cfg.evo_weight_sigma; }
+static double gm_struct(const evo_world* w, const evo_genome* g){ return w->cfg.evo_genetic_mutation ? g->mut_struct : w->cfg.evo_struct_mutations; }
+static double gm_arch_prob(const evo_world* w, const evo_genome* g){ return w->cfg.evo_genetic_mutation ? g->arch_prob : w->cfg.evo_arch_mutation; }
+static int    gm_arch_step(const evo_world* w, const evo_genome* g){
+    int s = w->cfg.evo_genetic_mutation ? (int)lround(g->arch_step) : w->cfg.evo_arch_step;
+    return s > 0 ? s : 1;
+}
+static double gm_arch_noise(const evo_world* w, const evo_genome* g){ return w->cfg.evo_genetic_mutation ? g->arch_noise : w->cfg.evo_arch_noise; }
+static double gm_hebb_mut(const evo_world* w, const evo_genome* g){ return w->cfg.evo_genetic_mutation ? g->hebb_mut : w->cfg.evo_hebb_mut; }
+static double gm_hebb_clip(const evo_world* w, const evo_genome* g){ return w->cfg.evo_genetic_mutation ? g->hebb_clip : w->cfg.evo_hebb_clip; }
 
 static void genome_values(const evo_genome* g, double* v){
     v[0] = g->size; v[1] = g->muscle; v[2] = g->sight; v[3] = g->threshold; v[4] = g->invest; v[5] = g->fertility;
     v[6] = g->mutation; v[7] = g->sexual ? 1.0 : 0.0; v[8] = g->wiring; v[9] = g->hebb_rate;
+    v[21] = g->mut_weights; v[22] = g->mut_sigma; v[23] = g->mut_struct; v[24] = g->arch_prob; v[25] = g->arch_step;
+    v[26] = g->arch_noise; v[27] = g->hebb_mut; v[28] = g->hebb_clip;
     for(int k = 0; k < 4; k++) v[10 + k] = g->hebb[k];
     for(int k = 0; k < 3; k++){ v[14 + k] = g->look[k]; v[17 + k] = g->pref[k]; }
     v[20] = g->tolerance;
@@ -264,6 +280,8 @@ static int count_weights(const nn_layout* L){
     return L->param_count - L->layers * L->hidden - 3 * L->memory - L->output;
 }
 
+static void clamp_meta_genes(evo_genome* g);
+
 static void clamp_genome(evo_genome* g){
     g->size = clampd(g->size, 0.2, 5.0);
     g->muscle = clampd(g->muscle, 0.0, 1.0);
@@ -277,6 +295,19 @@ static void clamp_genome(evo_genome* g){
     for(int k = 0; k < 4; k++) g->hebb[k] = clampd(g->hebb[k], -2.0, 2.0);
     for(int k = 0; k < 3; k++){ g->look[k] = clampd(g->look[k], 0.0, 1.0); g->pref[k] = clampd(g->pref[k], 0.0, 1.0); }
     g->tolerance = clampd(g->tolerance, 0.0, 2.0);
+    clamp_meta_genes(g);
+}
+
+// Mutations-Gene: Untergrenzen > 0, damit ein Faktor-Schritt sie veraendern kann; Obergrenzen gegen Ausreisser
+static void clamp_meta_genes(evo_genome* g){
+    g->mut_weights = clampd(g->mut_weights, 0.1, 1e4);
+    g->mut_sigma = clampd(g->mut_sigma, 1e-3, 3.0);
+    g->mut_struct = clampd(g->mut_struct, 0.1, 1e4);
+    g->arch_prob = clampd(g->arch_prob, 1e-4, 1.0);
+    g->arch_step = clampd(g->arch_step, 1.0, 16.0);
+    g->arch_noise = clampd(g->arch_noise, 1e-3, 10.0);
+    g->hebb_mut = clampd(g->hebb_mut, 1e-5, 0.5);
+    g->hebb_clip = clampd(g->hebb_clip, 0.01, 100.0);
 }
 
 static evo_genome default_genome(const evo_world* w, int species, uint64_t* rng){
@@ -300,11 +331,22 @@ static evo_genome default_genome(const evo_world* w, int species, uint64_t* rng)
         g.pref[k] = g.look[k];
     }
     g.tolerance = c->evo_tolerance_start;
+    g.mut_weights = c->evo_weight_mutations;
+    g.mut_sigma = c->evo_weight_sigma;
+    g.mut_struct = c->evo_struct_mutations;
+    g.arch_prob = c->evo_arch_mutation;
+    g.arch_step = c->evo_arch_step;
+    g.arch_noise = c->evo_arch_noise;
+    g.hebb_mut = c->evo_hebb_mut;
+    g.hebb_clip = c->evo_hebb_clip;
+    clamp_meta_genes(&g);
     return g;
 }
 
 // Mutation: Groessen mit Faktor (log-normal), Anteile additiv, Schalter kippt mit Wahrscheinlichkeit = Mutationsstaerke.
-static void mutate_genome(evo_genome* g, double sigma, uint64_t* rng){
+// meta: auch die Mutations- und Lern-Gene (nur mit evo_genetic_mutation; sonst keine Zufallszahlen dafuer, damit
+// Laeufe ohne den Schalter genau wie vorher ablaufen)
+static void mutate_genome(evo_genome* g, double sigma, uint64_t* rng, bool meta){
     g->size *= exp(sigma * grand(rng));
     g->sight *= exp(sigma * grand(rng));
     g->fertility *= exp(sigma * grand(rng));
@@ -317,6 +359,16 @@ static void mutate_genome(evo_genome* g, double sigma, uint64_t* rng){
     for(int k = 0; k < 4; k++) g->hebb[k] += sigma * grand(rng);
     for(int k = 0; k < 3; k++){ g->look[k] += sigma * grand(rng); g->pref[k] += sigma * grand(rng); }
     g->tolerance += sigma * grand(rng);
+    if(meta){
+        g->mut_weights *= exp(sigma * grand(rng));
+        g->mut_sigma *= exp(sigma * grand(rng));
+        g->mut_struct *= exp(sigma * grand(rng));
+        g->arch_prob *= exp(sigma * grand(rng));
+        g->arch_step *= exp(sigma * grand(rng));
+        g->arch_noise *= exp(sigma * grand(rng));
+        g->hebb_mut *= exp(sigma * grand(rng));
+        g->hebb_clip *= exp(sigma * grand(rng));
+    }
     clamp_genome(g);
 }
 
@@ -344,21 +396,22 @@ static int poisson(double lambda, uint64_t* rng){
 //    Gen eine fehlende Verbindung anlegen (Zufallsgewicht), sonst eine vorhandene entfernen (Gewicht 0).
 //  - Formmutation: mit evo_arch_mutation +-1 Neuron/Schicht.
 #define EVO_PICK_TRIES 32
-static void mutate_brain_evo(evo_world* w, neural_net* net, double mutation, double wiring){
+static void mutate_brain_evo(evo_world* w, neural_net* net, const evo_genome* g, double mutation){
+    double wiring = g->wiring, sigma_w = gm_sigma(w, g);
     const nn_layout* L = &net->L;
     int P = L->param_count;
-    int n_w = poisson(mutation * w->cfg.evo_weight_mutations, &w->rng);
+    int n_w = poisson(mutation * gm_weights(w, g), &w->rng);
     for(int m = 0; m < n_w; m++){
         for(int t = 0; t < EVO_PICK_TRIES; t++){
             int k = (int)(urand(&w->rng) * P);
             if(k >= P) k = P - 1;
             if(nn_is_weight(L, k) && net->p[k] == 0.0) continue;
-            double v = net->p[k] + w->cfg.evo_weight_sigma * grand(&w->rng);
+            double v = net->p[k] + sigma_w * grand(&w->rng);
             net->p[k] = (v == 0.0 && nn_is_weight(L, k)) ? 1e-9 : v;
             break;
         }
     }
-    int n_s = poisson(mutation * w->cfg.evo_struct_mutations, &w->rng);
+    int n_s = poisson(mutation * gm_struct(w, g), &w->rng);
     for(int m = 0; m < n_s; m++){
         bool add = urand(&w->rng) < wiring;
         for(int t = 0; t < EVO_PICK_TRIES; t++){
@@ -366,7 +419,7 @@ static void mutate_brain_evo(evo_world* w, neural_net* net, double mutation, dou
             if(k >= P) k = P - 1;
             if(!nn_is_weight(L, k) || (net->p[k] != 0.0) == add) continue;
             if(add){
-                double v = w->cfg.evo_weight_sigma * grand(&w->rng);
+                double v = sigma_w * grand(&w->rng);
                 net->p[k] = v != 0.0 ? v : 1e-9;
             } else {
                 net->p[k] = 0.0;
@@ -374,10 +427,10 @@ static void mutate_brain_evo(evo_world* w, neural_net* net, double mutation, dou
             break;
         }
     }
-    if(urand(&w->rng) < w->cfg.evo_arch_mutation){
+    if(urand(&w->rng) < gm_arch_prob(w, g)){
         int H = net->L.hidden, LY = net->L.layers, M = net->L.memory;
         int kind = (int)(urand(&w->rng) * 3.0);
-        int step = w->cfg.evo_arch_step > 0 ? w->cfg.evo_arch_step : 1;
+        int step = gm_arch_step(w, g);
         // 50/50: eine neue Schicht startet als Identitaet und kostet fast nichts; ein Wachstums-Uebergewicht wuerde die
         // Schichtzahl ohne Selektion nach oben treiben. Ob groesser lohnt, entscheiden die Energiekosten.
         int dir = urand(&w->rng) < 0.5 ? 1 : -1;
@@ -388,7 +441,7 @@ static void mutate_brain_evo(evo_world* w, neural_net* net, double mutation, dou
         if(H != net->L.hidden || M != net->L.memory || LY != net->L.layers) nn_reshape(net, NULL, H, LY, M);
         // Neue Neuronen (hinten angehaengt) sind Kopien bestehender. Rauschen auf ihre vorhandenen Eingangs-
         // verbindungen bricht die Symmetrie, sonst bleiben Kopie und Original oft fuer immer Zwillinge.
-        double s = w->cfg.evo_arch_noise * w->cfg.evo_weight_sigma;
+        double s = gm_arch_noise(w, g) * sigma_w;
         const nn_layout* L = &net->L;
         if(s > 0.0 && H > H0){
             for(int h = H0; h < H; h++){
@@ -899,6 +952,21 @@ static void give_birth(evo_world* w, int ia, int ib){
             g.pref[k] = urand(&w->rng) < 0.5 ? a->g.pref[k] : b->g.pref[k];
         }
         g.tolerance = urand(&w->rng) < 0.5 ? a->g.tolerance : b->g.tolerance;
+        // Mutations- und Lern-Gene: mit dem Schalter ebenfalls von einem zufaelligen Elternteil, sonst unveraendert
+        // (ohne Zufallszahlen, damit Laeufe ohne Schalter wie vorher ablaufen)
+        g.mut_weights = a->g.mut_weights; g.mut_sigma = a->g.mut_sigma; g.mut_struct = a->g.mut_struct;
+        g.arch_prob = a->g.arch_prob; g.arch_step = a->g.arch_step; g.arch_noise = a->g.arch_noise;
+        g.hebb_mut = a->g.hebb_mut; g.hebb_clip = a->g.hebb_clip;
+        if(w->cfg.evo_genetic_mutation){
+            if(urand(&w->rng) < 0.5) g.mut_weights = b->g.mut_weights;
+            if(urand(&w->rng) < 0.5) g.mut_sigma = b->g.mut_sigma;
+            if(urand(&w->rng) < 0.5) g.mut_struct = b->g.mut_struct;
+            if(urand(&w->rng) < 0.5) g.arch_prob = b->g.arch_prob;
+            if(urand(&w->rng) < 0.5) g.arch_step = b->g.arch_step;
+            if(urand(&w->rng) < 0.5) g.arch_noise = b->g.arch_noise;
+            if(urand(&w->rng) < 0.5) g.hebb_mut = b->g.hebb_mut;
+            if(urand(&w->rng) < 0.5) g.hebb_clip = b->g.hebb_clip;
+        }
         sigma = 0.5 * (a->g.mutation + b->g.mutation);
         // Netze: das geerbte, nicht das im Leben Gelernte. Gleiche Form: jedes Gewicht (und damit jede Verbindung)
         // zufaellig von einem Elternteil.
@@ -910,8 +978,8 @@ static void give_birth(evo_world* w, int ia, int ib){
             for(int k = 0; k < child_brain.L.param_count; k++) if(urand(&w->rng) < 0.5) child_brain.p[k] = second->p[k];
         }
     }
-    mutate_genome(&g, sigma, &w->rng);
-    mutate_hebb_rate(&g, sigma, w->cfg.evo_hebb_mut, &w->rng);
+    mutate_genome(&g, sigma, &w->rng, w->cfg.evo_genetic_mutation);
+    mutate_hebb_rate(&g, sigma, gm_hebb_mut(w, &g), &w->rng);
     // Lebensfaehigkeit: bekommt das Kind weniger als evo_min_birth_energy seiner Kapazitaet, findet keine Geburt
     // statt (die Eltern zahlen nichts). Sonst gewinnen winzige Kinder im Sekundentakt.
     double inv_a = invest_of(w, a), inv_b = b != NULL ? invest_of(w, b) : 0.0;
@@ -930,7 +998,7 @@ static void give_birth(evo_world* w, int ia, int ib){
         nn_free(&child_brain);
         return;
     }
-    mutate_brain_evo(w, &child_brain, sigma, g.wiring);
+    mutate_brain_evo(w, &child_brain, &g, sigma);
     double give = inv_a * a->energy;
     a->energy -= give;
     if(b != NULL){
@@ -1092,10 +1160,10 @@ static void immigrate(evo_world* w){
             int gen = 0;
             if(pick >= 0){
                 g = w->agents[pick].g;
-                mutate_genome(&g, g.mutation, &w->rng);
-                mutate_hebb_rate(&g, g.mutation, w->cfg.evo_hebb_mut, &w->rng);
+                mutate_genome(&g, g.mutation, &w->rng, w->cfg.evo_genetic_mutation);
+                mutate_hebb_rate(&g, g.mutation, gm_hebb_mut(w, &g), &w->rng);
                 copy_brain(&brain, &w->agents[pick].born);
-                mutate_brain_evo(w, &brain, g.mutation, g.wiring);
+                mutate_brain_evo(w, &brain, &g, g.mutation);
                 gen = w->agents[pick].generation;
             } else {
                 g = default_genome(w, s, &w->rng);
@@ -1217,7 +1285,7 @@ void evo_step(evo_world* w){
             double v = clampd(out[ii] + c->evo_action_noise * grand(&a->rng), -1.0, 1.0);
             a->invest_net = EVO_INVEST_MIN + (EVO_INVEST_MAX - EVO_INVEST_MIN) * 0.5 * (v + 1.0);
         }
-        if(a->g.hebb_rate > 0.0) hebb_update(&a->brain, &a->g, c->evo_hebb_clip, in, a->h, act);
+        if(a->g.hebb_rate > 0.0) hebb_update(&a->brain, &a->g, gm_hebb_clip(w, &a->g), in, a->h, act);
         double* t = a->h; a->h = a->h_next; a->h_next = t;
     }
 

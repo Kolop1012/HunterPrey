@@ -390,3 +390,20 @@ Ausgaenge: 0/1 Bewegung, dann Paarung (falls an), dann Investition (falls an); `
 
 Zuwanderung: hatte eine Art eine ganze Epoche lang keine Geburt, kommen Zuwanderer als frische Zufalls-Agenten
 statt als Kopien der (offenbar unfruchtbaren) Lebenden.
+
+## Mutation & Lernen als Gene
+
+Schon immer Gene: die Mutationsstaerke (`mutation`), die Hebb-Staerke (`hebb_rate`) und die Hebb-Regel (`hebb_a..d`).
+Mit `evo_genetic_mutation` (Gruppe "Mutation & Lernen im Leben", Neustart noetig) werden auch die acht festen Werte
+dieser Gruppe zu Genen: Gewichts-Mutationen, Mutations-Schritt, Verbindungs-Mutationen, Formmutation, Neuronen je
+Formmutation, Rauschen auf neue Neuronen, Hebb-Mutationsschritt und Hebb-Gewichtsgrenze (`mut_weights`,
+`mut_sigma`, `mut_struct`, `arch_prob`, `arch_step`, `arch_noise`, `hebb_mut`, `hebb_clip`).
+
+- Die Config-Werte sind die Startwerte. Jedes Kind erbt jedes Gen von einem zufaelligen Elternteil; Mutation mit
+  einem Faktor exp(Mutations-Gen x N(0,1)). Untergrenzen > 0, damit ein Start bei 0 sich ueberhaupt aendern kann.
+- Ohne den Schalter werden fuer diese Gene keine Zufallszahlen gezogen: Laeufe sind genau wie vorher.
+- Erscheinen in der Statistik (Gen-Mittel), im Log und in der Cluster-Analyse.
+
+Tooltip im Startfenster (Evolutions-Modus): jeder Parameter hat eine Zeile "Genetisch: ..." (`cfg_param_genetics()`
+in Config.c): JA = Startwert eines Gens bzw. des vererbten Netzes, "mit Mutation & Lernen als Gene" = nur mit dem
+Schalter, "Grundwert fest" = ein Gen skaliert ihn je Agent, sonst "nein - gilt fest fuer alle Agenten".

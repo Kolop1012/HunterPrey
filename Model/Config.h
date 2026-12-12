@@ -284,6 +284,7 @@ typedef struct sim_config{
     bool   evo_reset_epochs;       // Welt (Gras, Positionen, Energie) jede Epoche neu; sonst laeuft sie durch
     bool   evo_wrap;               // Welt ohne Waende: wer rechts hinauslaeuft, kommt links wieder herein (Torus)
     bool   evo_mate_output;        // dritter Netz-Ausgang "Paarungsbereitschaft": Fortpflanzung nur, wenn er > 0 ist
+    bool   evo_genetic_mutation;   // Mutations- und Lern-Parameter (Gruppe "Mutation & Lernen im Leben") als vererbte Gene
     bool   evo_invest_output;      // weiterer Netz-Ausgang "Investition": das Netz bestimmt den Energie-Anteil fuers Kind (statt Gen)
     int    evo_start_prey, evo_start_hunters;
     int    evo_min_prey, evo_min_hunters;   // darunter wandern Agenten zu (Kopien Lebender, sonst zufaellig)
@@ -382,6 +383,8 @@ typedef struct cfg_param{
 int cfg_param_scope(const cfg_param* p);
 // Kurze Erklaerung eines Parameters (Tooltip im Startfenster); NULL wenn keine hinterlegt ist.
 const wchar_t* cfg_param_help(const char* key);
+// Evolutions-Modus: ist der Wert genetisch veraenderlich? Immer ein Satz (fuer den Tooltip), nie NULL.
+const wchar_t* cfg_param_genetics(const char* key);
 // Felder des Startfensters in Anzeige-Reihenfolge: Kategorie-Ueberschriften (param = -1) und Parameter (Registry-Index).
 typedef struct cfg_layout_item { int param; const wchar_t* header; } cfg_layout_item;
 int cfg_layout_items(bool evo, cfg_layout_item* out, int max);

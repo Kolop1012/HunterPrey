@@ -203,7 +203,7 @@ static bool cfg_tooltip_text(NMHDR* hdr){
     if(cfg_tooltip == NULL || hdr->hwndFrom != cfg_tooltip || hdr->code != TTN_GETDISPINFOW) return false;
     NMTTDISPINFOW* d = (NMTTDISPINFOW*)hdr;
     HWND child = (HWND)d->hdr.idFrom;
-    static wchar_t text[900];
+    static wchar_t text[2400];
     for(int i = 0; i < cfg_edit_count; i++){
         if(child != cfg_labels[i] && child != cfg_edits[i]) continue;
         const cfg_param* p = cfg_param_at(i);
@@ -213,8 +213,10 @@ static bool cfg_tooltip_text(NMHDR* hdr){
         if(p->type == CFG_T_BOOL) swprintf(range, 96, L"an/aus");
         else if(p->max >= CFG_NO_MAX) swprintf(range, 96, L"ab %g", p->min);
         else swprintf(range, 96, L"%g bis %g", p->min, p->max);
-        swprintf(text, 900, L"%ls\n\n%hs  \u00b7  %ls  \u00b7  Aenderung im Lauf: %ls",
-                 help != NULL ? help : p->label, p->key, range, when);
+        // im Evolutions-Modus zusaetzlich: ist der Wert genetisch veraenderlich?
+        swprintf(text, 2400, L"%ls%ls%ls\n\n%hs  \u00b7  %ls  \u00b7  Aenderung im Lauf: %ls",
+                 help != NULL ? help : p->label, evo_view ? L"\n\n" : L"", evo_view ? cfg_param_genetics(p->key) : L"",
+                 p->key, range, when);
         d->lpszText = text;
         return true;
     }
