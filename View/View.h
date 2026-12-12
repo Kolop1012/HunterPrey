@@ -69,6 +69,12 @@ void view_arena_frame(arena* a, int epoch, int step);
 struct evo_world;
 void view_evo_frame(const struct evo_world* w, int epoch);
 
+// ===== Gehirn-Ansicht (Evolutions-Modus, ViewBrain.c) =====
+// Pause + Klick auf einen Agenten oeffnet ein Fenster mit seinem Netz (bis zu 8 gleichzeitig).
+void view_brain_open(const struct evo_world* w, int agent_index);
+void view_brain_update(const struct evo_world* w, bool force);   // Kopien auffrischen (gedrosselt, force = sofort)
+bool view_brain_tracks(long long id);
+
 // ===== Dashboard-Fenster =====
 void view_dashboard_create(void);
 void view_dashboard_repaint(void);

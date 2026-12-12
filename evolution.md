@@ -308,3 +308,19 @@ Zoom mit), Grasfarbe je Quadrant auf dessen eigene Gras-Energie bezogen.
 
 `presets/VierWeideland.cfg`: Kontroll-Preset, alle vier Quadranten = Weideland. Jeder Quadrant muss bei Zoom 2
 aussehen wie die alte Weideland-Arena.
+
+## Gehirn-Ansicht
+
+Pause (Leertaste) und Klick auf einen Agenten oeffnet ein eigenes Fenster mit seinem Netz (bis zu 8 gleichzeitig,
+der Agent bekommt in der Welt einen gelben Ring). Spalten: Inputs (32 Nachbarn zu je 8 Werten, beschriftet nach
+Hunter/Prey, dann die 11 Eigenwerte) | Encoder-Schichten | GRU | Ausgaenge.
+
+- Kreis = Neuron, Quadrat = GRU-Neuron; Fuellung = aktueller Wert (blau positiv, rot negativ). Encoder-Werte werden
+  aus den letzten Inputs neu gerechnet, GRU = Gedaechtnis h, Ausgaenge aus h (ohne Handlungsrauschen).
+- Linie = vorhandene Verbindung (Gewicht != 0), Farbe = Vorzeichen, Dicke und Kraeftigkeit = |Gewicht| relativ zum
+  95 %-Quantil dieses Netzes (Wert unten rechts). GRU-Verbindungen zeigen das staerkste der drei Gates, Boegen rechts
+  vom GRU sind die Rueckkopplung. Grau gestrichelt: die Weitergabe zwischen Encoder-Schichten (Restverbindung);
+  frisch gewachsene Schichten haben anfangs nur diese.
+- Maus ueber einem Knoten: nur seine Verbindungen, mit Name und Wert. Esc schliesst.
+- Laeuft die Simulation weiter, frischt sich das Fenster zehnmal pro Sekunde auf (Hebb-Lernen veraendert die
+  Gewichte sichtbar). Stirbt der Agent, bleibt der letzte Stand stehen.
