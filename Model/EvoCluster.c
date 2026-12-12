@@ -187,11 +187,21 @@ void evo_cluster_compute(const evo_world* w, int species, evo_cluster_result* r)
     }
     double mean[D_ALL], sd[D_ALL];
     for(int j = 0; j < D; j++){
-        double s = 0.0, s2 = 0.0;
-        for(int i = 0; i < n; i++){ double v = raw[(size_t)i * D + j]; s += v; s2 += v * v; }
+        // zwei Durchgaenge: bei einem Gen, das alle gleich haben, ist die Varianz so genau 0 (die Formel
+        // "Mittel der Quadrate minus Quadrat des Mittels" laesst dort Rundungsreste, die als Streuung zaehlen wuerden)
+        double s = 0.0;
+        for(int i = 0; i < n; i++) s += raw[(size_t)i * D + j];
         mean[j] = s / n;
-        double var = s2 / n - mean[j] * mean[j];
-        sd[j] = var > 1e-18 ? sqrt(var) : 0.0;
+        double var = 0.0;
+        bool constant = true;
+        double first = raw[j];
+        for(int i = 0; i < n; i++){
+            double v = raw[(size_t)i * D + j];
+            if(v != first) constant = false;
+            var += (v - mean[j]) * (v - mean[j]);
+        }
+        var /= n;
+        sd[j] = !constant && isfinite(var) && var > 1e-24 * (1.0 + mean[j] * mean[j]) ? sqrt(var) : 0.0;
     }
     // Standardisieren; Marker-Block so gewichtet, dass er gleich viel Gesamtvarianz traegt wie die Merkmale
     int live_traits = 0, live_markers = 0;
@@ -391,6 +401,11 @@ void evo_cluster_compute(const evo_world* w, int species, evo_cluster_result* r)
             int ba = -1, bb = -1;
             double bd = 1e300;
             for(int a = 0; a < nodes; a++) if(act[a]) for(int b = a + 1; b < nodes; b++) if(act[b] && dm[a][b] < bd){ bd = dm[a][b]; ba = a; bb = b; }
+            if(ba < 0 || bb < 0){
+                // keine gueltigen Abstaende (z. B. NaN): Baum unvollstaendig lassen statt ausserhalb zu schreiben
+                for(int q = m; q < k - 1; q++){ r->merge[q][0] = r->merge[q][1] = -1; r->merge_h[q] = NAN; }
+                break;
+            }
             r->merge[m][0] = node[ba];
             r->merge[m][1] = node[bb];
             r->merge_h[m] = bd;
