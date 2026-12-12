@@ -48,6 +48,7 @@ enum {
     EVO_M_THRESH_H, EVO_M_THRESH_P, EVO_M_INVEST_H, EVO_M_INVEST_P, EVO_M_TOL_H, EVO_M_TOL_P, EVO_M_SPEED_H, EVO_M_SPEED_P,
     EVO_M_GRASS, EVO_M_COST, EVO_M_GEN_P, EVO_M_STEP,
     EVO_M_CL_K_H, EVO_M_CL_K_P, EVO_M_CL_FST_H, EVO_M_CL_FST_P,
+    EVO_M_MATE_H, EVO_M_MATE_P,
     METRIC_COUNT
 };
 
@@ -96,8 +97,9 @@ static const chart_def evo_charts[] = {
     {L"Gen: Muskel (1 = schnell, 0 = wendig)", 2, {{L"Hunter", EVO_M_MUSCLE_H, DASH_HUNTER}, {L"Preys", EVO_M_MUSCLE_P, DASH_PREY}}, false, true},
     {L"Gen: Sicht (x Grundweite)", 2, {{L"Hunter", EVO_M_SIGHT_H, DASH_HUNTER}, {L"Preys", EVO_M_SIGHT_P, DASH_PREY}}, false, true},
     {L"Gen: Fortpflanzungs-Schwelle (Anteil Speicher)", 2, {{L"Hunter", EVO_M_THRESH_H, DASH_HUNTER}, {L"Preys", EVO_M_THRESH_P, DASH_PREY}}, false, true},
-    {L"Gen: Investition ins Kind (Anteil Energie)", 2, {{L"Hunter", EVO_M_INVEST_H, DASH_HUNTER}, {L"Preys", EVO_M_INVEST_P, DASH_PREY}}, false, true},
+    {L"Investition ins Kind (Anteil Energie; Gen bzw. Netz)", 2, {{L"Hunter", EVO_M_INVEST_H, DASH_HUNTER}, {L"Preys", EVO_M_INVEST_P, DASH_PREY}}, false, true},
     {L"Gen: fruchtbar nach (Steps)", 2, {{L"Hunter (links)", EVO_M_FERT_H, DASH_HUNTER}, {L"Preys (rechts)", EVO_M_FERT_P, DASH_PREY}}, true, true},
+    {L"Paarungsbereit (% mit 3. Ausgang > 0)", 2, {{L"Hunter", EVO_M_MATE_H, DASH_HUNTER}, {L"Preys", EVO_M_MATE_P, DASH_PREY}}, false, true},
     {L"Sexuell (%)", 2, {{L"Hunter", EVO_M_SEXUAL_H, DASH_HUNTER}, {L"Preys", EVO_M_SEXUAL_P, DASH_PREY}}, false, true},
     {L"Gen: Partner-Toleranz (2 = jeder, klein = waehlerisch)", 2, {{L"Hunter", EVO_M_TOL_H, DASH_HUNTER}, {L"Preys", EVO_M_TOL_P, DASH_PREY}}, false, true},
     {L"Hebb-Staerke", 2, {{L"Hunter", EVO_M_HEBB_H, DASH_HUNTER}, {L"Preys", EVO_M_HEBB_P, DASH_PREY}}, false, true},
@@ -832,8 +834,9 @@ void dashboard_record_evo_epoch(const evo_world* w, int epoch, double seconds, b
     metric_history[EVO_M_TOL_P][i] = p->mean[20];
     metric_history[EVO_M_THRESH_H][i] = h->mean[3];
     metric_history[EVO_M_THRESH_P][i] = p->mean[3];
-    metric_history[EVO_M_INVEST_H][i] = h->mean[4];
-    metric_history[EVO_M_INVEST_P][i] = p->mean[4];
+    // Investition: was tatsaechlich gilt (mit evo_invest_output der Netz-Wunsch, sonst das Gen)
+    metric_history[EVO_M_INVEST_H][i] = w->cfg.evo_invest_output ? h->mean_invest_net : h->mean[4];
+    metric_history[EVO_M_INVEST_P][i] = w->cfg.evo_invest_output ? p->mean_invest_net : p->mean[4];
     metric_history[EVO_M_FERT_H][i] = h->mean[5];
     metric_history[EVO_M_FERT_P][i] = p->mean[5];
     metric_history[EVO_M_SEXUAL_H][i] = 100.0 * h->mean[7];
@@ -854,6 +857,9 @@ void dashboard_record_evo_epoch(const evo_world* w, int epoch, double seconds, b
     metric_history[EVO_M_COST][i] = w->cfg.evo_easy_cost_factor + (1.0 - w->cfg.evo_easy_cost_factor) * w->easy;
     metric_history[EVO_M_GEN_P][i] = p->max_generation;
     metric_history[EVO_M_STEP][i] = (double)w->step;
+    metric_history[EVO_M_MATE_H][i] = w->cfg.evo_mate_output ? 100.0 * h->mate_share : NAN;
+    metric_history[EVO_M_MATE_P][i] = w->cfg.evo_mate_output ? 100.0 * p->mate_share : NAN;
+
     {
         // Live-Cluster: nur wenn die Analyse zu diesem Step gerechnet wurde, sonst Luecke
         int k;

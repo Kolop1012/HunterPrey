@@ -39,6 +39,8 @@ typedef struct brain_view{
     long long  age;
     int        generation, children, synapses;
     double     hebb_rate;
+    int        mate_idx, invest_idx;   // Index der Ausgaenge Paarung / Investition (-1 = nicht vorhanden)
+    double     invest_net;             // aktuelle Investition laut Netz
     // Knoten-Positionen (beim Zeichnen gesetzt, fuer die Maus)
     int        n_nodes;
     int*       nx;
@@ -91,11 +93,21 @@ static void node_values(const brain_view* v, double* val){
     for(int o = 0; o < L->output; o++){
         double s = NN_B_OUT(L, n, o);
         for(int m = 0; m < M; m++) s += NN_W_OUT(L, n, o, m) * v->h[m];
-        out[o] = tanh(s);
+        out[o] = tanh(s);   // im Evolutions-Modus alle Ausgaenge begrenzt (auch die Paarungsbereitschaft)
     }
 }
 
-static void node_name(const nn_layout* L, int node, wchar_t* buf, size_t size){
+// Kurzname eines Ausgangs
+static const wchar_t* output_name(const brain_view* v, int o){
+    if(o == 0) return L"Wunsch x";
+    if(o == 1) return L"Wunsch y";
+    if(o == v->mate_idx) return L"Paarung";
+    if(o == v->invest_idx) return L"Investition";
+    return L"?";
+}
+
+static void node_name(const brain_view* v, int node, wchar_t* buf, size_t size){
+    const nn_layout* L = &v->net.L;
     if(node < L->input){
         if(node < NN_NEIGHBOURS * EVO_SLOT_VALUES){
             int slot = node / EVO_SLOT_VALUES;
@@ -116,7 +128,10 @@ static void node_name(const nn_layout* L, int node, wchar_t* buf, size_t size){
         return;
     }
     node -= L->memory;
-    swprintf(buf, size, L"Ausgang %ls", node == 0 ? L"Wunsch x" : L"Wunsch y");
+    if(node == v->mate_idx) swprintf(buf, size, L"Ausgang Paarungsbereitschaft (> 0 = bereit)");
+    else if(node == v->invest_idx) swprintf(buf, size, L"Ausgang Investition (-1..+1 = %.0f..%.0f %% der Energie, gerade %.0f %%)",
+        100 * EVO_INVEST_MIN, 100 * EVO_INVEST_MAX, 100 * v->invest_net);
+    else swprintf(buf, size, L"Ausgang %ls", output_name(v, node));
 }
 
 // ---------- Verbindungen ----------
@@ -432,7 +447,8 @@ static void paint_brain(brain_view* v, HDC hdc, int W, int Hh){
     }
     for(int o = 0; o < L->output; o++){
         int i = node_out(L, o);
-        swprintf(t, 512, L"%ls %+.2f", o == 0 ? L"Wunsch x" : L"Wunsch y", val[i]);
+        if(o == v->invest_idx) swprintf(t, 512, L"%ls %+.2f (%.0f %%)", output_name(v, o), val[i], 100 * v->invest_net);
+        else swprintf(t, 512, L"%ls %+.2f", output_name(v, o), val[i]);
         put_text(dc, v->nx[i] + 16, v->ny[i] - 7, font_small, DASH_TEXT, ALIGN_LEFT, t);
     }
 
@@ -448,7 +464,7 @@ static void paint_brain(brain_view* v, HDC hdc, int W, int Hh){
     // Hover-Info
     if(hv >= 0 && hv < n_nodes){
         wchar_t name[160];
-        node_name(L, hv, name, 160);
+        node_name(v, hv, name, 160);
         int nin = 0, nout = 0;
         for(int k = 0; k < ne; k++){ if(edges[k].b == hv) nin++; if(edges[k].a == hv) nout++; }
         bool passes = hv >= L->input && hv < node_enc(L, L->layers - 1, 0);   // gibt seinen Wert an die naechste Schicht weiter
@@ -568,6 +584,9 @@ static void snapshot(brain_view* v, const evo_world* w, int i){
     v->children = a->children;
     v->synapses = a->synapses;
     v->hebb_rate = a->g.hebb_rate;
+    v->mate_idx = evo_mate_index(&w->cfg);
+    v->invest_idx = evo_invest_index(&w->cfg);
+    v->invest_net = a->invest_net;
 }
 
 void view_brain_open(const evo_world* w, int agent_index){

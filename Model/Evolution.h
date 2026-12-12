@@ -45,6 +45,12 @@ typedef struct evo_genome{
 extern const char* evo_gene_names[EVO_GENES];
 void evo_genome_values(const evo_genome* g, double* v);      // die EVO_GENES Gen-Werte in der Reihenfolge von evo_gene_names
 bool evo_mates_accept(const evo_genome* a, const evo_genome* b);   // wuerden sich beide als Partner akzeptieren?
+// Netz-Ausgaenge: 0/1 = Wunsch x/y, dann (falls an) Paarungsbereitschaft, dann (falls an) Investition. -1 = nicht vorhanden.
+int  evo_output_count(const sim_config* c);
+int  evo_mate_index(const sim_config* c);
+int  evo_invest_index(const sim_config* c);
+#define EVO_INVEST_MIN 0.02
+#define EVO_INVEST_MAX 0.95
 
 typedef struct evo_agent{
     bool       alive;
@@ -64,6 +70,8 @@ typedef struct evo_agent{
     int        graze_steps;      // Steps ohne Unterbrechung in dieser Zelle
     double     age_debt;         // angesammeltes Zusatz-Altern durch Hunger (ganze Steps wandern nach age)
     double     wish[2];          // Netz-Ausgabe dieses Steps
+    double     mate;             // Paarungsbereitschaft (3. Ausgang, nur mit evo_mate_output; > 0 = bereit)
+    double     invest_net;       // vom Netz gewuenschte Investition 0.02..0.95 (nur mit evo_invest_output)
     uint64_t   rng;
     int        generation;
     int        children;
@@ -87,6 +95,8 @@ typedef struct evo_species_stats{
     double mean_hidden, mean_memory, mean_layers, mean_energy, mean_age;
     double mean_density;                   // Anteil vorhandener Verbindungen
     double mean_speed;                     // Tempo / eigenes Hoechsttempo (0 = steht, 1 = Vollgas)
+    double mate_share;                     // Anteil paarungsbereit (3. Ausgang > 0; ohne evo_mate_output 1)
+    double mean_invest_net;                // mittlere Investition laut Netz (nur mit evo_invest_output)
     int    alive_q[4];                     // Lebende je Quadrant (0 oben links .. 3 unten rechts)
     int    max_generation;
 } evo_species_stats;
@@ -124,6 +134,7 @@ typedef struct evo_world{
 
     evo_phase  phase;
     long long  phase_since;
+    long long  last_birth[2];        // Step der letzten Geburt je Art (fuer die Zuwanderung)
     double     easy;                 // 0 = voll leicht, 1 = normal (Uebergang)
     evo_species_stats st[2];
     double     auto_start[CFG_AUTO_MAX];
