@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdbool.h>
 #include <math.h>
 #include <string.h>
@@ -29,6 +30,8 @@ static double view_zoom = 1.0;
 static double view_cx = -1.0, view_cy = -1.0;   // Mitte des Ausschnitts in Weltkoordinaten (-1 = noch nicht gesetzt)
 static double view_world = 1000.0;              // Kantenlaenge der Welt (fuer die Eingabe)
 static bool view_drag = false;
+static bool view_press = false;                 // linke Taste in der Welt gedrueckt (Klick oder Ziehen)
+static const evo_world* evo_cur = NULL;         // Welt des laufenden Frames (fuer den Klick auf einen Agenten)
 static int view_drag_x, view_drag_y;
 static double view_drag_cx, view_drag_cy;
 
@@ -120,15 +123,20 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
             evo_slider_drag = true;
             SetCapture(hwnd);
             evo_slider_set(mx);
-        } else if(in_arena(mx, my) && view_zoom > 1.0){
-            view_drag = true;
+        } else if(in_arena(mx, my)){
+            view_press = true;
+            view_drag = false;
             view_drag_x = mx; view_drag_y = my;
             view_drag_cx = view_cx; view_drag_cy = view_cy;
             SetCapture(hwnd);
         }
         return 0;
     }
-    if(msg == WM_MOUSEMOVE && view_drag){
+    if(msg == WM_MOUSEMOVE && view_press){
+        int mx = (short)LOWORD(lparam), my = (short)HIWORD(lparam);
+        // erst ab 4 px Bewegung ist es Ziehen (sonst Klick); Ziehen nur, wenn hineingezoomt
+        if(!view_drag && view_zoom > 1.0 && abs(mx - view_drag_x) + abs(my - view_drag_y) > 4) view_drag = true;
+        if(!view_drag) return 0;
         double s = view_scale();
         view_cx = view_drag_cx - ((short)LOWORD(lparam) - view_drag_x) / s;
         view_cy = view_drag_cy - ((short)HIWORD(lparam) - view_drag_y) / s;
@@ -136,9 +144,32 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         evo_dirty = true;
         return 0;
     }
-    if(msg == WM_LBUTTONUP && view_drag){
+    if(msg == WM_LBUTTONUP && view_press){
+        int mx = (short)LOWORD(lparam), my = (short)HIWORD(lparam);
+        bool click = !view_drag;
+        view_press = false;
         view_drag = false;
         ReleaseCapture();
+        // Pause + Klick: naechsten lebenden Agenten unter dem Mauszeiger suchen und sein Gehirn zeigen
+        if(click && evo_paused && evo_cur != NULL){
+            const evo_world* w = evo_cur;
+            double s = view_scale();
+            double wx = view_x0() + (mx - WINDOW_PADDING) / s, wy = view_y0() + (my - WINDOW_PADDING) / s;
+            int best = -1;
+            double bd = 1e30;
+            for(int i = 0; i < w->count; i++){
+                const evo_agent* a = &w->agents[i];
+                if(!a->alive) continue;
+                double dx = a->pos[0] - wx, dy = a->pos[1] - wy;
+                double d = sqrt(dx * dx + dy * dy) * s;   // in Pixeln
+                double reach = evo_radius(w, a) * s * 1.3 + 8.0;
+                if(d <= reach && d < bd){ bd = d; best = i; }
+            }
+            if(best >= 0){
+                view_brain_open(w, best);
+                evo_dirty = true;
+            }
+        }
         return 0;
     }
     if(msg == WM_MOUSEWHEEL){
@@ -169,6 +200,7 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     }
     if(msg == WM_CAPTURECHANGED){
         evo_slider_drag = false;
+        if((HWND)lparam != hwnd) view_press = false;
         view_drag = false;
         return 0;
     }
@@ -177,6 +209,7 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         if(wparam == VK_DOWN) evo_speed = evo_speed <= 0.0 ? 2000.0 : (evo_speed / 2.0 < 1.0 ? 1.0 : evo_speed / 2.0);
         if(wparam == VK_END) evo_speed = 0.0;
         if(wparam == VK_SPACE) evo_paused = !evo_paused;
+        if(wparam == 'G' && evo_cur != NULL) view_cluster_show(evo_cur, hwnd);
         if(wparam == VK_HOME){ view_zoom = 1.0; view_cx = view_cy = 0.5 * view_world; }
         if(evo_speed > 100000.0) evo_speed = 0.0;
         evo_dirty = true;
@@ -322,6 +355,16 @@ static void draw_agents(HDC dc, const evo_world* w){
         SelectObject(dc, op);
         DeleteObject(brush);
         DeleteObject(pen);
+        if(view_brain_tracks(a->id)){
+            // Agent mit offener Gehirn-Ansicht: gelber Ring
+            HPEN ring = CreatePen(PS_SOLID, 2, RGB(255, 200, 0));
+            HGDIOBJ orn = SelectObject(dc, ring), obr = SelectObject(dc, GetStockObject(NULL_BRUSH));
+            int rr = r + 5;
+            Ellipse(dc, x - rr, y - rr, x + rr + 1, y + rr + 1);
+            SelectObject(dc, orn);
+            SelectObject(dc, obr);
+            DeleteObject(ring);
+        }
     }
 }
 
@@ -364,7 +407,7 @@ static void draw_panel(HDC dc, const evo_world* w, int epoch){
     if(evo_speed > 0.0) swprintf(t, 256, L"Tempo: %.0f Steps/s%ls", evo_speed, evo_paused ? L"  ·  PAUSE" : L"");
     else swprintf(t, 256, L"Tempo: maximal%ls", evo_paused ? L"  ·  PAUSE" : L"");
     put_text(dc, x, y, font_bold, RGB(30, 30, 30), ALIGN_LEFT, t);
-    put_text(dc, x + 260, y + 2, font_small, RGB(90, 90, 90), ALIGN_LEFT, L"Leertaste = Pause  ·  V = Fast Training  ·  Mausrad = Zoom, Ziehen = verschieben, Pos1 = ganze Welt");
+    put_text(dc, x + 260, y + 2, font_small, RGB(90, 90, 90), ALIGN_LEFT, L"Leertaste = Pause  ·  V = Fast Training  ·  Mausrad = Zoom, Ziehen = verschieben, Pos1 = ganze Welt  ·  Pause + Klick auf Agent = Gehirn  ·  G = Cluster");
     draw_slider(dc);
     y = EVO_SLIDER_Y + 36;
     for(int s = 0; s < 2; s++){
@@ -467,6 +510,7 @@ void view_evo_frame(const evo_world* w, int epoch){
         view_cx = view_cy = 0.5 * view_world;
     }
     view_clamp();
+    evo_cur = w;
     static double last_draw = 0.0, next_step = 0.0, last_pump = 0.0;
     double now = now_seconds();
     if(now - last_pump > 0.01){
@@ -474,14 +518,16 @@ void view_evo_frame(const evo_world* w, int epoch){
         last_pump = now;
     }
     if(!app.render_running) return;
+    view_brain_update(w, false);
     if(evo_dirty || now - last_draw >= 1.0 / EVO_FRAME_RATE){
         draw_world(w, epoch);
         last_draw = now_seconds();
         evo_dirty = false;
     }
+    if(evo_paused && app.render_running) view_cluster_show(w, evo_window);   // jede Pause: Cluster neu rechnen
     while(evo_paused && app.render_running){
         process_window_messages();
-        if(evo_dirty){ draw_world(w, epoch); evo_dirty = false; }
+        if(evo_dirty){ draw_world(w, epoch); evo_dirty = false; view_brain_update(w, true); }
         Sleep(15);
     }
     if(evo_speed > 0.0){

@@ -308,3 +308,46 @@ Zoom mit), Grasfarbe je Quadrant auf dessen eigene Gras-Energie bezogen.
 
 `presets/VierWeideland.cfg`: Kontroll-Preset, alle vier Quadranten = Weideland. Jeder Quadrant muss bei Zoom 2
 aussehen wie die alte Weideland-Arena.
+
+## Gehirn-Ansicht
+
+Pause (Leertaste) und Klick auf einen Agenten oeffnet ein eigenes Fenster mit seinem Netz (bis zu 8 gleichzeitig,
+der Agent bekommt in der Welt einen gelben Ring). Spalten: Inputs (32 Nachbarn zu je 8 Werten, beschriftet nach
+Hunter/Prey, dann die 11 Eigenwerte) | Encoder-Schichten | GRU | Ausgaenge.
+
+- Kreis = Neuron, Quadrat = GRU-Neuron; Fuellung = aktueller Wert (blau positiv, rot negativ). Encoder-Werte werden
+  aus den letzten Inputs neu gerechnet, GRU = Gedaechtnis h, Ausgaenge aus h (ohne Handlungsrauschen).
+- Linie = vorhandene Verbindung (Gewicht != 0), Farbe = Vorzeichen, Dicke und Kraeftigkeit = |Gewicht| relativ zum
+  95 %-Quantil dieses Netzes (Wert unten rechts). GRU-Verbindungen zeigen das staerkste der drei Gates, Boegen rechts
+  vom GRU sind die Rueckkopplung. Grau gestrichelt: die Weitergabe zwischen Encoder-Schichten (Restverbindung);
+  frisch gewachsene Schichten haben anfangs nur diese.
+- Maus ueber einem Knoten: nur seine Verbindungen, mit Name und Wert. Esc schliesst.
+- Laeuft die Simulation weiter, frischt sich das Fenster zehnmal pro Sekunde auf (Hebb-Lernen veraendert die
+  Gewichte sichtbar). Stirbt der Agent, bleibt der letzte Stand stehen.
+
+## Genetische Cluster
+
+Bei jeder Pause (oder mit G) oeffnet sich das Fenster "Genetische Cluster" und rechnet beide Arten neu. Der Fokus
+bleibt beim Weltfenster; Tasten im Cluster-Fenster gehen an die Welt (Leertaste = weiter), Esc schliesst.
+Rechnung in `Model/EvoCluster.c` (auch headless: `evo_check ... cluster`), Vorgehen wie in der Populationsgenetik:
+
+1. **Merkmale**: die 21 Gene plus Netz-Form (Neuronen, Schichten, GRU). **Marker**: die geerbten Netz-Gewichte als
+   viele weitgehend neutrale Loci (wie SNPs), per fester Zufallsprojektion auf 24 Werte verdichtet. Verwandte
+   teilen die meisten Gewichte, getrennte Linien oder andere Netz-Formen liegen weit auseinander.
+2. Alles standardisiert, Marker-Block gleich stark gewichtet wie die Merkmale, dann **PCA** (Bild links: PC1 gegen
+   PC2, wie die PCA-Plots der Humangenetik).
+3. **k-means** auf den Hauptkomponenten (bis 90 % der Varianz, hoechstens 10), K = 1..8 nach der
+   **Gap-Statistik** (Tibshirani, Walther & Hastie 2001): nur so viele Cluster, wie sich deutlich besser trennen
+   als in strukturlosen Referenzdaten. K = 1 heisst: keine klare Gliederung. Steigt die Kurve bis K = 8, steht
+   "Obergrenze, vermutlich mehr Familien" dabei.
+4. Je Cluster: Anzahl, mittlere Generation, Anteil sexuell, Verteilung auf die Quadranten und die
+   kennzeichnenden Merkmale (Mittelwert und Abweichung vom Artmittel in Standardabweichungen).
+5. **F_ST-Analogon**: Varianzanteil zwischen den Clustern, getrennt fuer Merkmale und Marker (0 = eine
+   Population, 1 = voellig getrennte Gruppen). **UPGMA-Baum** der Cluster-Zentren. **Paarungs-Matrix**: Anteil
+   zufaelliger Paare, die sich nach Aussehen, Vorliebe und Toleranz akzeptieren wuerden (biologischer Artbegriff;
+   niedrige Werte zwischen zwei Clustern = beginnende Paarungsschranke).
+6. Karte: wo die Cluster leben. Maus ueber einer Tabellenzeile hebt den Cluster in PCA und Karte hervor.
+
+Gepruefter Testfall (Preys, 500 Agenten): ohne Struktur K = 1; drei eingepflanzte Linien (nur Netze verschieden)
+K = 3, alle Agenten richtig zugeordnet, F_ST Marker 0.99; zwei Merkmalsgruppen (nur Gene verschieden) K = 2.
+Rechenzeit fuer 1350 Preys etwa 0.25 s.

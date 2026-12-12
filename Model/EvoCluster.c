@@ -1,0 +1,410 @@
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include "EvoCluster.h"
+
+// Genetische Cluster-Analyse (Beschreibung in EvoCluster.h und evolution.md).
+
+const char* evo_cl_trait_names[EVO_CL_TRAITS] = {
+    "Groesse", "Muskel", "Sicht", "Schwelle", "Invest", "Fruchtbar", "Mutation", "sexuell",
+    "Verdrahtung", "Hebb", "Hebb A", "Hebb B", "Hebb C", "Hebb D",
+    "Ecken", "Zacken", "Farbton", "Vorliebe Ecken", "Vorliebe Zacken", "Vorliebe Farbton",
+    "Toleranz", "Neuronen", "Schichten", "GRU"};
+
+#define D_ALL (EVO_CL_TRAITS + EVO_CL_MARKERS)
+#define PC_MAX 10
+
+static uint64_t mix64(uint64_t x){
+    x += 0x9E3779B97F4A7C15ull;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+    return x ^ (x >> 31);
+}
+
+static double urand_cl(uint64_t* s){
+    *s = mix64(*s);
+    return (double)(*s >> 11) * (1.0 / 9007199254740992.0);
+}
+
+// Marker: feste, dünn besetzte Zufallsprojektion der geerbten Gewichte (+1/0/-1 mit 1/4, 1/2, 1/4).
+// Die Projektion haengt von der Netz-Form ab: andere Form = andere Loci = unkorreliert.
+static void marker_signature(const neural_net* n, double* out){
+    const nn_layout* L = &n->L;
+    uint64_t shape = mix64(((uint64_t)L->input << 40) ^ ((uint64_t)L->hidden << 24) ^ ((uint64_t)L->layers << 12) ^ (uint64_t)L->memory);
+    for(int j = 0; j < EVO_CL_MARKERS; j++) out[j] = 0.0;
+    for(int k = 0; k < L->param_count; k++){
+        double w = n->p[k];
+        if(w == 0.0 || !nn_is_weight(L, k)) continue;
+        // je Marker 3 eigene Bits (nicht ueberlappend): 0 -> +w, 1 -> -w, sonst nichts (je 1/4, 1/4, 1/2)
+        uint64_t h[2];
+        h[0] = mix64(shape ^ ((uint64_t)k * 0x632BE59BD9B4E019ull));
+        h[1] = mix64(h[0]);
+        for(int j = 0; j < EVO_CL_MARKERS; j++){
+            unsigned r = (unsigned)((h[j / 21] >> (3 * (j % 21))) & 7u);
+            if(r == 0) out[j] += w;
+            else if(r == 1) out[j] -= w;
+        }
+    }
+}
+
+// Jacobi-Eigenzerlegung einer symmetrischen d x d Matrix a (wird zerstoert); Eigenwerte in ev, Vektoren als Spalten in v.
+static void jacobi_eigen(double* a, int d, double* ev, double* v){
+    for(int i = 0; i < d; i++) for(int j = 0; j < d; j++) v[i * d + j] = i == j ? 1.0 : 0.0;
+    for(int sweep = 0; sweep < 60; sweep++){
+        double off = 0.0;
+        for(int i = 0; i < d; i++) for(int j = i + 1; j < d; j++) off += a[i * d + j] * a[i * d + j];
+        if(off < 1e-18) break;
+        for(int p = 0; p < d; p++){
+            for(int q = p + 1; q < d; q++){
+                double apq = a[p * d + q];
+                if(fabs(apq) < 1e-15) continue;
+                double theta = (a[q * d + q] - a[p * d + p]) / (2.0 * apq);
+                double t = (theta >= 0 ? 1.0 : -1.0) / (fabs(theta) + sqrt(theta * theta + 1.0));
+                double c = 1.0 / sqrt(t * t + 1.0), s = t * c;
+                for(int k = 0; k < d; k++){
+                    double akp = a[k * d + p], akq = a[k * d + q];
+                    a[k * d + p] = c * akp - s * akq;
+                    a[k * d + q] = s * akp + c * akq;
+                }
+                for(int k = 0; k < d; k++){
+                    double apk = a[p * d + k], aqk = a[q * d + k];
+                    a[p * d + k] = c * apk - s * aqk;
+                    a[q * d + k] = s * apk + c * aqk;
+                }
+                for(int k = 0; k < d; k++){
+                    double vkp = v[k * d + p], vkq = v[k * d + q];
+                    v[k * d + p] = c * vkp - s * vkq;
+                    v[k * d + q] = s * vkp + c * vkq;
+                }
+            }
+        }
+    }
+    for(int i = 0; i < d; i++) ev[i] = a[i * d + i];
+}
+
+// k-means mit k-means++-Start; gibt die Summe der quadrierten Abstaende zurueck.
+static double kmeans(const double* x, int n, int d, int k, int* label, double* cent, uint64_t* rng){
+    if(n <= 0 || k <= 0) return 0.0;
+    double* dmin = malloc(sizeof(double) * (size_t)n);
+    int first = (int)(urand_cl(rng) * n);
+    memcpy(cent, x + (size_t)first * d, sizeof(double) * (size_t)d);
+    for(int i = 0; i < n; i++){
+        double s = 0.0;
+        for(int j = 0; j < d; j++){ double t = x[(size_t)i * d + j] - cent[j]; s += t * t; }
+        dmin[i] = s;
+    }
+    for(int c = 1; c < k; c++){
+        double tot = 0.0;
+        for(int i = 0; i < n; i++) tot += dmin[i];
+        double r = urand_cl(rng) * tot;
+        int pick = n - 1;
+        for(int i = 0; i < n; i++){ r -= dmin[i]; if(r <= 0.0){ pick = i; break; } }
+        for(int j = 0; j < d; j++) cent[(size_t)c * d + j] = x[(size_t)pick * d + j];
+        for(int i = 0; i < n; i++){
+            double s = 0.0;
+            for(int j = 0; j < d; j++){ double t = x[(size_t)i * d + j] - cent[(size_t)c * d + j]; s += t * t; }
+            if(s < dmin[i]) dmin[i] = s;
+        }
+    }
+    free(dmin);
+    int* cnt = malloc(sizeof(int) * (size_t)k);
+    double rss = 0.0;
+    for(int it = 0; it < 100; it++){
+        bool changed = false;
+        rss = 0.0;
+        for(int i = 0; i < n; i++){
+            int best = 0;
+            double bd = 1e300;
+            for(int c = 0; c < k; c++){
+                double s = 0.0;
+                for(int j = 0; j < d; j++){ double t = x[(size_t)i * d + j] - cent[(size_t)c * d + j]; s += t * t; }
+                if(s < bd){ bd = s; best = c; }
+            }
+            if(it == 0 || label[i] != best){ changed = true; label[i] = best; }
+            rss += bd;
+        }
+        if(!changed) break;
+        memset(cent, 0, sizeof(double) * (size_t)k * d);
+        memset(cnt, 0, sizeof(int) * (size_t)k);
+        for(int i = 0; i < n; i++){
+            cnt[label[i]]++;
+            for(int j = 0; j < d; j++) cent[(size_t)label[i] * d + j] += x[(size_t)i * d + j];
+        }
+        for(int c = 0; c < k; c++){
+            if(cnt[c] == 0){   // leerer Cluster: zufaelligen Punkt nehmen
+                int pick = (int)(urand_cl(rng) * n);
+                memcpy(cent + (size_t)c * d, x + (size_t)pick * d, sizeof(double) * (size_t)d);
+            } else {
+                for(int j = 0; j < d; j++) cent[(size_t)c * d + j] /= cnt[c];
+            }
+        }
+    }
+    free(cnt);
+    return rss;
+}
+
+void evo_cluster_free(evo_cluster_result* r){
+    free(r->agent); free(r->label); free(r->pc); free(r->pos);
+    memset(r, 0, sizeof(*r));
+}
+
+void evo_cluster_compute(const evo_world* w, int species, evo_cluster_result* r){
+    evo_cluster_free(r);
+    r->species = species;
+    r->step = w->step;
+    for(int k = 0; k <= EVO_CL_MAX; k++) r->gap[k] = r->gap_s[k] = NAN;
+    int n = 0;
+    for(int i = 0; i < w->count; i++) if(w->agents[i].alive && w->agents[i].species == species) n++;
+    r->n = n;
+    if(n == 0) return;
+    r->agent = malloc(sizeof(int) * (size_t)n);
+    r->label = calloc((size_t)n, sizeof(int));
+    r->pc = calloc((size_t)n * 2, sizeof(float));
+    r->pos = malloc(sizeof(float) * (size_t)n * 2);
+    n = 0;
+    for(int i = 0; i < w->count; i++){
+        const evo_agent* a = &w->agents[i];
+        if(!a->alive || a->species != species) continue;
+        r->agent[n] = i;
+        r->pos[2 * n] = (float)a->pos[0];
+        r->pos[2 * n + 1] = (float)a->pos[1];
+        n++;
+    }
+
+    // Rohdaten: Merkmale | Marker
+    const int D = D_ALL;
+    double* raw = malloc(sizeof(double) * (size_t)n * D);
+    #pragma omp parallel for schedule(dynamic, 16)
+    for(int s = 0; s < n; s++){
+        const evo_agent* a = &w->agents[r->agent[s]];
+        double* row = raw + (size_t)s * D;
+        evo_genome_values(&a->g, row);
+        row[EVO_GENES] = a->born.L.hidden;
+        row[EVO_GENES + 1] = a->born.L.layers;
+        row[EVO_GENES + 2] = a->born.L.memory;
+        marker_signature(&a->born, row + EVO_CL_TRAITS);
+    }
+    double mean[D_ALL], sd[D_ALL];
+    for(int j = 0; j < D; j++){
+        double s = 0.0, s2 = 0.0;
+        for(int i = 0; i < n; i++){ double v = raw[(size_t)i * D + j]; s += v; s2 += v * v; }
+        mean[j] = s / n;
+        double var = s2 / n - mean[j] * mean[j];
+        sd[j] = var > 1e-18 ? sqrt(var) : 0.0;
+    }
+    // Standardisieren; Marker-Block so gewichtet, dass er gleich viel Gesamtvarianz traegt wie die Merkmale
+    int live_traits = 0, live_markers = 0;
+    for(int j = 0; j < EVO_CL_TRAITS; j++) if(sd[j] > 0.0) live_traits++;
+    for(int j = EVO_CL_TRAITS; j < D; j++) if(sd[j] > 0.0) live_markers++;
+    double wm = live_markers > 0 && live_traits > 0 ? sqrt((double)live_traits / live_markers) : 1.0;
+    double* x = malloc(sizeof(double) * (size_t)n * D);
+    for(int i = 0; i < n; i++)
+        for(int j = 0; j < D; j++){
+            double z = sd[j] > 0.0 ? (raw[(size_t)i * D + j] - mean[j]) / sd[j] : 0.0;
+            x[(size_t)i * D + j] = j >= EVO_CL_TRAITS ? z * wm : z;
+        }
+
+    // PCA
+    double* cov = calloc((size_t)D * D, sizeof(double));
+    for(int i = 0; i < n; i++){
+        const double* row = x + (size_t)i * D;
+        for(int a = 0; a < D; a++){
+            if(row[a] == 0.0) continue;
+            for(int b = a; b < D; b++) cov[a * D + b] += row[a] * row[b];
+        }
+    }
+    for(int a = 0; a < D; a++) for(int b = a; b < D; b++){ cov[a * D + b] /= n; cov[b * D + a] = cov[a * D + b]; }
+    double ev[D_ALL];
+    double* vec = malloc(sizeof(double) * (size_t)D * D);
+    jacobi_eigen(cov, D, ev, vec);
+    int order[D_ALL];
+    for(int j = 0; j < D; j++) order[j] = j;
+    for(int a = 0; a < D; a++) for(int b = a + 1; b < D; b++) if(ev[order[b]] > ev[order[a]]){ int t = order[a]; order[a] = order[b]; order[b] = t; }
+    double tot = 0.0;
+    for(int j = 0; j < D; j++) if(ev[j] > 0.0) tot += ev[j];
+    int pcs = 0;
+    double cum = 0.0;
+    while(pcs < PC_MAX && pcs < D && tot > 0.0){
+        cum += ev[order[pcs]] > 0.0 ? ev[order[pcs]] : 0.0;
+        pcs++;
+        if(cum >= 0.9 * tot && pcs >= 2) break;
+    }
+    if(pcs < 1) pcs = 1;
+    r->pcs = pcs;
+    r->var_pc[0] = tot > 0.0 ? ev[order[0]] / tot : 0.0;
+    r->var_pc[1] = tot > 0.0 && D > 1 ? ev[order[1]] / tot : 0.0;
+    double* sc = malloc(sizeof(double) * (size_t)n * pcs);
+    for(int i = 0; i < n; i++)
+        for(int c = 0; c < pcs; c++){
+            double s = 0.0;
+            for(int j = 0; j < D; j++) s += x[(size_t)i * D + j] * vec[j * D + order[c]];
+            sc[(size_t)i * pcs + c] = s;
+            if(c < 2) r->pc[2 * i + c] = (float)s;
+        }
+
+    // K nach der Gap-Statistik (Tibshirani, Walther & Hastie 2001): W_K = Streuung innerhalb der Cluster,
+    // verglichen mit B Referenz-Datensaetzen ohne Struktur (gleichverteilt im Quader der Hauptkomponenten).
+    // Gap(K) = mittel(ln W_ref) - ln W_K; gewaehlt wird das kleinste K mit Gap(K) >= Gap(K+1) - s(K+1).
+    int kmax = n / 5 < EVO_CL_MAX ? n / 5 : EVO_CL_MAX;
+    if(kmax < 1) kmax = 1;
+    int* lab = malloc(sizeof(int) * (size_t)n);
+    int* best_lab = malloc(sizeof(int) * (size_t)n);
+    int* klabs = malloc(sizeof(int) * (size_t)n * (EVO_CL_MAX + 1));
+    double* cent = malloc(sizeof(double) * (size_t)EVO_CL_MAX * pcs);
+    uint64_t rng = 0xC0FFEEull ^ (uint64_t)w->step ^ ((uint64_t)species << 32);
+    double logw[EVO_CL_MAX + 2];
+    for(int k = 1; k <= kmax; k++){
+        double best_rss = 1e300;
+        int restarts = k == 1 ? 1 : 6;
+        for(int rs = 0; rs < restarts; rs++){
+            double rss = kmeans(sc, n, pcs, k, lab, cent, &rng);
+            if(rss < best_rss){ best_rss = rss; memcpy(klabs + (size_t)k * n, lab, sizeof(int) * (size_t)n); }
+        }
+        logw[k] = log(best_rss + 1e-12);
+    }
+    double lo_pc[PC_MAX], hi_pc[PC_MAX];
+    for(int c = 0; c < pcs; c++){
+        lo_pc[c] = 1e300; hi_pc[c] = -1e300;
+        for(int i = 0; i < n; i++){ double v = sc[(size_t)i * pcs + c]; if(v < lo_pc[c]) lo_pc[c] = v; if(v > hi_pc[c]) hi_pc[c] = v; }
+    }
+    #define GAP_REFS 8
+    double refw[GAP_REFS][EVO_CL_MAX + 2];
+    double* ref = malloc(sizeof(double) * (size_t)n * pcs);
+    for(int b = 0; b < GAP_REFS; b++){
+        for(int i = 0; i < n; i++)
+            for(int c = 0; c < pcs; c++) ref[(size_t)i * pcs + c] = lo_pc[c] + urand_cl(&rng) * (hi_pc[c] - lo_pc[c]);
+        for(int k = 1; k <= kmax; k++){
+            double best_rss = 1e300;
+            int restarts = k == 1 ? 1 : 3;
+            for(int rs = 0; rs < restarts; rs++){
+                double rss = kmeans(ref, n, pcs, k, lab, cent, &rng);
+                if(rss < best_rss) best_rss = rss;
+            }
+            refw[b][k] = log(best_rss + 1e-12);
+        }
+    }
+    free(ref);
+    for(int k = 1; k <= kmax; k++){
+        double m = 0.0, m2 = 0.0;
+        for(int b = 0; b < GAP_REFS; b++){ m += refw[b][k]; m2 += refw[b][k] * refw[b][k]; }
+        m /= GAP_REFS;
+        double sdk = sqrt(fmax(m2 / GAP_REFS - m * m, 0.0));
+        r->gap[k] = m - logw[k];
+        r->gap_s[k] = sdk * sqrt(1.0 + 1.0 / GAP_REFS);
+    }
+    int best_k = kmax;
+    for(int k = 1; k < kmax; k++){
+        if(r->gap[k] >= r->gap[k + 1] - r->gap_s[k + 1]){ best_k = k; break; }
+    }
+    memcpy(best_lab, klabs + (size_t)best_k * n, sizeof(int) * (size_t)n);
+    free(klabs);
+    int k = best_k;
+    // nach Groesse sortieren
+    int cnt[EVO_CL_MAX] = {0}, map[EVO_CL_MAX], ord[EVO_CL_MAX];
+    for(int i = 0; i < n; i++) cnt[best_lab[i]]++;
+    for(int c = 0; c < k; c++) ord[c] = c;
+    for(int a = 0; a < k; a++) for(int b = a + 1; b < k; b++) if(cnt[ord[b]] > cnt[ord[a]]){ int t = ord[a]; ord[a] = ord[b]; ord[b] = t; }
+    for(int c = 0; c < k; c++) map[ord[c]] = c;
+    for(int i = 0; i < n; i++) r->label[i] = map[best_lab[i]];
+    r->k = k;
+
+    // Kennzahlen je Cluster
+    double cen[EVO_CL_MAX][D_ALL];
+    memset(cen, 0, sizeof(cen));
+    for(int i = 0; i < n; i++){
+        int c = r->label[i];
+        const evo_agent* a = &w->agents[r->agent[i]];
+        r->size[c]++;
+        r->gen[c] += a->generation;
+        r->sexual[c] += a->g.sexual ? 1.0 : 0.0;
+        int qx = a->pos[0] >= 0.5 * w->cfg.border_length, qy = a->pos[1] >= 0.5 * w->cfg.border_length;
+        r->quad[c][qy * 2 + qx]++;
+        for(int j = 0; j < D; j++) cen[c][j] += x[(size_t)i * D + j];
+        for(int j = 0; j < EVO_CL_TRAITS; j++) r->trait_mean[c][j] += raw[(size_t)i * D + j];
+    }
+    for(int c = 0; c < k; c++){
+        double s = r->size[c] > 0 ? 1.0 / r->size[c] : 0.0;
+        r->gen[c] *= s;
+        r->sexual[c] *= s;
+        for(int j = 0; j < D; j++) cen[c][j] *= s;
+        for(int j = 0; j < EVO_CL_TRAITS; j++){
+            r->trait_mean[c][j] *= s;
+            r->trait_z[c][j] = sd[j] > 0.0 ? (r->trait_mean[c][j] - mean[j]) / sd[j] : 0.0;
+        }
+    }
+    // F_ST-Analogon: Varianzanteil zwischen den Clustern (Merkmale, Marker, alles)
+    double tot_t = 0.0, tot_m = 0.0, bet_t = 0.0, bet_m = 0.0;
+    for(int i = 0; i < n; i++)
+        for(int j = 0; j < D; j++){
+            double v = x[(size_t)i * D + j];
+            if(j < EVO_CL_TRAITS) tot_t += v * v; else tot_m += v * v;
+        }
+    for(int c = 0; c < k; c++)
+        for(int j = 0; j < D; j++){
+            double b = r->size[c] * cen[c][j] * cen[c][j];
+            if(j < EVO_CL_TRAITS) bet_t += b; else bet_m += b;
+        }
+    r->fst_traits = tot_t > 0.0 ? bet_t / tot_t : 0.0;
+    r->fst_markers = tot_m > 0.0 ? bet_m / tot_m : 0.0;
+    r->fst_all = tot_t + tot_m > 0.0 ? (bet_t + bet_m) / (tot_t + tot_m) : 0.0;
+
+    // Abstaende der Zentren + Paarungs-Akzeptanz (zufaellige Paare)
+    int* first = malloc(sizeof(int) * (size_t)(k + 1));
+    int* byc = malloc(sizeof(int) * (size_t)n);
+    first[0] = 0;
+    for(int c = 0; c < k; c++) first[c + 1] = first[c] + r->size[c];
+    int fill[EVO_CL_MAX];
+    for(int c = 0; c < k; c++) fill[c] = first[c];
+    for(int i = 0; i < n; i++) byc[fill[r->label[i]]++] = i;
+    for(int a = 0; a < k; a++){
+        for(int b = 0; b < k; b++){
+            double d2 = 0.0;
+            for(int j = 0; j < D; j++){ double t = cen[a][j] - cen[b][j]; d2 += t * t; }
+            r->dist[a][b] = sqrt(d2);
+            int na = r->size[a], nb = r->size[b];
+            if(na == 0 || nb == 0 || (a == b && na < 2)){ r->accept[a][b] = NAN; continue; }
+            int ok = 0, tries = 400;
+            for(int t = 0; t < tries; t++){
+                int i = byc[first[a] + (int)(urand_cl(&rng) * na)];
+                int j = byc[first[b] + (int)(urand_cl(&rng) * nb)];
+                if(i == j){ t--; continue; }
+                if(evo_mates_accept(&w->agents[r->agent[i]].g, &w->agents[r->agent[j]].g)) ok++;
+            }
+            r->accept[a][b] = (double)ok / tries;
+        }
+    }
+    free(first);
+    free(byc);
+
+    // UPGMA ueber die Cluster-Zentren (gewichtet mit der Clustergroesse)
+    if(k > 1){
+        double dm[2 * EVO_CL_MAX][2 * EVO_CL_MAX];
+        int node[2 * EVO_CL_MAX], wsize[2 * EVO_CL_MAX];
+        bool act[2 * EVO_CL_MAX];
+        for(int a = 0; a < k; a++){
+            node[a] = a; wsize[a] = r->size[a]; act[a] = true;
+            for(int b = 0; b < k; b++) dm[a][b] = r->dist[a][b];
+        }
+        int nodes = k;
+        for(int m = 0; m < k - 1; m++){
+            int ba = -1, bb = -1;
+            double bd = 1e300;
+            for(int a = 0; a < nodes; a++) if(act[a]) for(int b = a + 1; b < nodes; b++) if(act[b] && dm[a][b] < bd){ bd = dm[a][b]; ba = a; bb = b; }
+            r->merge[m][0] = node[ba];
+            r->merge[m][1] = node[bb];
+            r->merge_h[m] = bd;
+            int nn = nodes++;
+            node[nn] = k + m;
+            wsize[nn] = wsize[ba] + wsize[bb];
+            act[nn] = true; act[ba] = act[bb] = false;
+            for(int c = 0; c < nn; c++){
+                if(!act[c]) continue;
+                double d = (wsize[ba] * dm[ba][c] + wsize[bb] * dm[bb][c]) / (double)(wsize[ba] + wsize[bb]);
+                dm[nn][c] = dm[c][nn] = d;
+            }
+            dm[nn][nn] = 0.0;
+        }
+    }
+
+    free(raw); free(x); free(cov); free(vec); free(sc); free(lab); free(best_lab); free(cent);
+}
