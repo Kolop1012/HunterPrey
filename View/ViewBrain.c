@@ -34,7 +34,8 @@ typedef struct brain_view{
     bool       alive;
     neural_net net;
     double     in[EVO_INPUT];
-    double     h[256];
+    double*    h;           // Gedaechtnis h (Laenge = memory des Netzes, waechst mit)
+    int        h_cap;
     double     energy;      // Anteil der Kapazitaet
     long long  age;
     int        generation, children, synapses;
@@ -206,6 +207,7 @@ static double edge_ref = 1.0;
 
 static HPEN edge_pen(double w, bool dim, bool boost){
     double a = fabs(w) / edge_ref;
+    if(!(a >= 0.0)) a = 1.0;   // NaN (ungueltiges Gewicht) nicht als Array-Index verwenden
     if(a > 1.0) a = 1.0;
     if(boost && a < 0.45) a = 0.45;   // Verbindungen des Knotens unter der Maus: immer gut sichtbar
     int width = 1 + (int)(3.99 * a * a);
@@ -273,7 +275,13 @@ static void layout_nodes(brain_view* v, int W, int Hh){
         v->ny[i] = (int)lround(y);
         y += tail_sp;
     }
-    int* ys = malloc(sizeof(int) * (size_t)(L->hidden > L->memory ? (L->hidden > 2 ? L->hidden : 2) : (L->memory > 2 ? L->memory : 2)));
+    // Platz fuer die groesste Spalte: Encoder, GRU oder Ausgaenge (bis zu 4 mit Paarung/Investition; ein
+    // geschrumpftes Netz kann weniger Neuronen haben als Ausgaenge)
+    int col_max = L->hidden;
+    if(L->memory > col_max) col_max = L->memory;
+    if(L->output > col_max) col_max = L->output;
+    if(col_max < 2) col_max = 2;
+    int* ys = malloc(sizeof(int) * (size_t)col_max);
     int sp;
     for(int l = 0; l < L->layers; l++){
         column_layout(L->hidden, top, bottom, ys, &sp);
@@ -353,7 +361,7 @@ static void paint_brain(brain_view* v, HDC hdc, int W, int Hh){
     {
         // Bezugsgroesse fuer die Liniendicke: 95 %-Quantil der |Gewichte| (edges ist schon nach |w| sortiert)
         double q = ne > 0 ? fabs(edges[(int)(0.95 * (ne - 1))].w) : 1.0;
-        edge_ref = q > 1e-6 ? q : 1.0;
+        edge_ref = q > 1e-6 && isfinite(q) ? q : 1.0;
     }
     // Restverbindungen der Encoder (Neuron k gibt seinen Wert unveraendert an Neuron k der naechsten Schicht
     // weiter, das Netz addiert nur dazu): duenn grau gestrichelt. Neu gewachsene Schichten haben anfangs
@@ -519,6 +527,7 @@ static int hit_node(const brain_view* v, int mx, int my, int Hh){
 static void view_release(brain_view* v){
     nn_free(&v->net);
     free(v->nx); free(v->ny);
+    free(v->h);
     memset(v, 0, sizeof(*v));
 }
 
@@ -575,9 +584,13 @@ static void snapshot(brain_view* v, const evo_world* w, int i){
     v->species = a->species;
     copy_brain(&v->net, &a->brain);
     memcpy(v->in, w->inputs + (size_t)i * EVO_INPUT, sizeof(v->in));
-    int M = a->brain.L.memory < 256 ? a->brain.L.memory : 256;
-    memset(v->h, 0, sizeof(v->h));
-    if(a->h) memcpy(v->h, a->h, sizeof(double) * (size_t)M);
+    int M = a->brain.L.memory;
+    if(M > v->h_cap){
+        double* nh = realloc(v->h, sizeof(double) * (size_t)M);
+        if(nh == NULL){ M = v->h_cap; } else { v->h = nh; v->h_cap = M; }
+    }
+    if(v->h_cap > 0) memset(v->h, 0, sizeof(double) * (size_t)v->h_cap);
+    if(a->h && M > 0) memcpy(v->h, a->h, sizeof(double) * (size_t)M);
     v->energy = a->energy / evo_capacity(w, a);
     v->age = a->age;
     v->generation = a->generation;

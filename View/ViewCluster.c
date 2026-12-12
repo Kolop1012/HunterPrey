@@ -203,11 +203,19 @@ static void draw_species(HDC dc, int species, int y0){
         int leaf_order[EVO_CL_MAX], nl = 0;
         int stack[2 * EVO_CL_MAX], sp = 0;
         stack[sp++] = r->k + r->k - 2;
-        while(sp > 0){
+        bool tree_ok = true;
+        for(int m = 0; m < r->k - 1; m++)
+            if(r->merge[m][0] < 0 || r->merge[m][1] < 0 || r->merge[m][0] >= r->k + m || r->merge[m][1] >= r->k + m) tree_ok = false;
+        while(tree_ok && sp > 0 && sp < 2 * EVO_CL_MAX - 1 && nl < EVO_CL_MAX){
             int nd = stack[--sp];
+            if(nd < 0 || nd > 2 * r->k - 2){ tree_ok = false; break; }
             if(nd < r->k){ leaf_order[nl++] = nd; continue; }
             stack[sp++] = r->merge[nd - r->k][1];
             stack[sp++] = r->merge[nd - r->k][0];
+        }
+        if(!tree_ok || nl != r->k){
+            put_text(dc, x + mw + 20, by + 40, font_small, DASH_TEXT_DIM, ALIGN_LEFT, L"Baum nicht verfuegbar");
+            goto tree_done;
         }
         double ny[2 * EVO_CL_MAX], nx[2 * EVO_CL_MAX];
         double hmax = r->merge_h[r->k - 2] > 1e-9 ? r->merge_h[r->k - 2] : 1.0;
@@ -232,6 +240,7 @@ static void draw_species(HDC dc, int species, int y0){
     } else {
         put_text(dc, x + mw + 20, by + 40, font_small, DASH_TEXT_DIM, ALIGN_LEFT, L"nur ein Cluster");
     }
+tree_done:
     panel(dc, x + mw + tw + 20, by, bw, bh, L"Gap-Statistik je K (gelb = gewaehlt)");
     {
         // Gap(K) mit Fehlerbalken s(K); gewaehlt ist das kleinste K mit Gap(K) >= Gap(K+1) - s(K+1)
