@@ -150,6 +150,7 @@ void app_run_evo(void){
             }
         }
         evo_epoch_end(w, e, omp_get_wtime() - t0);
+        if(app.evo_live_cluster) view_cluster_show(w, NULL);   // Live-Cluster: neu rechnen, Fenster auffrischen
         dashboard_record_evo_epoch(w, e, omp_get_wtime() - t0, rendered);
         view_dashboard_repaint();
         app.last_epoch_done = e;

@@ -18,6 +18,7 @@ typedef struct app_state{
     bool render_running;      // Arena-Fenster offen
     bool force_render;        // V-Taste: Rendern erzwingen
     bool evo_render;          // Evolutions-Modus: Welt zeichnen (V schaltet um)
+    bool evo_live_cluster;    // Evolutions-Modus: Cluster-Analyse nach jeder Epoche (Knopf im Dashboard)
     bool skip_current_epoch;  // Enter: Epoche abbrechen
     int selected_agent;       // Agent fuer die AgentPOV-Ansicht (-1 = keiner)
     int selected_is_hunter;   // Rolle der Auswahl, damit sie epochenuebergreifend erhalten bleibt
