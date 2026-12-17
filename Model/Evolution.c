@@ -6,6 +6,9 @@
 #include <omp.h>
 #include "Evolution.h"
 
+// Kleine Startnetze liefern oft fast null; die Paarungs-Ausgabe muss trotzdem beide Schwellenbereiche erreichen.
+#define EVO_MATE_OUTPUT_GAIN 64.0
+
 // ===== Zufall (eigener Zustand je Welt und je Agent, damit die parallelen Schleifen nichts teilen) =====
 
 static uint64_t xs_next(uint64_t* s){
@@ -705,6 +708,7 @@ static evo_agent* spawn_net(evo_world* w, int species, const evo_genome* g, neur
     a->children = 0;
     a->mate = 0.0;   // wird im ersten Step vom Netz gesetzt
     a->mate_previous = 0.0;
+    a->mate_pending = false;
     a->invest_net = g->invest;
     a->generation = generation;
     a->id = w->next_id++;
@@ -1254,7 +1258,7 @@ static int sense(const evo_world* w, int i, float* in, int active_inputs, int* r
 
 static bool fertile(const evo_world* w, const evo_agent* a){
     return a->alive && (double)a->since_birth_given >= a->g.fertility && a->energy >= a->g.threshold * evo_capacity(w, a)
-        && (!w->eff.evo_mate_output || (a->mate_previous <= 0.1 && a->mate >= 0.9));
+        && (!w->eff.evo_mate_output || a->mate_pending);
 }
 
 static double mate_distance(const evo_world* w, const evo_agent* a, const evo_agent* b){
@@ -1490,6 +1494,8 @@ static void reproduce(evo_world* w){
         evo_agent* child = spawn_net(w, j->species, &j->g, &j->brain, true, j->x, j->y, j->energy, j->gen);
         j->first = child != NULL ? (int)(child - w->agents) : -1;   // ab hier: Platz des Kinds
         if(child != NULL){
+            a->mate_pending = false;
+            if(j->ib >= 0) w->agents[j->ib].mate_pending = false;
             w->st[j->species].births++;
             if(j->gen > w->st[j->species].max_generation) w->st[j->species].max_generation = j->gen;
         }
@@ -1769,8 +1775,9 @@ void evo_step(evo_world* w){
         a->wish[1] = out[1] + c->evo_action_noise * grand(&a->rng);
         a->mate_previous = a->mate;
         a->mate = mi >= 0 && mi < L->output
-            ? 0.5 * (clampd(out[mi] + c->evo_action_noise * grand(&a->rng), -1.0, 1.0) + 1.0)
+            ? 0.5 * (clampd(tanh(out[mi] * EVO_MATE_OUTPUT_GAIN) + c->evo_action_noise * grand(&a->rng), -1.0, 1.0) + 1.0)
             : 1.0;
+        if(mi >= 0 && a->mate_previous <= 0.1 && a->mate >= 0.9) a->mate_pending = true;
         if(ii >= 0 && ii < L->output){
             double v = clampd(out[ii] + c->evo_action_noise * grand(&a->rng), -1.0, 1.0);
             a->invest_net = EVO_INVEST_MIN + (EVO_INVEST_MAX - EVO_INVEST_MIN) * 0.5 * (v + 1.0);

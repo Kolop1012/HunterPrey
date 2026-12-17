@@ -1,6 +1,6 @@
 // Headless-Test des Evolutions-Modus: baut eine evo_world und laesst sie laufen.
-// Aufruf: evo_check preset=datei.cfg epochs=N seed=N log auto=key,max,ende,bend key=value ...
-// Bauen: gcc -O3 -fopenmp evo_check.c Model/Evolution.c Model/NeuralLogic.c Model/Config.c -o evo_check -lm
+// Aufruf: evo_check preset=datei.cfg epochs=N seed=N log hunter_birth_check mate_sync_check auto=key,max,ende,bend key=value ...
+// Bauen: gcc -O3 -fopenmp evo_check.c Model/Evolution.c Model/NeuralLogic.c Model/Config.c Model/EvoCluster.c -o evo_check.exe -lm
 #include <omp.h>
 #include <math.h>
 #include <stdio.h>
@@ -63,6 +63,13 @@ static int verify_evolution_invariants(const evo_world* w, const sim_config* ini
                 fprintf(stderr, "Kern-Input %d bei Agent %lld ist nicht normiert\n", k, a->id);
                 return 0;
             }
+        }
+    }
+    for(int s = 0; s < 2; s++){
+        int minimum = s == EVO_HUNTER ? w->eff.evo_min_hunters : w->eff.evo_min_prey;
+        if(w->alive_n[s] < minimum){
+            fprintf(stderr, "%s unter Mindestzahl: %d von %d\n", s == EVO_HUNTER ? "Hunter" : "Preys", w->alive_n[s], minimum);
+            return 0;
         }
     }
     if(initial_cfg->evo_migration_balance && immigrants > 0
@@ -134,11 +141,13 @@ int main(int argc, char** argv){
     cfg.evo_mode = true;
     cfg.epochs = 20;
     unsigned seed = 7;
-    bool log = false, cluster = false;
+    bool log = false, cluster = false, hunter_birth_check = false, mate_sync_check = false, hunter_birth_in_late_run = false;
     for(int i = 1; i < argc; i++){
         if(strncmp(argv[i], "seed=", 5) == 0){ seed = (unsigned)atoi(argv[i] + 5); continue; }
         if(strcmp(argv[i], "log") == 0){ log = true; continue; }
         if(strcmp(argv[i], "cluster") == 0){ cluster = true; continue; }
+        if(strcmp(argv[i], "hunter_birth_check") == 0){ hunter_birth_check = true; continue; }
+        if(strcmp(argv[i], "mate_sync_check") == 0){ mate_sync_check = true; hunter_birth_check = true; continue; }
         if(strncmp(argv[i], "auto=", 5) == 0){
             char key[40];
             double max_value, bend;
@@ -177,6 +186,10 @@ int main(int argc, char** argv){
         if(p != NULL) cfg_set(&cfg, p, atof(eq + 1));
         else printf("Unbekannter Schluessel: %s\n", key);
     }
+    if(mate_sync_check){
+        cfg.evo_mate_output = true;
+        cfg.evo_sexual_start = 1.0;
+    }
     cfg_validate(&cfg);
     sim_config initial_cfg = cfg;
     evo_world* w = evo_create(&cfg, seed);
@@ -188,14 +201,22 @@ int main(int argc, char** argv){
     for(int e = 1; e <= cfg.epochs; e++){
         double te = omp_get_wtime();
         evo_epoch_begin(w, e);
+        int hunter_births_before_epoch = w->st[EVO_HUNTER].births;
         for(int s = 0; s < w->cfg.evo_epoch_steps; s++){
             evo_step(w);
             for(int i = 0; i < w->count; i++) agent_steps += w->agents[i].alive;
         }
         evo_epoch_end(w, e, omp_get_wtime() - te);
+        if(hunter_birth_check && e > cfg.epochs / 2
+           && w->st[EVO_HUNTER].births > hunter_births_before_epoch) hunter_birth_in_late_run = true;
         if(getenv("STAG_DIAG")) printf("  Stagnation %.2f (H %.2f = %.0f Steps je Ereignis, P %.2f = %.0f), Drift %.3f\n", w->stagnation, w->stag_species[0], w->stag_steps[0], w->stag_species[1], w->stag_steps[1], w->stag_drift);
     }
     evo_update_stats(w);
+    if(hunter_birth_check && !hunter_birth_in_late_run){
+        fprintf(stderr, "Hunter haben in der zweiten Laufhaelfte keine Geburt\n");
+        evo_destroy(w);
+        return 1;
+    }
     if(!verify_evolution_invariants(w, &initial_cfg)){ evo_destroy(w); return 1; }
     for(int s = 0; s < 2; s++){
         const evo_species_stats* st = &w->st[s];

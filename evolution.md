@@ -124,6 +124,9 @@ Mittelwerte stehen im Fenster, im Dashboard (Netzform je Art) und im Log.
 ## Fortpflanzung
 
 - **Fruchtbar:** Steps seit der letzten Fortpflanzung >= Fruchtbarkeits-Gen und Energie >= Schwelle x Kapazitaet.
+  Mit `evo_mate_output` wird eine Flanke von 0..0.1 auf 0.9..1 als Wunsch vorgemerkt, bis eine Geburt gelingt;
+  ein Signal, das schon vor der Fruchtbarkeit hoch ist, geht damit nicht verloren. Nach der Geburt ist eine neue
+  Flanke noetig.
 - **Ungeschlechtlich** (Gen aus): Teilung, Kind = Kopie mit Mutation (eigene Mutationsstaerke).
 - **Sexuell** (Gen an): nur wenn ein zweiter fruchtbarer, sexueller Agent derselben Art in Fressreichweite ist.
   Jedes Gen kommt zufaellig von einem Elternteil; die Netze werden Gewicht fuer Gewicht gemischt, wenn beide
@@ -132,6 +135,11 @@ Mittelwerte stehen im Fenster, im Dashboard (Netzform je Art) und im Log.
   beider Mutationsstaerken. Beide Eltern zahlen ihre Investition.
 - **Kosten:** `evo_birth_overhead` der Investition geht verloren. Bekommt das Kind weniger als
   `evo_min_birth_energy` seiner Kapazitaet, findet keine Geburt statt (sonst gewinnen winzige Kinder im Sekundentakt).
+  Ohne Netz-Investition muss ein einzelner Elternteil bei ungeschlechtlicher Fortpflanzung mindestens
+  `evo_min_birth_energy / (1 - evo_birth_overhead)` seiner Kapazitaet anbieten koennen; die Energieschwelle kann
+  das Angebot weiter begrenzen. Zuwanderer starten mit `evo_immigrant_energy` Anteil der Kapazitaet; liegt das unter
+  der Schwelle, koennen frisch eingewanderte Agenten nicht direkt fortpflanzen. Ist die Kombination unmoeglich, kann
+  die Linie ohne Zuwanderung aussterben.
 - **Plaetze:** Geburten bis `evo_max_agents`; Preys hoechstens 90 %, Hunter hoechstens `evo_hunter_share`.
   Zuwanderer (unter `evo_min_prey` / `evo_min_hunters`) haben eine eigene Reserve: mutierte Kopie eines
   Lebenden, sonst ein Zufallsagent.
@@ -190,8 +198,9 @@ Epoche neu auf (neues Gras, alle Lebenden an Zufallspositionen mit Startenergie)
 Log: `network_persistent/evo_<Zeit>/evo_log.csv` (Populationen, Geburten, Todesarten, Ueberlebensdauer,
 Gen-Mittel je Art) und `session_config.cfg`.
 
-Headless: `gcc -O3 -fopenmp evo_check.c Model/Evolution.c Model/NeuralLogic.c Model/Config.c -o evo_check -lm`,
-Aufruf `evo_check epochs=N seed=N log key=value ...`.
+Headless: `gcc -O3 -fopenmp evo_check.c Model/Evolution.c Model/NeuralLogic.c Model/Config.c Model/EvoCluster.c -o evo_check.exe -lm`,
+Aufruf `evo_check preset=datei.cfg epochs=N seed=N log key=value ...`. `mate_sync_check` startet mit Netz-Paarung
+und ausschliesslich sexuellen Agenten; der Lauf scheitert, wenn es in der zweiten Laufhaelfte keine Hunter-Geburt gibt.
 
 ## Erste Beobachtungen (Standardwerte, 320 000 Steps, ein Seed)
 
@@ -377,7 +386,8 @@ Rechenzeit fuer 1350 Preys etwa 0.25 s.
 ## Paarungsbereitschaft aus dem Netz
 
 `evo_mate_output` (Gruppe "Fortpflanzung", Neustart noetig; standardmaessig an): jedes Netz bekommt einen dritten
-Ausgang. Der tanh-Wert wird auf 0..1 abgebildet. Ein Agent versucht eine Fortpflanzung nur bei einer Flanke vom
+Ausgang. Sein tanh-Wert wird mit Faktor 64 vor der Abbildung auf 0..1 verstaerkt, damit auch die kleinen Startnetze
+die geforderten Schwellenbereiche erreichen koennen. Ein Agent versucht eine Fortpflanzung nur bei einer Flanke vom
 niedrigen Bereich (0..0.1) in den hohen Bereich (0.9..1) - ein anhaltend hohes Signal loest keine zweite Geburt aus.
 Zusaetzlich gelten die
 Gen-Bedingungen (Fruchtbarkeits-Zeit `fertility`, Energie-Schwelle `threshold`, bei sexuellen ein passender
@@ -407,7 +417,9 @@ Ausgaenge: 0/1 Bewegung, dann Paarung (falls an), dann Investition (falls an); `
   Gehirn-Ansicht: Ausgang "Investition" mit aktuellem Prozentwert.
 - Die eigene Energie in Prozent der Kapazitaet ist schon immer ein Input ("Energie", 0..1).
 
-Zuwanderung: hatte eine Art eine ganze Epoche lang keine Geburt, kommen Zuwanderer als frische Zufalls-Agenten
+Zuwanderung: `evo_min_hunters` und `evo_min_prey` sind Populations-Untergrenzen; faellt eine Art darunter, wandern
+Agenten zu. Ein Minimum von 0 schaltet die jeweilige Zuwanderung aus, sodass eine ausgestorbene Art nicht spontan
+wiederkehrt. Hatte eine Art eine ganze Epoche lang keine Geburt, kommen Zuwanderer als frische Zufalls-Agenten
 statt als Kopien der (offenbar unfruchtbaren) Lebenden. Der Schalter `evo_migration_balance` in der Gruppe
 "Population" aktiviert eine adaptive Balance: je Zuwanderer werden insgesamt 1 % normierte Aenderung zufaellig
 auf acht Kernwerte verteilt (Gras-zu-Energie, Beute-zu-Energie, Tempo und Wendigkeit beider Arten,

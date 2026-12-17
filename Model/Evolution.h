@@ -85,6 +85,7 @@ typedef struct evo_agent{
     double     wish[2];          // Netz-Ausgabe dieses Steps
     double     mate;             // Paarungssignal, auf 0..1 abgebildet
     double     mate_previous;    // Vorwert fuer die geforderte Flanke von <= 0.1 auf >= 0.9
+    bool       mate_pending;     // Flanke bleibt bis zu einer erfolgreichen Geburt vorgemerkt
     double     invest_net;       // vom Netz gewuenschte Investition 0.02..0.95 (nur mit evo_invest_output)
     double     log_size;         // log(g.size), einmal bei der Geburt gerechnet (fuer die Groessen-Inputs)
     uint64_t   rng;
