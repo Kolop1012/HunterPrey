@@ -347,6 +347,85 @@ void nn_step_activations(const neural_net* brain, const double* input, const dou
     step_forward(brain, input, h_prev, act);
 }
 
+// ===== Float-Netz (Evolutions-Modus) =====
+
+void nn_f_from(neural_net_f* dst, const neural_net* src){
+    int n = src->L.param_count;
+    if(dst->cap < n || dst->p == NULL){
+        free(dst->p);
+        dst->p = malloc(sizeof(float) * (size_t)(n > 0 ? n : 1));
+        dst->cap = n;
+    }
+    dst->L = src->L;
+    for(int k = 0; k < n; k++) dst->p[k] = (float)src->p[k];
+}
+
+void nn_from_f(neural_net* dst, const neural_net_f* src){
+    nn_alloc(dst, &src->L);
+    for(int k = 0; k < src->L.param_count; k++) dst->p[k] = src->p[k];
+}
+
+void nn_f_free(neural_net_f* net){
+    free(net->p);
+    net->p = NULL;
+    net->cap = 0;
+}
+
+static inline float dot_f(const float* restrict w, const float* restrict x, int n, float sum){
+    #pragma omp simd reduction(+:sum)
+    for(int i = 0; i < n; i++) sum += w[i] * x[i];
+    return sum;
+}
+static inline float sigmoid_f(float x){ return 1.0f / (1.0f + expf(-x)); }
+
+void nn_f_step_activations_ranges(const neural_net_f* brain, const float* input, const float* h_prev, float* act,
+                                  const int* ranges, int nranges){
+    const nn_layout* L = &brain->L;
+    const float* p = brain->p;
+    int H = L->hidden, M = L->memory, I = L->input;
+    float* enc = act;
+    float* z = enc + L->layers * H;
+    float* r = z + M;
+    float* n = r + M;
+    float* un = n + M;
+    float* h = un + M;
+    float* out = h + M;
+    for(int k = 0; k < H; k++){
+        const float* row = p + (size_t)k * I;
+        float s = p[L->off_b_h + k];
+        if(ranges == NULL) s = dot_f(row, input, I, s);
+        else for(int q = 0; q < nranges; q++) s = dot_f(row + ranges[2 * q], input + ranges[2 * q], ranges[2 * q + 1] - ranges[2 * q], s);
+        enc[k] = tanhf(s);
+    }
+    for(int l = 1; l < L->layers; l++){
+        const float* below = enc + (l - 1) * H;
+        for(int k = 0; k < H; k++){
+            const float* row = p + L->off_w_h + ((size_t)(l - 1) * H + k) * H;
+            enc[l * H + k] = below[k] + tanhf(dot_f(row, below, H, p[L->off_b_h + l * H + k]));
+        }
+    }
+    const float* x = enc + (L->layers - 1) * H;
+    #define GW(g, m) (p + L->off_gru_w + ((size_t)(g) * M + (m)) * H)
+    #define GU(g, m) (p + L->off_gru_u + ((size_t)(g) * M + (m)) * M)
+    #define GB(g, m) (p[L->off_gru_b + (g) * M + (m)])
+    for(int m = 0; m < M; m++){
+        z[m] = sigmoid_f(dot_f(GU(NN_GATE_Z, m), h_prev, M, dot_f(GW(NN_GATE_Z, m), x, H, GB(NN_GATE_Z, m))));
+        r[m] = sigmoid_f(dot_f(GU(NN_GATE_R, m), h_prev, M, dot_f(GW(NN_GATE_R, m), x, H, GB(NN_GATE_R, m))));
+        un[m] = dot_f(GU(NN_GATE_N, m), h_prev, M, 0.0f);
+    }
+    for(int m = 0; m < M; m++){
+        n[m] = tanhf(dot_f(GW(NN_GATE_N, m), x, H, GB(NN_GATE_N, m)) + r[m] * un[m]);
+        h[m] = (1.0f - z[m]) * n[m] + z[m] * h_prev[m];
+    }
+    #undef GW
+    #undef GU
+    #undef GB
+    for(int o = 0; o < L->output; o++){
+        float v = dot_f(p + L->off_w_out + (size_t)o * M, h, M, p[L->off_b_out + o]);
+        out[o] = o == NN_VALUE ? v : tanhf(v);
+    }
+}
+
 void nn_step(const neural_net* brain, const double* input, const double* h_prev, double* h_out, double* output){
     const nn_layout* L = &brain->L;
     double* act = nn_scratch(0, (size_t)step_stride(L));

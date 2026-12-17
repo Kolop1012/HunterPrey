@@ -39,7 +39,7 @@ static int verify_evolution_invariants(const evo_world* w, const sim_config* ini
                 return 0;
             }
         }
-        const double* in = w->inputs + (size_t)i * EVO_INPUT;
+        const float* in = w->inputs + (size_t)i * EVO_INPUT;
         for(int k = 0; k < EVO_CORE_INPUT; k++){
             if(in[k] < 0.0 || in[k] > 1.0){
                 fprintf(stderr, "Kern-Input %d bei Agent %lld ist nicht normiert\n", k, a->id);
@@ -57,6 +57,26 @@ static int verify_evolution_invariants(const evo_world* w, const sim_config* ini
        && w->immigrant_energy[EVO_PREY] == initial_cfg->evo_immigrant_energy){
         fprintf(stderr, "Migration hat trotz Zuwanderern keine Balance angepasst\n");
         return 0;
+    }
+    if(initial_cfg->evo_migration_balance && immigrants > 0
+       && (initial_cfg->evo_world_drift || initial_cfg->evo_world_drift_all)){
+        int drift_count = initial_cfg->evo_world_drift_all ? EVO_DRIFT_COUNT : EVO_DRIFT_BASIC;
+        bool non_overlapping_drift = false;
+        for(int k = 0; k < drift_count; k++){
+            const char* key = evo_drift_name(k);
+            if(migration_balance_controls_parameter(key)){
+                if(fabs(w->drift_f[k] - 1.0) > 1e-12){
+                    fprintf(stderr, "Migration-Balance hat ueberlappende Welt-Drift fuer %s nicht ueberstimmt\n", key);
+                    return 0;
+                }
+            } else if(fabs(w->drift_f[k] - 1.0) > 1e-12){
+                non_overlapping_drift = true;
+            }
+        }
+        if(!non_overlapping_drift){
+            fprintf(stderr, "Welt-Drift blieb fuer alle nicht-ueberlappenden Werte aus\n");
+            return 0;
+        }
     }
     for(int i = 0; i < initial_cfg->auto_count; i++){
         const cfg_automation* au = &initial_cfg->autos[i];
@@ -154,6 +174,7 @@ int main(int argc, char** argv){
             for(int i = 0; i < w->count; i++) agent_steps += w->agents[i].alive;
         }
         evo_epoch_end(w, e, omp_get_wtime() - te);
+        if(getenv("STAG_DIAG")) printf("  Stagnation %.2f (H %.2f = %.0f Steps je Ereignis, P %.2f = %.0f), Drift %.3f\n", w->stagnation, w->stag_species[0], w->stag_steps[0], w->stag_species[1], w->stag_steps[1], w->stag_drift);
     }
     evo_update_stats(w);
     if(!verify_evolution_invariants(w, &initial_cfg)){ evo_destroy(w); return 1; }
@@ -164,6 +185,19 @@ int main(int argc, char** argv){
                st->mean[6], 100.0 * st->mean[7], st->mean[29], st->mean_hidden, st->mean_layers, st->mean_memory, 100.0 * st->mean_density, st->mean[8],
                st->mean[9], st->mean[10], st->mean[11], st->mean[12], st->mean[13], st->mean_energy, st->mean_age);
     }
+    printf("Stagnation %.2f, letztes Fenster:", w->stagnation);
+    for(int s = 0; s < 2; s++){
+        const long long* n = w->stag_count[s];
+        printf(" %s %.2f (%.0f Steps je Ereignis: Geburten %lld, gefressen %lld, verhungert %lld, Alter %lld, Zuwanderer %lld)%s", s == 0 ? "Hunter" : "Preys",
+               w->stag_species[s], w->stag_steps[s], n[0], n[1], n[2], n[3], n[4], s == 0 ? " |" : "\n");
+    }
+    if(w->cfg.evo_grass_cap) printf("Gras gesamt %.1f, Grenze %.1f\n", w->grass_total, w->grass_limit);
+    printf("Zuwanderer: Hunter %lld, Preys %lld", w->st[0].immigrants, w->st[1].immigrants);
+    if(w->cfg.evo_world_drift || w->cfg.evo_world_drift_all){
+        printf(" | Welt-Drift:");
+        for(int k = 0; k < EVO_DRIFT_COUNT; k++) if(w->drift_f[k] != 1.0) printf(" %s x%.2f", evo_drift_name(k), w->drift_f[k]);
+    }
+    printf("\n");
     printf("Laufzeit %.1f s  (%.0f Agenten-Steps, %.2f us je Agent und Step)\n", omp_get_wtime() - t0, agent_steps,
         1e6 * (omp_get_wtime() - t0) / (agent_steps > 0 ? agent_steps : 1));
     if(cluster){

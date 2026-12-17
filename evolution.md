@@ -410,8 +410,88 @@ Beutegroessen-Grenze und Startenergie der unterlegenen Art). Die aktuell kleiner
 Verschiebungen gelten fuer den Rest des Laufs und wachsen proportional zur Zahl der Zuwanderer. Automatisierungen
 dieser acht Werte pausieren, solange die Balance eingeschaltet ist; andere Automatisierungen laufen weiter. Das
 betrifft insbesondere die Zuwanderer-Startenergie (`evo_immigrant_energy`), deren Automation ohne Balance aktiv
-bleibt. Graswanderung (`evo_shift_rate`) und Glaettung (`evo_shift_diffusion`) sind getrennt und werden nicht
-beeinflusst. Der Schalter kann im Konfigurationsfenster an- oder ausgeschaltet werden.
+bleibt. Die beiden Welt-Drift-Schalter (`evo_world_drift` und `evo_world_drift_all`) bleiben fuer alle
+nicht-ueberlappenden Werte aktiv; fuer Gras-/Beute-Energie, Tempo/Wendigkeit, Beutegroessengrenze und
+Zuwandererenergie hat die Balance Vorrang. Graswanderung und Glaettung sind nicht Teil dieser Balance und koennen
+weiterhin durch Welt-Drift veraendert werden. Der Schalter kann im Konfigurationsfenster an- oder ausgeschaltet
+werden.
+
+## Zuwanderung veraendert die Welt
+
+Schalter `evo_world_drift` (Gruppe "Population", sofort wirksam, Standard aus). Ist er an, macht jeder Zuwanderer
+fuer jeden Welt-Wert, den kein Gen beruehrt, einen Zufallsschritt: log-Faktor += `evo_drift_strength` x
+Normalverteilung, begrenzt auf +-ln(`evo_drift_limit`). Viel Zuwanderung (eine Art haelt sich nicht) = die Welt
+aendert sich schnell, bis sie zu den Agenten passt; keine Zuwanderung = sie bleibt stehen. n Zuwanderer ergeben
+im Mittel eine Aenderung um `evo_drift_strength` x Wurzel(n).
+
+- Betroffen (die ersten `EVO_DRIFT_BASIC` = 17 Eintraege von `drift_table` in Evolution.c): Gras-Energie,
+  -Wachstum, -Aussaat und Wandern (mit Quadranten derselbe Faktor fuer alle vier), die sechs Kosten, Grasen je Step,
+  Gras -> Energie, Beute -> Energie, Koerperwert, Hoechstalter, Geburtsverlust, Beute-Groessengrenze.
+- Zweiter Schalter `evo_world_drift_all` ("Zuwanderung veraendert jeden Wert einzeln", gilt auch allein): alle
+  `EVO_DRIFT_COUNT` = 81 nicht genetisch bestimmten Werte driften, jeder mit eigenem Faktor. Dazu kommen: jeder
+  Quadrant einzeln, Form des Gras-Rauschens (Flecken, Sprenkel, Schwelle, Kontrast, Glaettung; auch je Quadrant),
+  Grundtempo und Wendigkeit beider Arten, Sichtweite, Hunter-Sichtfaktor, Koerperradius, Fressreichweite,
+  Tempo-Bereich, Energiespeicher, Start- und Zuwanderer-Energie, Mindestenergie des Kinds, Hunter-Anteil,
+  Grasen-Regeln (Tempo-Abzug, Verweilen), Gedraenge, Hunger-Altern, Bewegungsrauschen und - nur ohne
+  `evo_genetic_mutation` - die acht Mutations- und Lernwerte.
+- Ist `evo_migration_balance` zugleich an, hat es fuer die acht ueberlappenden Werte Vorrang: Gras-/Beute-Energie,
+  Tempo und Wendigkeit beider Arten, Beutegroessengrenze und Zuwandererenergie werden nur durch die Balance
+  angepasst. Beide Welt-Drift-Schalter bleiben fuer alle anderen Werte aktiv; auch die Drift durch Stagnation
+  setzt dort weiter an.
+- Nie betroffen: Gene und ihre Startwerte, Populationsgrenzen und Weltgroesse (`border_length`, `dt`, Raster,
+  Agentenzahlen: daran haengen Puffergroessen), Rausch-Oktaven, der leichte Start, Schalter. Werte mit 0 bleiben 0.
+- Die Welt-Drift veraendert die Config nicht: `w->cfg` bleibt die Einstellung (Eingaben und Automatisierung wirken
+  weiter); `w->eff` ist `w->cfg` mit jedem Drift-Wert x `w->drift_f[k]`, auf den Registry-Bereich begrenzt und jeden
+  Step neu gebildet (`refresh_drift()`). Evolution.c rechnet mit `w->eff`. Schalter aus = Faktoren 1 (der Stand
+  `drift_log` bleibt erhalten). Ohne Drift-Schalter werden keine Zufallszahlen dafuer gezogen. Die separate
+  Migrations-Balance aendert ihre kontrollierten Werte absichtlich in `w->cfg`.
+- Grenzen: die Fress-/Paarungssuche schaut nur in die Nachbarzellen des Raumgitters; waechst `eat_tolerance` ueber
+  eine Gitterzelle (Zelle = Grund-Sichtweite beim Start), wirkt nur noch die Zellgroesse. Groessere Sichtweite
+  macht die Nachbarsuche langsamer.
+- Anzeige: Evo-Fenster ("Welt-Drift durch Zuwanderung": die 17 Grundwerte, mit dem zweiten Schalter dazu die
+  staerkste Abweichung nach unten und oben), Log: Spalten `drift_<Schluessel>` fuer alle 81 am Zeilenende,
+  `evo_check` druckt alle Faktoren ungleich 1.
+- Im leichten Start wandern meist viele zu (Zufallsnetze); die Welt driftet dort also schon, auch waehrend die
+  Basislinie gemessen wird.
+
+## Gras gesamt begrenzen
+
+Schalter `evo_grass_cap` (Gruppe "Gras", sofort wirksam): die Gras-Energie der ganzen Karte bleibt unter
+`evo_grass_cap_share` x Bedarf, Bedarf = `evo_max_agents` x `evo_capacity` / `evo_graze_efficiency` (so viel Gras
+fuellt die Hoechstzahl Agenten der Groesse 1 ganz). `cap_grass()` zaehlt nach dem Graswachstum jeden Step die Summe
+und kuerzt ueber der Grenze jede Zelle im gleichen Verhaeltnis (Muster bleibt). Werte mit Welt-Drift gelten (`w->eff`).
+Anzeige: Evo-Fenster "Gras gesamt / Grenze" (rot an der Grenze), `w->grass_total`, `w->grass_limit`.
+
+## Stagnation
+
+Veraendert sich die Population noch? `update_stagnation()` (Evolution.c) bewertet das alle `evo_stagnation_window`
+Steps (Standard 1000) und legt `w->stagnation` (0 = lebendig .. 1 = steht) ab. Gemessen wird nur der Umsatz:
+
+- Ereignisse je Art im Fenster = Geburten + gefressen + verhungert + an Alter gestorben + Zuwanderer.
+- Steps je Ereignis = Lebens-Steps der Art im Fenster / Ereignisse: so lange lebt ein Agent im Mittel, bis ihn ein
+  Ereignis trifft.
+- Stagnation der Art = Steps je Ereignis / (`evo_stagnation_scale` x Hoechstalter), hoechstens 1; ohne Ereignis 1.
+  Mit dem Standard 0.5 heisst 1: jeder stirbt nur noch an Altersschwaeche und wird genau einmal ersetzt.
+- Stagnation der Welt = Mittel beider Arten.
+
+Der Massstab haengt am Hoechstalter, weil der Umsatz nie langsamer sein kann als das Altern: mit `evo_max_age`
+3000 liegt eine festgefahrene Art bei 1500 Steps je Ereignis, mit 50000 bei 25000. (Eine erste Fassung mischte
+"Population konstant", "alt und kinderlos" und "Hunter stehen" hinein und schlug in lebendigen Welten an.)
+
+Liegt die Stagnation ueber `evo_stagnation_threshold` (0.9) und ist einer der beiden Drift-Schalter an, macht die
+Welt am Fensterende einen zusaetzlichen Drift-Schritt der Groesse `evo_stagnation_drift` (0.15) x Ueberschuss
+(0 an der Schwelle, 1 bei Stagnation 1) - auch ganz ohne Zuwanderung, und viel groesser als der Schritt eines
+Zuwanderers (0.02). Die Grenze `evo_drift_limit` gilt weiter. Ohne Drift-Schalter wird nur gemessen; waehrend der
+Basislinie driftet nichts (dort ist noch niemand alt genug zum Sterben).
+
+Gemessen: Standardwelt (seed 3, Hoechstalter 50000) 0.04..0.09; Welt mit 500 Agenten und Hoechstalter 3000 meist
+0.04..0.3, einzelne Fenster bis 0.57; Welt ohne Kosten, Geburten und Fressen 1.0, ausser in dem Fenster, in dem
+ein ganzer Jahrgang an Alter stirbt.
+
+Anzeige: Evo-Fenster (Zeile "Stagnation", je Art Steps je Ereignis und die Ereignisse des letzten Fensters; rot,
+wenn sie gerade Drift ausloest), Dashboard-Diagramm "Stagnation", Log-Spalten `stagnation`, `stagnation_hunter`,
+`stagnation_prey`, `stagnation_drift`, `hunter_steps_per_event`, `prey_steps_per_event` am Zeilenende, `evo_check`
+(`STAG_DIAG=1` druckt sie je Epoche).
 
 ## Mutation & Lernen als Gene
 
@@ -429,3 +509,30 @@ Formmutation, Rauschen auf neue Neuronen, Hebb-Mutationsschritt und Hebb-Gewicht
 Tooltip im Startfenster (Evolutions-Modus): jeder Parameter hat eine Zeile "Genetisch: ..." (`cfg_param_genetics()`
 in Config.c): JA = Startwert eines Gens bzw. des vererbten Netzes, "mit Mutation & Lernen als Gene" = nur mit dem
 Schalter, "Grundwert fest" = ein Gen skaliert ihn je Agent, sonst "nein - gilt fest fuer alle Agenten".
+
+## Viele Agenten (Geschwindigkeit)
+
+Gemessen auf i7-12700K (20 Threads), Startpreset mit Hoechstzahl 1 000 000 und einem Bevoelkerungs-Hoch von etwa
+290 000 Preys: die ersten zwei Epochen dauerten 681 s, jetzt 63 s (4.65 -> 0.62 us je Agent und Step). Synthetische
+Welt mit 108 000 Agenten (Standardnetz): 96 -> 64 ms je Step. Was geaendert wurde:
+
+- **Keine Schleife ueber alle Agenten je Geburt:** Lebende je Art werden mitgezaehlt (`alive_n`), freie Plaetze
+  liegen in einem Min-Heap (`free_slot` nimmt wie frueher den kleinsten), `room_for` ist O(1). Vorher kostete jede
+  Geburt einen Durchlauf durch alle Agenten (quadratisch).
+- **`count` schrumpft wieder** (`trim_count`), sonst liefen nach einem Bevoelkerungs-Hoch alle Schleifen fuer
+  immer ueber Hunderttausende tote Plaetze.
+- **Raumgitter nach Dichte:** im Mittel 4 Agenten je Zelle, jeden Step neu bestimmt; Sicht-, Fress- und
+  Partnersuche durchsuchen so viele Zellen, wie ihre Reichweite braucht. Die Zellen sind nach Art getrennt; die
+  Sicht sucht Ring um Ring und hoert auf, sobald die Plaetze voll sind; eine seltene Art (z. B. 3 Hunter) wird direkt
+  durchsucht statt ueber Hunderte leerer Zellen.
+- **Geburten parallel:** seriell wird nur noch entschieden, wer sich fortpflanzt; Gene, Lebensfaehigkeit,
+  Kindernetz und Mutationen laufen parallel, jede Geburt mit eigenem Zufallsstrom (Ergebnis unabhaengig von der
+  Thread-Zahl). Nur die Formmutation bleibt seriell. Neu: eine nicht lebensfaehige Geburt haelt ihren Platz bis
+  zum Ende des Steps (wirkt nur knapp unter `evo_max_agents`).
+- **Fressen:** Suche parallel, Aufloesung seriell in Zufallsreihenfolge (gleiches Ergebnis wie vorher).
+- **Float-Netze:** das handelnde Netz (`brain`) ist float, das vererbte (`born`) bleibt double. Halbiert den
+  Speicherverkehr des Vorwaertsschritts; Abweichung zum double-Netz < 2e-7 (`nn_check`).
+
+Was jetzt begrenzt: der Vorwaertsschritt liest je Agent und Step dessen ganzes Netz (Standardnetz ~10 KB, davon
+97 % die erste Schicht: 32 Nachbar-Plaetze x 8 Werte). Bei 100 000 Agenten ist das Speicherbandbreite, nicht
+Rechenzeit. Groesster offener Hebel: weniger Nachbar-Plaetze oder ein gemeinsamer Plaetze-Encoder (aendert das Modell).

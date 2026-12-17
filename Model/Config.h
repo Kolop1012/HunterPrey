@@ -304,6 +304,8 @@ typedef struct sim_config{
     double evo_shift_diffusion;    // Glaettung der Verschiebung zwischen Nachbarzellen
     double evo_grass_contrast;     // Fruchtbarkeit hoch diesem Wert: > 1 = schwache Stellen gegen 0, starke bleiben
     bool   evo_grass_normalize;    // staerkste Stelle der Karte = volle Gras-Energie
+    bool   evo_grass_cap;          // Gras-Energie der ganzen Karte bleibt unter evo_grass_cap_share x Bedarf fuer evo_max_agents
+    double evo_grass_cap_share;    // Anteil (1 = genau so viel Gras, wie evo_max_agents volle Agenten brauchen)
     double evo_graze_move_penalty; // Grasen x (1 - Wert x Tempo/Hoechsttempo): wer rennt, frisst weniger
     // Vier Quadranten mit eigener Gras-Physik (Index 0 oben links, 1 oben rechts, 2 unten links, 3 unten rechts)
     bool   evo_quadrants;
@@ -325,6 +327,14 @@ typedef struct sim_config{
     double evo_capacity;           // Energiespeicher bei Groesse 1
     double evo_start_energy;       // Anteil der Kapazitaet fuer die Startagenten
     double evo_immigrant_energy;   // Anteil der Kapazitaet, mit dem Zuwanderer ankommen
+    bool   evo_world_drift;        // jeder Zuwanderer verschiebt die nicht-genetischen Welt-Werte zufaellig (Evolution.c: evo_drift_*)
+    bool   evo_world_drift_all;    // jeder Zuwanderer verschiebt ALLE nicht genetisch bestimmten Werte, jeden mit eigenem Faktor
+    double evo_drift_strength;     // Schrittweite je Zuwanderer (Standardabweichung des log-Faktors)
+    double evo_drift_limit;        // die Welt-Werte bleiben zwischen eingestellt / Wert und eingestellt x Wert
+    int    evo_stagnation_window;  // alle so viele Steps wird die Stagnation der Welt neu bewertet (Evolution.c: update_stagnation)
+    double evo_stagnation_scale;   // Stagnation 1, wenn auf einen Agenten nur alle (Wert x Hoechstalter) Steps ein Ereignis (Geburt, Tod, Zuwanderung) kommt
+    double evo_stagnation_threshold; // ab dieser Stagnation (0..1) driftet die Welt zusaetzlich
+    double evo_stagnation_drift;   // Schrittweite der Welt-Drift je Fenster bei Stagnation 1 (0 = aus)
     double evo_graze_rate, evo_graze_efficiency;
     double evo_catch_efficiency, evo_body_value;
     double evo_birth_overhead;
