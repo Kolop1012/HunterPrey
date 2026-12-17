@@ -66,7 +66,7 @@ Grenzen und die Lebenden je Quadrant; Log: Spalten `prey_q1..q4`, `hunter_q1..q4
 | Mutation | eigene Mutationsstaerke, mutiert selbst mit |
 | sexuell an/aus | kippt bei jeder Geburt mit Wahrscheinlichkeit = Mutationsstaerke |
 | Netzform | Encoder-Breite, Schichten, GRU: je Geburt mit `evo_arch_mutation` +-1 (Net2Net, Verhalten bleibt) |
-| Eingabebreite | 5 bis alle Sinne; je Geburt kann die Zahl der Eingabeneuronen um 1 mutieren |
+| Eingabebreite | Startet mit 5 Pflichtsinnen; je Geburt kann die Zahl der Eingabeneuronen um 1 mutieren |
 
 Grundwerte fuer Geschwindigkeit, Wendigkeit und Sicht sind die normalen Parameter (`max_speed_*`, `*_agility`,
 `sight_radius`, `hunter_sight_factor`).
@@ -75,7 +75,9 @@ Die ersten fuenf Netzeingaenge sind immer vorhanden und auf 0..1 normiert: Absta
 zum naechsten Prey, Abstand zur naechsten Wand (ohne Waende = 1), Abstand zum naechsten Grasfeld und Gras unter
 dem eigenen Agenten (0/1). Fehlende Nachbarn bzw. Grasfelder ergeben den Maximalabstand 1. Weitere Eingaben
 enthalten wie bisher Nachbar-Slots und lokale Gras-/Koerperwerte. Die Eingabebreite ist ein vererbtes Gen; ihr
-Netz wird beim Wachsen oder Schrumpfen so umgebaut, dass gemeinsame Eingangsgewichte erhalten bleiben.
+Netz wird beim Wachsen oder Schrumpfen so umgebaut, dass gemeinsame Eingangsgewichte erhalten bleiben. Frische
+Genome starten mit genau den fuenf Pflichtsinnen; weitere Sensoren koennen durch die Eingabebreiten-Mutation
+schrittweise hinzukommen. Auch Zuwanderer ohne Eltern beginnen mit diesem Minimalnetz.
 
 Aktivierungen: Encoder und GRU-Kandidat verwenden `tanh`, die GRU-Update- und Reset-Gates verwenden `sigmoid`;
 die Ausgaenge sind `tanh`-begrenzt. Jeder Ausgang muss mindestens eine echte Verbindung von einem GRU-Neuron
@@ -154,7 +156,10 @@ Erster Test (Preset Oekosystem, 80 Epochen, 50 % sexuell am Start): die Preys we
 Ohne sexuelle Fortpflanzung wirkt die Partnerwahl nicht, das Aussehen driftet nur (oder wird von den Huntern
 geformt). Fuer Artbildung muss Sexualitaet sich lohnen oder fest sein.
 
-## Sinne (267 Inputs)
+## Moegliche Sinne (267 Inputs)
+
+267 ist die maximale Eingabebreite, nicht die Startgroesse jedes Netzes: neue Standard-Genome haben zunaechst nur
+die fuenf Pflichtsinne. Die weiteren Sinne werden erst aktiv, wenn Vererbung und Mutation die Eingabebreite vergroessern.
 
 32 Nachbar-Slots wie im RL-Modus (Hunter: 27 Preys + 5 Hunter, Preys: 5 Hunter + 27 Preys), je 8 Werte:
 Naehe-Vektor x/y, Geschwindigkeit x/y, relative Masse (log), Aussehen (Ecken, Zacken, Farbton, je -1..1). Dazu 4 Wand-Abstaende, eigene Geschwindigkeit,
