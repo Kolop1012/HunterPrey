@@ -356,13 +356,11 @@ Kurzlauf (4 Epochen, Seed 5): Einbruch und Erholung im leichten Start, danach 13
 Rechenzeit hier etwa 11 s je 2000 Steps (2 Kerne).
 
 ### Fenster: Zoom
-Alles wird massstabsgetreu gezeichnet; zu kleine Koerper erscheinen als Punkt. Mausrad = Zoom um den
-Mauszeiger (1x bis 32x), Ziehen = Ausschnitt verschieben, Pos1 = ganze Welt. Bei Zoom 2 sieht ein Quadrant
-genauso aus wie frueher die ganze alte Arena: gleiche Agentengroesse (alte Mindestgroesse 5 px waechst mit dem
-Zoom mit), Grasfarbe je Quadrant auf dessen eigene Gras-Energie bezogen.
+Der angezeigte Koerperradius ist der physische Radius plus 10 %, unabhaengig von Zoom und Weltgroesse.
+Unter einem Pixel grosse Koerper erscheinen mindestens als einzelner Pixel. Mausrad = Zoom um den Mauszeiger
+(1x bis 32x), Ziehen = Ausschnitt verschieben, Pos1 = ganze Welt. Die Grasfarbe wird je Quadrant skaliert.
 
-`presets/VierWeideland.cfg`: Kontroll-Preset, alle vier Quadranten = Weideland. Jeder Quadrant muss bei Zoom 2
-aussehen wie die alte Weideland-Arena.
+`presets/VierWeideland.cfg`: Kontroll-Preset, alle vier Quadranten = Weideland.
 
 ## Gehirn-Ansicht
 

@@ -24,6 +24,7 @@ static unsigned* grass_pixels = NULL;
 static int grass_pixels_n = 0;
 
 #define EVO_PANEL_X (WINDOW_PADDING + ARENA_SIZE + 40)
+#define EVO_RADIUS_SCALE 1.1
 
 // Ausschnitt: zoom 1 = ganze Welt; Mausrad zoomt um den Mauszeiger, Ziehen verschiebt, Pos1 = ganze Welt.
 // Alles wird massstabsgetreu gezeichnet (Koerper, Gras, Abstaende im selben Verhaeltnis wie in der Simulation).
@@ -164,7 +165,7 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
                 if(!a->alive) continue;
                 double dx = a->pos[0] - wx, dy = a->pos[1] - wy;
                 double d = sqrt(dx * dx + dy * dy) * s;   // in Pixeln
-                double reach = evo_radius(w, a) * s * 1.3 + 8.0;
+                double reach = evo_radius(w, a) * s * EVO_RADIUS_SCALE + 8.0;
                 if(d <= reach && d < bd){ bd = d; best = i; }
             }
             if(best >= 0){
@@ -339,7 +340,7 @@ static void rs_grass(const evo_world* w){
 
 // Was ein Agent zum Zeichnen braucht (vorab parallel aus der Welt gelesen).
 typedef struct rs_agent{
-    float x, y, r;          // Bildpunkt der Mitte und Radius in Pixeln (r < 2: nur ein Punkt)
+    float x, y, r;          // Bildpunkt der Mitte und Radius in Pixeln
     uint32_t fill, line;
     float heading, inner;
     unsigned char corners, star;
@@ -369,7 +370,22 @@ static void rs_line(float xa, float ya, float xb, float yb, int ylo, int yhi, ui
 static void rs_draw_agent(const rs_agent* a, int ylo, int yhi){
     if(a->r < 2.0f){
         int cx = (int)floorf(a->x), cy = (int)floorf(a->y);
-        for(int dy = -1; dy <= 1; dy++) for(int dx = -1; dx <= 1; dx++) rs_put(cx + dx, cy + dy, ylo, yhi, a->fill);
+        float nx = cx + 0.5f - a->x, ny = cy + 0.5f - a->y;
+        if(nx * nx + ny * ny > a->r * a->r){
+            float dx = fmaxf(0.0f, fmaxf(-a->x, a->x - ARENA_SIZE));
+            float dy = fmaxf(0.0f, fmaxf(-a->y, a->y - ARENA_SIZE));
+            if(dx * dx + dy * dy > a->r * a->r) return;
+            if(cx < 0) cx = 0; else if(cx >= ARENA_SIZE) cx = ARENA_SIZE - 1;
+            if(cy < 0) cy = 0; else if(cy >= ARENA_SIZE) cy = ARENA_SIZE - 1;
+            rs_put(cx, cy, ylo, yhi, a->fill);
+            return;
+        }
+        int x0 = (int)floorf(a->x - a->r), x1 = (int)floorf(a->x + a->r);
+        int y0 = (int)floorf(a->y - a->r), y1 = (int)floorf(a->y + a->r);
+        for(int y = y0; y <= y1; y++) for(int x = x0; x <= x1; x++){
+            float dx = x + 0.5f - a->x, dy = y + 0.5f - a->y;
+            if(dx * dx + dy * dy <= a->r * a->r) rs_put(x, y, ylo, yhi, a->fill);
+        }
         return;
     }
     float px[16], py[16];
@@ -410,10 +426,6 @@ static void rs_draw_agent(const rs_agent* a, int ylo, int yhi){
 
 static void rs_agents(const evo_world* w){
     double scale = view_scale(), x0 = view_x0(), y0 = view_y0(), span = view_span();
-    // wie die alte Ansicht: 1.3-fach, mindestens 5 px bei einer 1000er-Arena auf 800 px; die Mindestgroesse waechst
-    // mit dem Zoom mit, damit eine Arena-Kante (bei Quadranten: Quadranten-Kante) auf ganzem Fenster aussieht wie frueher
-    double arena = (w->cfg.evo_quadrants || w->is_composite) ? 0.5 * w->cfg.border_length : w->cfg.border_length;
-    double rmin = 5.0 * scale * arena / ARENA_SIZE;
     int n = w->count;
     if(rs_ag_cap < n){
         free(rs_ag);
@@ -427,10 +439,9 @@ static void rs_agents(const evo_world* w){
         rs_agent* d = &rs_ag[i];
         d->r = -1.0f;
         if(!a->alive) continue;
-        double rw = evo_radius(w, a);
+        double rw = evo_radius(w, a) * EVO_RADIUS_SCALE;
         if(a->pos[0] < x0 - rw || a->pos[0] > x0 + span + rw || a->pos[1] < y0 - rw || a->pos[1] > y0 + span + rw) continue;
-        double rd = rw * scale * 1.3;
-        d->r = (float)(rd > rmin ? rd : rmin);
+        d->r = (float)(rw * scale);
         d->x = (float)((a->pos[0] - x0) * scale);
         d->y = (float)((a->pos[1] - y0) * scale);
         COLORREF base = look_color(a->species, a->g.look[2]);
@@ -449,7 +460,7 @@ static void rs_agents(const evo_world* w){
     int total = 0;
     for(int i = 0; i < n; i++){
         if(rs_ag[i].r < 0.0f) continue;
-        float rr = rs_ag[i].r < 2.0f ? 2.0f : rs_ag[i].r + 1.0f;
+        float rr = rs_ag[i].r + 1.0f;
         int s0 = (int)floorf((rs_ag[i].y - rr) / H), s1 = (int)floorf((rs_ag[i].y + rr) / H);
         if(s0 < 0) s0 = 0;
         if(s1 > RS_STRIPS - 1) s1 = RS_STRIPS - 1;
@@ -466,7 +477,7 @@ static void rs_agents(const evo_world* w){
     memcpy(fill, rs_bstart, sizeof(fill));
     for(int i = 0; i < n; i++){
         if(rs_ag[i].r < 0.0f) continue;
-        float rr = rs_ag[i].r < 2.0f ? 2.0f : rs_ag[i].r + 1.0f;
+        float rr = rs_ag[i].r + 1.0f;
         int s0 = (int)floorf((rs_ag[i].y - rr) / H), s1 = (int)floorf((rs_ag[i].y + rr) / H);
         if(s0 < 0) s0 = 0;
         if(s1 > RS_STRIPS - 1) s1 = RS_STRIPS - 1;
