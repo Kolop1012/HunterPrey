@@ -280,6 +280,31 @@ static inline double wrap_delta(const evo_world* w, double d){
     return d;
 }
 
+static void graze_bounds(double pos, double radius, double cell, int grid, bool wrap, int* lo, int* hi){
+    if(radius >= 0.5 * cell * grid){
+        *lo = 0;
+        *hi = grid - 1;
+        return;
+    }
+    *lo = (int)floor((pos - radius) / cell);
+    *hi = (int)floor((pos + radius) / cell);
+    if(wrap && *hi - *lo + 1 >= grid){
+        *lo = 0;
+        *hi = grid - 1;
+    } else if(!wrap){
+        if(*lo < 0) *lo = 0;
+        if(*hi >= grid) *hi = grid - 1;
+    }
+}
+
+static bool graze_covers(const evo_world* w, const evo_agent* a, int x, int y, double cell, double radius){
+    double dx = fabs(wrap_delta(w, (x + 0.5) * cell - a->pos[0])) - 0.5 * cell;
+    double dy = fabs(wrap_delta(w, (y + 0.5) * cell - a->pos[1])) - 0.5 * cell;
+    if(dx < 0.0) dx = 0.0;
+    if(dy < 0.0) dy = 0.0;
+    return dx * dx + dy * dy < radius * radius;
+}
+
 // Zellbereich [*lo, *hi] um Zelle c mit Radius range im Raumgitter; mit Torus ueber den Rand (Index dann mit
 // scell_wrap() abbilden), ohne Torus am Rand abgeschnitten. Nie doppelt, wenn das Fenster die ganze Welt umfasst.
 static void cell_span(const evo_world* w, int c, int range, int* lo, int* hi){
@@ -328,7 +353,7 @@ const char* evo_gene_names[EVO_GENES] = {"size", "muscle", "sight", "threshold",
                                          "wiring", "hebb_rate", "hebb_a", "hebb_b", "hebb_c", "hebb_d",
                                          "look_corners", "look_spikes", "look_shade", "pref_corners", "pref_spikes", "pref_shade",
                                          "tolerance", "mut_weights", "mut_sigma", "mut_struct", "arch_prob", "arch_step",
-                                         "arch_noise", "hebb_mut", "hebb_clip", "inputs"};
+                                         "arch_noise", "hebb_mut", "hebb_clip", "inputs", "grass_precision"};
 
 // Mutations- und Lern-Parameter: mit evo_genetic_mutation aus dem Genom, sonst fest aus der Config
 static double gm_weights(const evo_world* w, const evo_genome* g){ return w->eff.evo_genetic_mutation ? g->mut_weights : w->eff.evo_weight_mutations; }
@@ -348,6 +373,7 @@ static void genome_values(const evo_genome* g, double* v){
     v[6] = g->mutation; v[7] = g->sexual ? 1.0 : 0.0; v[8] = g->wiring; v[9] = g->hebb_rate;
     v[21] = g->mut_weights; v[22] = g->mut_sigma; v[23] = g->mut_struct; v[24] = g->arch_prob; v[25] = g->arch_step;
     v[26] = g->arch_noise; v[27] = g->hebb_mut; v[28] = g->hebb_clip; v[29] = g->inputs;
+    v[30] = g->grass_precision ? 1.0 : 0.0;
     for(int k = 0; k < 4; k++) v[10 + k] = g->hebb[k];
     for(int k = 0; k < 3; k++){ v[14 + k] = g->look[k]; v[17 + k] = g->pref[k]; }
     v[20] = g->tolerance;
@@ -484,6 +510,7 @@ static evo_genome default_genome(const evo_world* w, int species, uint64_t* rng)
     g.hebb_mut = c->evo_hebb_mut;
     g.hebb_clip = c->evo_hebb_clip;
     g.inputs = EVO_CORE_INPUT;
+    g.grass_precision = false;
     clamp_meta_genes(&g);
     return g;
 }
@@ -501,6 +528,7 @@ static void mutate_genome(evo_genome* g, double sigma, uint64_t* rng, bool meta)
     g->invest += sigma * grand(rng);
     if(urand(rng) < sigma) g->inputs += urand(rng) < 0.5 ? -1 : 1;
     if(urand(rng) < sigma) g->sexual = !g->sexual;
+    if(urand(rng) < sigma) g->grass_precision = !g->grass_precision;
     g->wiring += sigma * grand(rng);
     for(int k = 0; k < 4; k++) g->hebb[k] += sigma * grand(rng);
     for(int k = 0; k < 3; k++){ g->look[k] += sigma * grand(rng); g->pref[k] += sigma * grand(rng); }
@@ -1333,6 +1361,25 @@ static void nearest_of_species(const evo_world* w, int i, int sp, double sight, 
     }
 }
 
+static double grass_under_agent(const evo_world* w, const evo_agent* a){
+    int center = cell_of(w, a->pos[0], a->pos[1]);
+    if(a->g.grass_precision) return w->grass[center];
+    int G = w->grid, x0, x1, y0, y1;
+    double cell = w->eff.border_length / G, radius = evo_radius(w, a);
+    graze_bounds(a->pos[0], radius, cell, G, w->eff.evo_wrap, &x0, &x1);
+    graze_bounds(a->pos[1], radius, cell, G, w->eff.evo_wrap, &y0, &y1);
+    if(x0 == x1 && y0 == y1) return w->grass[center];
+    double total = 0.0;
+    int n = 0;
+    for(int y = y0; y <= y1; y++) for(int x = x0; x <= x1; x++){
+        int cx = pmod(x, G), cy = pmod(y, G);
+        if(!graze_covers(w, a, cx, cy, cell, radius)) continue;
+        total += w->grass[cy * G + cx];
+        n++;
+    }
+    return n > 0 ? total / n : w->grass[center];
+}
+
 // Fuellt die Inputs und gibt die Bereiche der Inputs zurueck, die nicht 0 sein koennen (besetzte Nachbar-Plaetze
 // liegen am Anfang jeder Gruppe, nach Naehe sortiert; dazu die 11 Eigenwerte): ranges[2*k], ranges[2*k+1].
 static int sense(const evo_world* w, int i, float* in, int active_inputs, int* ranges){
@@ -1359,7 +1406,7 @@ static int sense(const evo_world* w, int i, float* in, int active_inputs, int* r
     }
     double cell_size = L / (double)w->grid;
     int gx0 = (int)(a->pos[0] / cell_size), gy0 = (int)(a->pos[1] / cell_size);
-    int grass_cell = cell_of(w, a->pos[0], a->pos[1]);
+    double local_grass = clampd(grass_under_agent(w, a) / w->grass_ref, 0.0, 1.0);
     double nearest_grass = 1.0;
     int grass_range = (int)ceil(sight / cell_size);
     int gxlo = gx0 - grass_range, gxhi = gx0 + grass_range;
@@ -1381,7 +1428,7 @@ static int sense(const evo_world* w, int i, float* in, int active_inputs, int* r
         }
     }
     in[3] = nearest_grass;
-    in[4] = w->grass[grass_cell] > 1e-12 ? 1.0f : 0.0f;
+    in[4] = (float)local_grass;
     float* sensors = in + EVO_CORE_INPUT;
     for(int k = 0; k < NN_NEIGHBOURS; k++){
         int o;
@@ -1415,12 +1462,11 @@ static int sense(const evo_world* w, int i, float* in, int active_inputs, int* r
     t[4] = a->vel[0] / top;
     t[5] = a->vel[1] / top;
     t[6] = a->energy / evo_capacity(w, a);
-    double gm = w->grass_ref;
     int G = w->grid;
     int gx = (int)(a->pos[0] / L * G), gy = (int)(a->pos[1] / L * G);
     gx = gx < 0 ? 0 : (gx >= G ? G - 1 : gx);
     gy = gy < 0 ? 0 : (gy >= G ? G - 1 : gy);
-    t[7] = w->grass[gy * G + gx] / gm;
+    t[7] = (float)local_grass;
     // Sichtfenster: Quadrat mit halber Kantenlaenge = Sichtweite (in Zellen), mindestens die Nachbarzellen
     int rc = (int)ceil(sight / L * G);
     if(rc < 1) rc = 1;
@@ -1544,6 +1590,7 @@ static void plan_birth(const evo_world* w, birth_job* j){
         }
         g.tolerance = urand(rng) < 0.5 ? a->g.tolerance : b->g.tolerance;
         g.inputs = urand(rng) < 0.5 ? a->g.inputs : b->g.inputs;
+        g.grass_precision = urand(rng) < 0.5 ? a->g.grass_precision : b->g.grass_precision;
         // Mutations- und Lern-Gene: mit dem Schalter ebenfalls von einem zufaelligen Elternteil, sonst unveraendert
         // (ohne Zufallszahlen, damit Laeufe ohne Schalter wie vorher ablaufen)
         g.mut_weights = a->g.mut_weights; g.mut_sigma = a->g.mut_sigma; g.mut_struct = a->g.mut_struct;
@@ -1709,15 +1756,31 @@ static void reproduce(evo_world* w){
 
 // ===== Fressen =====
 
+static void graze_take(evo_world* w, evo_agent* a, int k, double used){
+    w->grass[k] -= used;
+    a->energy += used * w->eff.evo_graze_efficiency;
+    const evo_grass_cfg* gc = &w->gq[w->cell_q[k]];
+    if(gc->grass_max > 1e-12) w->zshift[k] += gc->shift * used / gc->grass_max;
+}
+
 static void graze(evo_world* w){
     const sim_config* c = &w->eff;
+    int G = w->grid;
+    double cell = c->border_length / G;
     for(int i = 0; i < w->count; i++){
         evo_agent* a = &w->agents[i];
         if(!a->alive || a->species != EVO_PREY) continue;
-        int k = cell_of(w, a->pos[0], a->pos[1]);
-        // Verweilen: erst nach evo_graze_dwell Steps in derselben Zelle gibt es Futter
-        if(a->graze_cell == k) a->graze_steps++;
-        else { a->graze_cell = k; a->graze_steps = 0; }
+        double radius = evo_radius(w, a);
+        double dx = wrap_delta(w, a->pos[0] - a->graze_pos[0]);
+        double dy = wrap_delta(w, a->pos[1] - a->graze_pos[1]);
+        double reach = radius + a->graze_radius;
+        if(a->graze_cell >= 0 && dx * dx + dy * dy < reach * reach) a->graze_steps++;
+        else {
+            a->graze_cell = cell_of(w, a->pos[0], a->pos[1]);
+            a->graze_pos[0] = a->pos[0]; a->graze_pos[1] = a->pos[1];
+            a->graze_radius = radius;
+            a->graze_steps = 0;
+        }
         if(a->graze_steps < (int)floor(c->evo_graze_dwell * w->easy + 0.5)) continue;   // im leichten Start aus
         double room = evo_capacity(w, a) - a->energy;
         if(room <= 0.0 || c->evo_graze_efficiency <= 0.0) continue;
@@ -1729,13 +1792,33 @@ static void graze(evo_world* w){
             double f = 1.0 - c->evo_graze_move_penalty * w->easy * v;
             eat *= f > 0.0 ? f : 0.0;
         }
-        if(eat > w->grass[k]) eat = w->grass[k];
         if(eat * c->evo_graze_efficiency > room) eat = room / c->evo_graze_efficiency;
         if(eat <= 0.0) continue;
-        w->grass[k] -= eat;
-        a->energy += eat * c->evo_graze_efficiency;
-        const evo_grass_cfg* gc = &w->gq[w->cell_q[k]];
-        if(gc->grass_max > 1e-12) w->zshift[k] += gc->shift * eat / gc->grass_max;
+        int x0, x1, y0, y1;
+        graze_bounds(a->pos[0], radius, cell, G, c->evo_wrap, &x0, &x1);
+        graze_bounds(a->pos[1], radius, cell, G, c->evo_wrap, &y0, &y1);
+        if(x0 == x1 && y0 == y1){
+            int k = cell_of(w, a->pos[0], a->pos[1]);
+            double used = fmin(eat, w->grass[k]);
+            if(used > 0.0) graze_take(w, a, k, used);
+            continue;
+        }
+        double available = 0.0;
+        for(int y = y0; y <= y1; y++) for(int x = x0; x <= x1; x++){
+            int cx = pmod(x, G), cy = pmod(y, G);
+            int k = cy * G + cx;
+            if(w->grass[k] > 0.0 && graze_covers(w, a, cx, cy, cell, radius))
+                available += w->grass[k];
+        }
+        if(available <= 0.0) continue;
+        double fraction = eat < available ? eat / available : 1.0;
+        for(int y = y0; y <= y1; y++) for(int x = x0; x <= x1; x++){
+            int cx = pmod(x, G), cy = pmod(y, G);
+            int k = cy * G + cx;
+            if(w->grass[k] <= 0.0 || !graze_covers(w, a, cx, cy, cell, radius)) continue;
+            double used = fraction * w->grass[k];
+            graze_take(w, a, k, used);
+        }
     }
 }
 

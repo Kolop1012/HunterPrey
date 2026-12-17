@@ -288,6 +288,9 @@ static int check_cluster(void){
     setup(&c);
     evo_world* w = evo_create(&c, 13);
     if(!w) return 0;
+    evo_agent* precise = find(w->quarter_worlds[1], EVO_PREY);
+    if(!precise){ evo_destroy(w); return 0; }
+    precise->g.grass_precision = true;
     evo_prepare_view(w);
     evo_cluster_result r = {0};
     evo_cluster_compute(w, EVO_PREY, &r);
@@ -296,7 +299,11 @@ static int check_cluster(void){
         int x = r.pos[2 * i] >= 500.0, y = r.pos[2 * i + 1] >= 500.0;
         q[x + 2 * y]++;
     }
-    int ok = r.n == 4 && q[0] == 1 && q[1] == 1 && q[2] == 1 && q[3] == 1;
+    double precision_count = 0.0;
+    for(int k = 0; k < r.k; k++) precision_count += r.size[k] * r.trait_mean[k][EVO_GENES - 1];
+    int ok = r.n == 4 && q[0] == 1 && q[1] == 1 && q[2] == 1 && q[3] == 1
+          && fabs(precision_count - 1.0) < 1e-8
+          && strcmp(evo_cl_trait_names[EVO_GENES - 1], "Gras-Praezision") == 0;
     evo_cluster_free(&r);
     evo_destroy(w);
     return ok;

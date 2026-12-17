@@ -26,8 +26,9 @@ static int verify_default_input_genomes(const evo_world* w){
     for(int i = 0; i < w->count; i++){
         const evo_agent* a = &w->agents[i];
         if(!a->alive) continue;
-        if(a->g.inputs != EVO_CORE_INPUT || a->brain.L.input != EVO_CORE_INPUT || a->born.L.input != EVO_CORE_INPUT){
-            fprintf(stderr, "Frisches Genom %lld startet nicht mit genau %d Inputs\n", a->id, EVO_CORE_INPUT);
+        if(a->g.inputs != EVO_CORE_INPUT || a->brain.L.input != EVO_CORE_INPUT || a->born.L.input != EVO_CORE_INPUT
+           || a->g.grass_precision){
+            fprintf(stderr, "Frisches Genom %lld startet nicht mit %d Inputs und gemitteltem Grassinn\n", a->id, EVO_CORE_INPUT);
             return 0;
         }
         checked++;

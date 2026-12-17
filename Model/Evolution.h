@@ -52,9 +52,10 @@ typedef struct evo_genome{
     double hebb_mut;    // Schrittweite, mit der die Hebb-Staerke mutiert
     double hebb_clip;   // Hebb-Lernen haelt jedes Gewicht innerhalb +-hebb_clip
     int    inputs;      // Anzahl aktiver Netzeingaenge (5 Pflichtsinne bis EVO_INPUT)
+    bool   grass_precision; // false: Mittel der bedeckten Zellen, true: einzelne Zelle unter der Mitte
 } evo_genome;
 
-#define EVO_GENES 30   // Anzahl Gen-Werte in der Statistik (siehe evo_gene_names)
+#define EVO_GENES 31   // Anzahl Gen-Werte in der Statistik (siehe evo_gene_names)
 extern const char* evo_gene_names[EVO_GENES];
 void evo_genome_values(const evo_genome* g, double* v);      // die EVO_GENES Gen-Werte in der Reihenfolge von evo_gene_names
 bool evo_mates_accept(const evo_genome* a, const evo_genome* b);   // wuerden sich beide als Partner akzeptieren?
@@ -79,8 +80,9 @@ typedef struct evo_agent{
     float*     h_next;
     int        h_cap;
     int        synapses;         // vorhandene Verbindungen (Gewichte != 0) im geerbten Netz
-    int        graze_cell;       // Graszelle, in der das Prey gerade verweilt (-1 = keine)
-    int        graze_steps;      // Steps ohne Unterbrechung in dieser Zelle
+    int        graze_cell;       // Startzelle der aktuellen Weide (-1 = keine)
+    int        graze_steps;      // Steps mit Ueberlappung zur urspruenglichen Weide
+    double     graze_pos[2], graze_radius;
     double     age_debt;         // angesammeltes Zusatz-Altern durch Hunger (ganze Steps wandern nach age)
     double     wish[2];          // Netz-Ausgabe dieses Steps
     int        wall_rebound[2];  // Richtung nach Wandkontakt, bis wieder Abstand zur Wand besteht

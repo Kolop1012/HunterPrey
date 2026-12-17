@@ -55,7 +55,9 @@ Ist der Schalter aus, bleibt das bisherige Verhalten erhalten.
 - **Wandern:** jede abgegraste Energie schiebt die Zelle entlang der dritten Rauschachse (`evo_shift_rate`); eine
   Glaettung (`evo_shift_diffusion`) verteilt das auf die Nachbarn. Abgegraste Flecken verschwinden so und tauchen
   daneben neu auf. Alle 25 Steps wird die Fruchtbarkeit neu berechnet.
-- **Preys grasen** bis `evo_graze_rate` x Masse je Step, Wirkungsgrad `evo_graze_efficiency`.
+- **Preys grasen** aus allen Graszellen, die den physischen Koerperkreis schneiden. Die Zellen bilden eine
+  gemeinsame Weide; die insgesamt gefressene Menge ist weiterhin auf `evo_graze_rate` x Masse je Step begrenzt
+  und wird proportional zum vorhandenen Gras auf die Zellen verteilt. Wirkungsgrad: `evo_graze_efficiency`.
 - **Hunter fressen Preys** in Fressreichweite (`eat_tolerance`, mit der Koerpergroesse skaliert), wenn die Beute
   hoechstens `evo_predation_size_ratio` x eigene Masse hat (0 = jede Groesse). Gewinn = `evo_catch_efficiency` x
   (Energie der Beute + `evo_body_value` x Masse der Beute).
@@ -81,6 +83,7 @@ Ist der Schalter aus, bleibt das bisherige Verhalten erhalten.
 | Fruchtbarkeit | Steps seit Geburt bzw. letzter Fortpflanzung, bis man wieder fruchtbar ist |
 | Mutation | eigene Mutationsstaerke, mutiert selbst mit |
 | sexuell an/aus | kippt bei jeder Geburt mit Wahrscheinlichkeit = Mutationsstaerke |
+| Gras-Praezision | Start: Mittel aller vom Koerper bedeckten Graszellen; Mutation kann auf die einzelne Zelle unter der Mitte umschalten |
 | Netzform | Encoder-Breite, Schichten, GRU: je Geburt mit `evo_arch_mutation` +-1 (Net2Net, Verhalten bleibt) |
 | Eingabebreite | Startet mit 5 Pflichtsinnen; je Geburt kann die Zahl der Eingabeneuronen um 1 mutieren |
 
@@ -89,11 +92,17 @@ Grundwerte fuer Geschwindigkeit, Wendigkeit und Sicht sind die normalen Paramete
 
 Die ersten fuenf Netzeingaenge sind immer vorhanden und auf 0..1 normiert: Abstand zum naechsten Hunter, Abstand
 zum naechsten Prey, Abstand zur naechsten Wand (ohne Waende = 1), Abstand zum naechsten Grasfeld und Gras unter
-dem eigenen Agenten (0/1). Fehlende Nachbarn bzw. Grasfelder ergeben den Maximalabstand 1. Weitere Eingaben
+dem eigenen Agenten (Grasmenge normiert auf 0..1). Der Graswert ist standardmaessig das arithmetische Mittel
+der vom Koerperkreis geschnittenen Rasterzellen; ein vererbtes, mutierendes Praezisions-Gen waehlt alternativ
+die einzelne Zelle unter der Koerpermitte. Der zusaetzliche Eingang "Gras hier" verwendet denselben Wert.
+Abstand zum naechsten Grasfeld und Gras-Richtungen im Sichtfenster bleiben unveraendert. Fehlende Nachbarn
+bzw. Grasfelder ergeben den Maximalabstand 1. Weitere Eingaben
 enthalten wie bisher Nachbar-Slots und lokale Gras-/Koerperwerte. Die Eingabebreite ist ein vererbtes Gen; ihr
 Netz wird beim Wachsen oder Schrumpfen so umgebaut, dass gemeinsame Eingangsgewichte erhalten bleiben. Frische
 Genome starten mit genau den fuenf Pflichtsinnen; weitere Sensoren koennen durch die Eingabebreiten-Mutation
 schrittweise hinzukommen. Auch Zuwanderer ohne Eltern beginnen mit diesem Minimalnetz.
+Frische Genome starten mit gemitteltem Grassinn; das Praezisions-Gen wird vererbt und kippt bei Mutation mit
+der jeweiligen Mutationsstaerke. Die Gehirnansicht zeigt die aktuelle Variante, Log und Cluster enthalten das Gen.
 
 Aktivierungen: Encoder und GRU-Kandidat verwenden `tanh`, die GRU-Update- und Reset-Gates verwenden `sigmoid`;
 die Ausgaenge sind `tanh`-begrenzt. Jeder Ausgang muss mindestens eine echte Verbindung von einem GRU-Neuron
@@ -247,7 +256,9 @@ Geschick begrenzen, bevor der Deckel greift:
 - `evo_crowding`: alle Kosten je Step x (1 + Wert x (Lebende der Art / Platzgrenze der Art)^2). Bei 2 kostet das
   Leben am Deckel dreimal so viel; wer schlecht frisst oder jagt, stirbt zuerst.
 - `evo_hunger_aging`: je Step altert ein Agent um 1 + Wert x (1 - Energie/Speicher) Steps. Hungrige leben kuerzer.
-- `evo_graze_dwell`: ein Prey frisst erst nach so vielen Steps ohne Unterbrechung in derselben Graszelle.
+- `evo_graze_dwell`: ein Prey frisst erst nach so vielen Steps auf derselben Weide. Die Zeit laeuft weiter, solange
+  der Koerperkreis den Kreis beim Beginn des Aufenthalts ueberlappt; erst beim Verlassen beginnt sie von vorn.
+  So setzen kleine Bewegungen ueber Zellgrenzen den Zaehler auch bei feinem Grasraster nicht zurueck.
 
 Alle harten Regeln (Grasen nur langsam, Verweilen, Gedraenge, Hunger-Altern) gelten im leichten Start nicht und
 wachsen im Uebergang mit den Kosten auf volle Staerke; sonst toeten sie die Zufallsnetze in der ersten Epoche.

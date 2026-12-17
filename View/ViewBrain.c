@@ -40,6 +40,7 @@ typedef struct brain_view{
     long long  age;
     int        generation, children, synapses;
     double     hebb_rate;
+    bool       grass_precision;
     int        mate_idx, invest_idx;   // Index der Ausgaenge Paarung / Investition (-1 = nicht vorhanden)
     double     invest_net;             // aktuelle Investition laut Netz
     // Knoten-Positionen (beim Zeichnen gesetzt, fuer die Maus)
@@ -55,11 +56,11 @@ static bool brain_class_ok = false;
 static double last_refresh = 0.0;
 
 static const wchar_t* core_input_names[EVO_CORE_INPUT] = {
-    L"Naechster Hunter", L"Naechstes Prey", L"Naechste Wand", L"Naechstes Grasfeld", L"Steht auf Gras"
+    L"Naechster Hunter", L"Naechstes Prey", L"Naechste Wand", L"Naechstes Grasfeld", L"Gras unter Koerper"
 };
 static const wchar_t* slot_value_names[EVO_SLOT_VALUES] = {L"dx", L"dy", L"vx", L"vy", L"Groesse", L"Ecken", L"Zacken", L"Farbton"};
 static const wchar_t* tail_names[EVO_TAIL] = {L"Wand unten", L"Wand oben", L"Wand links", L"Wand rechts", L"eigenes vx",
-    L"eigenes vy", L"Energie", L"Gras hier", L"Gras in Sicht", L"Gras rechts-links", L"Gras unten-oben"};
+    L"eigenes vy", L"Energie", L"Gras unter Koerper", L"Gras in Sicht", L"Gras rechts-links", L"Gras unten-oben"};
 
 #define COL_POS  RGB(80, 170, 255)
 #define COL_NEG  RGB(255, 95, 85)
@@ -497,8 +498,9 @@ static void paint_brain(brain_view* v, HDC hdc, int W, int Hh){
         v->species == EVO_HUNTER ? L"Hunter" : L"Prey", v->id, v->alive ? L"" : L"  (tot, letzter Stand)",
         v->generation, v->age, 100.0 * v->energy, v->children);
     put_text(dc, 20, 12, font_bold, v->species == EVO_HUNTER ? DASH_HUNTER : DASH_PREY, ALIGN_LEFT, t);
-    swprintf(t, 512, L"Netz: %d Inputs  ->  %d x %d Encoder  ->  %d GRU  ->  %d Ausgaenge  ·  %d Verbindungen  ·  Hebb-Staerke %.4f",
-        L->input, L->layers, L->hidden, L->memory, L->output, ne, v->hebb_rate);
+    swprintf(t, 512, L"Netz: %d Inputs  ->  %d x %d Encoder  ->  %d GRU  ->  %d Ausgaenge  ·  %d Verbindungen  ·  Hebb %.4f  ·  Gras: %ls",
+        L->input, L->layers, L->hidden, L->memory, L->output, ne, v->hebb_rate,
+        v->grass_precision ? L"Einzelzelle" : L"Koerpermittel");
     put_text(dc, 20, 36, font_small, DASH_TEXT_DIM, ALIGN_LEFT, t);
 
     // Hover-Info
@@ -629,6 +631,7 @@ static void snapshot(brain_view* v, const evo_world* w, int i){
     v->children = a->children;
     v->synapses = a->synapses;
     v->hebb_rate = a->g.hebb_rate;
+    v->grass_precision = a->g.grass_precision;
     v->mate_idx = evo_mate_index(&w->cfg);
     v->invest_idx = evo_invest_index(&w->cfg);
     v->invest_net = a->invest_net;
