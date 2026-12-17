@@ -51,6 +51,7 @@ int main(int argc, char** argv){
             for(int i = 0; i < w->count; i++) agent_steps += w->agents[i].alive;
         }
         evo_epoch_end(w, e, omp_get_wtime() - te);
+        if(getenv("STAG_DIAG")) printf("  Stagnation %.2f (H %.2f, P %.2f), Drift %.3f\n", w->stagnation, w->stag_species[0], w->stag_species[1], w->stag_drift);
     }
     evo_update_stats(w);
     for(int s = 0; s < 2; s++){
@@ -60,6 +61,15 @@ int main(int argc, char** argv){
                st->mean[6], 100.0 * st->mean[7], st->mean_hidden, st->mean_layers, st->mean_memory, 100.0 * st->mean_density, st->mean[8],
                st->mean[9], st->mean[10], st->mean[11], st->mean[12], st->mean[13], st->mean_energy, st->mean_age);
     }
+    printf("Stagnation %.2f (Hunter %.2f: konstant %.2f, Umsatz %.2f, alt %.2f, stehen %.2f | Preys %.2f: konstant %.2f, Umsatz %.2f, alt %.2f)\n",
+           w->stagnation, w->stag_species[0], w->stag_part[0][0], w->stag_part[0][1], w->stag_part[0][2], w->stag_part[0][3],
+           w->stag_species[1], w->stag_part[1][0], w->stag_part[1][1], w->stag_part[1][2]);
+    printf("Zuwanderer: Hunter %lld, Preys %lld", w->st[0].immigrants, w->st[1].immigrants);
+    if(w->cfg.evo_world_drift || w->cfg.evo_world_drift_all){
+        printf(" | Welt-Drift:");
+        for(int k = 0; k < EVO_DRIFT_COUNT; k++) if(w->drift_f[k] != 1.0) printf(" %s x%.2f", evo_drift_name(k), w->drift_f[k]);
+    }
+    printf("\n");
     printf("Laufzeit %.1f s  (%.0f Agenten-Steps, %.2f us je Agent und Step)\n", omp_get_wtime() - t0, agent_steps,
         1e6 * (omp_get_wtime() - t0) / (agent_steps > 0 ? agent_steps : 1));
     if(cluster){

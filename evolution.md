@@ -391,6 +391,66 @@ Ausgaenge: 0/1 Bewegung, dann Paarung (falls an), dann Investition (falls an); `
 Zuwanderung: hatte eine Art eine ganze Epoche lang keine Geburt, kommen Zuwanderer als frische Zufalls-Agenten
 statt als Kopien der (offenbar unfruchtbaren) Lebenden.
 
+## Zuwanderung veraendert die Welt
+
+Schalter `evo_world_drift` (Gruppe "Population", sofort wirksam, Standard aus). Ist er an, macht jeder Zuwanderer
+fuer jeden Welt-Wert, den kein Gen beruehrt, einen Zufallsschritt: log-Faktor += `evo_drift_strength` x
+Normalverteilung, begrenzt auf +-ln(`evo_drift_limit`). Viel Zuwanderung (eine Art haelt sich nicht) = die Welt
+aendert sich schnell, bis sie zu den Agenten passt; keine Zuwanderung = sie bleibt stehen. n Zuwanderer ergeben
+im Mittel eine Aenderung um `evo_drift_strength` x Wurzel(n).
+
+- Betroffen (die ersten `EVO_DRIFT_BASIC` = 17 Eintraege von `drift_table` in Evolution.c): Gras-Energie,
+  -Wachstum, -Aussaat und Wandern (mit Quadranten derselbe Faktor fuer alle vier), die sechs Kosten, Grasen je Step,
+  Gras -> Energie, Beute -> Energie, Koerperwert, Hoechstalter, Geburtsverlust, Beute-Groessengrenze.
+- Zweiter Schalter `evo_world_drift_all` ("Zuwanderung veraendert jeden Wert einzeln", gilt auch allein): alle
+  `EVO_DRIFT_COUNT` = 81 nicht genetisch bestimmten Werte driften, jeder mit eigenem Faktor. Dazu kommen: jeder
+  Quadrant einzeln, Form des Gras-Rauschens (Flecken, Sprenkel, Schwelle, Kontrast, Glaettung; auch je Quadrant),
+  Grundtempo und Wendigkeit beider Arten, Sichtweite, Hunter-Sichtfaktor, Koerperradius, Fressreichweite,
+  Tempo-Bereich, Energiespeicher, Start- und Zuwanderer-Energie, Mindestenergie des Kinds, Hunter-Anteil,
+  Grasen-Regeln (Tempo-Abzug, Verweilen), Gedraenge, Hunger-Altern, Bewegungsrauschen und - nur ohne
+  `evo_genetic_mutation` - die acht Mutations- und Lernwerte.
+- Nie betroffen: Gene und ihre Startwerte, Populationsgrenzen und Weltgroesse (`border_length`, `dt`, Raster,
+  Agentenzahlen: daran haengen Puffergroessen), Rausch-Oktaven, der leichte Start, Schalter. Werte mit 0 bleiben 0.
+- Die Config wird nicht veraendert: `w->cfg` ist das Eingestellte (Eingaben und Automatisierung wirken weiter),
+  `w->eff` ist `w->cfg` mit jedem Drift-Wert x `w->drift_f[k]`, auf den Bereich der Registry begrenzt und jeden
+  Step neu gebildet (`refresh_drift()`). Evolution.c rechnet nur mit `w->eff`. Schalter aus = Faktoren 1 (der Stand
+  `drift_log` bleibt erhalten). Ohne Schalter werden keine Zufallszahlen dafuer gezogen.
+- Grenzen: die Fress-/Paarungssuche schaut nur in die Nachbarzellen des Raumgitters; waechst `eat_tolerance` ueber
+  eine Gitterzelle (Zelle = Grund-Sichtweite beim Start), wirkt nur noch die Zellgroesse. Groessere Sichtweite
+  macht die Nachbarsuche langsamer.
+- Anzeige: Evo-Fenster ("Welt-Drift durch Zuwanderung": die 17 Grundwerte, mit dem zweiten Schalter dazu die
+  staerkste Abweichung nach unten und oben), Log: Spalten `drift_<Schluessel>` fuer alle 81 am Zeilenende,
+  `evo_check` druckt alle Faktoren ungleich 1.
+- Im leichten Start wandern meist viele zu (Zufallsnetze); die Welt driftet dort also schon, auch waehrend die
+  Basislinie gemessen wird.
+
+## Stagnation
+
+Steckt die Welt fest? `update_stagnation()` (Evolution.c) bewertet das alle `evo_stagnation_window` Steps (Standard
+1000) und legt `w->stagnation` (0 = lebendig .. 1 = steht) ab. Je Art bis zu vier Anzeichen, jedes 0..1:
+
+| Anzeichen | Rechnung |
+|---|---|
+| Population konstant | 1 - Variationskoeffizient der Population im Fenster / 0.1 (Stichprobe alle 50 Steps) |
+| kaum Umsatz | geschaetzte Lebensdauer = 2 x Lebens-Steps / (Geburten + Tode), geteilt durch das halbe Hoechstalter |
+| alt und kinderlos | 4 x Mittel ueber die Lebenden von (Alter / Hoechstalter) / (1 + Kinder) |
+| Hunter stehen | 1 - mittleres Tempo (Anteil des Hoechsttempos) / 0.3; nur Hunter (Preys stehen beim Grasen) |
+
+Stagnation der Art = Mittel ihrer Anzeichen (eine ausgestorbene Art zaehlt 1), der Welt = Mittel beider Arten.
+Ein einzelnes Anzeichen reicht also nicht: eine volle, aber umsatzstarke Welt kaeme rechnerisch auf etwa 0.3.
+
+Liegt die Stagnation ueber `evo_stagnation_threshold` (0.6) und ist einer der beiden Drift-Schalter an, macht die
+Welt am Fensterende einen zusaetzlichen Drift-Schritt der Groesse `evo_stagnation_drift` (0.15) x Ueberschuss
+(0 an der Schwelle, 1 bei Stagnation 1) - auch ganz ohne Zuwanderung, und viel groesser als der Schritt eines
+Zuwanderers (0.02). Die Grenze `evo_drift_limit` gilt weiter. Ohne Drift-Schalter wird nur gemessen.
+
+Gemessen (seed 3): gesunde Standardwelt 0.05..0.27; Welt ohne Kosten, ohne Geburten und ohne Fressen 0.72 nach
+einer Epoche, 0.97 ab Epoche 7 (Drift dann 0.14 je Fenster).
+
+Anzeige: Evo-Fenster (Zeile "Stagnation" mit den Anzeichen, rot wenn sie gerade Drift ausloest), Dashboard-Diagramm
+"Stagnation", Log-Spalten `stagnation`, `stagnation_hunter`, `stagnation_prey`, `stagnation_drift` am Zeilenende,
+`evo_check` (`STAG_DIAG=1` druckt sie je Epoche).
+
 ## Mutation & Lernen als Gene
 
 Schon immer Gene: die Mutationsstaerke (`mutation`), die Hebb-Staerke (`hebb_rate`) und die Hebb-Regel (`hebb_a..d`).

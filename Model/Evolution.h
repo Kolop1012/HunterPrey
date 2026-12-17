@@ -93,6 +93,19 @@ typedef struct evo_grass_cfg{
     double grass_max, growth, seed, noise_scale, speck, threshold, contrast, shift;
 } evo_grass_cfg;
 
+// Welt-Drift durch Zuwanderung (evo_world_drift / evo_world_drift_all, Tabelle drift_table in Evolution.c):
+// die ersten EVO_DRIFT_BASIC Werte driften mit evo_world_drift, alle EVO_DRIFT_COUNT mit evo_world_drift_all.
+#define EVO_DRIFT_BASIC 17
+#define EVO_DRIFT_COUNT 81
+const char* evo_drift_name(int k);   // Registry-Schluessel des k-ten Drift-Werts
+
+// Stagnation: steckt die Welt fest? Je Art EVO_STAG_PARTS Anzeichen 0..1 (1 = steht), siehe update_stagnation().
+enum { EVO_STAG_CONSTANT,    // Population schwankt kaum
+       EVO_STAG_TURNOVER,    // kaum Geburten und Tode
+       EVO_STAG_OLD,         // Agenten alt und kinderlos
+       EVO_STAG_STILL,       // Hunter stehen still (nur Hunter; Preys: -1)
+       EVO_STAG_PARTS };
+
 typedef enum { EVO_PHASE_BASELINE, EVO_PHASE_EASY, EVO_PHASE_RAMP, EVO_PHASE_NORMAL } evo_phase;
 
 typedef struct evo_species_stats{
@@ -112,7 +125,8 @@ typedef struct evo_species_stats{
 } evo_species_stats;
 
 typedef struct evo_world{
-    sim_config cfg;
+    sim_config cfg;                  // wie eingestellt (Eingaben, Automatisierung)
+    sim_config eff;                  // womit die Welt rechnet: cfg mit den Drift-Faktoren, jeden Step neu
     int        max_agents;           // Geburten-Grenze (lebende Agenten)
     int        slots;                // Array-Groesse = max_agents + Reserve fuer Zuwanderer
     evo_agent* agents;
@@ -150,6 +164,19 @@ typedef struct evo_world{
     double     easy;                 // 0 = voll leicht, 1 = normal (Uebergang)
     evo_species_stats st[2];
     double     auto_start[CFG_AUTO_MAX];
+    double     drift_log[EVO_DRIFT_COUNT];   // Welt-Drift: log des Faktors je Wert (Zufallslauf, ein Schritt je Zuwanderer)
+    double     drift_f[EVO_DRIFT_COUNT];     // geltender Faktor (1 = keine Drift), jeden Step aktualisiert
+
+    // Stagnation (alle evo_stagnation_window Steps neu bewertet)
+    double     stagnation;                      // 0 = lebendig .. 1 = steht (Mittel beider Arten)
+    double     stag_species[2];
+    double     stag_part[2][EVO_STAG_PARTS];    // -1 = Anzeichen gilt fuer diese Art nicht
+    double     stag_drift;                      // Schrittweite der letzten Drift durch Stagnation (0 = keine)
+    long long  stag_since;                      // Beginn des laufenden Fensters; darunter dessen Summen
+    long long  stag_events[2];                  // Geburten + Tode je Art bei Fensterbeginn
+    double     stag_exposure[2];                // Lebens-Steps je Art im Fenster
+    int        stag_samples;
+    double     stag_pop[2], stag_pop_sq[2], stag_speed;
 
     // Verlauf fuer die Anzeige: alle EVO_HIST_EVERY Steps die Populationen
     #define EVO_HIST_MAX 2000

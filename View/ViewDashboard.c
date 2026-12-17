@@ -49,6 +49,7 @@ enum {
     EVO_M_GRASS, EVO_M_COST, EVO_M_GEN_P, EVO_M_STEP,
     EVO_M_CL_K_H, EVO_M_CL_K_P, EVO_M_CL_FST_H, EVO_M_CL_FST_P,
     EVO_M_MATE_H, EVO_M_MATE_P,
+    EVO_M_STAG, EVO_M_STAG_H, EVO_M_STAG_P,
     METRIC_COUNT
 };
 
@@ -92,6 +93,7 @@ static const chart_def evo_charts[] = {
     {L"Ueberlebensdauer (Steps)", 2, {{L"Hunter (links)", EVO_M_SURV_H, DASH_HUNTER}, {L"Preys (rechts)", EVO_M_SURV_P, DASH_PREY}}, true, true},
     {L"Preys je Epoche", 2, {{L"Geburten", EVO_M_PREY_BIRTHS, DASH_PREY}, {L"gefressen", EVO_M_PREY_EATEN, DASH_ALERT}}, false, true},
     {L"Hunter je Epoche", 2, {{L"Geburten", EVO_M_HUNTER_BIRTHS, DASH_HUNTER}, {L"verhungert", EVO_M_HUNTER_STARVED, DASH_ALERT}}, false, true},
+    {L"Stagnation (%; hoch = Welt steckt fest)", 3, {{L"Welt", EVO_M_STAG, DASH_RECORD}, {L"Hunter", EVO_M_STAG_H, DASH_HUNTER}, {L"Preys", EVO_M_STAG_P, DASH_PREY}}, false, true},
     {L"Tempo (Anteil des Hoechsttempos)", 2, {{L"Hunter", EVO_M_SPEED_H, DASH_HUNTER}, {L"Preys", EVO_M_SPEED_P, DASH_PREY}}, false, true},
     {L"Gen: Groesse (Masse)", 2, {{L"Hunter", EVO_M_SIZE_H, DASH_HUNTER}, {L"Preys", EVO_M_SIZE_P, DASH_PREY}}, false, true},
     {L"Gen: Muskel (1 = schnell, 0 = wendig)", 2, {{L"Hunter", EVO_M_MUSCLE_H, DASH_HUNTER}, {L"Preys", EVO_M_MUSCLE_P, DASH_PREY}}, false, true},
@@ -828,6 +830,9 @@ void dashboard_record_evo_epoch(const evo_world* w, int epoch, double seconds, b
     metric_history[EVO_M_MUSCLE_P][i] = p->mean[1];
     metric_history[EVO_M_SIGHT_H][i] = h->mean[2];
     metric_history[EVO_M_SIGHT_P][i] = p->mean[2];
+    metric_history[EVO_M_STAG][i] = 100.0 * w->stagnation;
+    metric_history[EVO_M_STAG_H][i] = 100.0 * w->stag_species[EVO_HUNTER];
+    metric_history[EVO_M_STAG_P][i] = 100.0 * w->stag_species[EVO_PREY];
     metric_history[EVO_M_SPEED_H][i] = h->mean_speed;
     metric_history[EVO_M_SPEED_P][i] = p->mean_speed;
     metric_history[EVO_M_TOL_H][i] = h->mean[20];

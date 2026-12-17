@@ -443,6 +443,52 @@ static void draw_panel(HDC dc, const evo_world* w, int epoch){
         put_text(dc, x, y, font_small, RGB(50, 50, 50), ALIGN_LEFT, t);
         y += 32;
     }
+    {
+        // Stagnation: steckt die Welt fest? (Anzeichen je Art, siehe update_stagnation in Evolution.c)
+        y -= 8;
+        bool drifts = w->stag_drift > 0.0;
+        if(drifts) swprintf(t, 256, L"Stagnation %.0f %%  ·  ueber der Schwelle: Welt-Drift %.3f je Fenster", 100.0 * w->stagnation, w->stag_drift);
+        else swprintf(t, 256, L"Stagnation %.0f %%", 100.0 * w->stagnation);
+        put_text(dc, x, y, font_bold, drifts ? RGB(190, 40, 0) : RGB(30, 30, 30), ALIGN_LEFT, t);
+        y += 22;
+        const double* ph = w->stag_part[EVO_HUNTER];
+        const double* pp = w->stag_part[EVO_PREY];
+        swprintf(t, 256, L"Hunter %.0f %% (konstant %.0f, kaum Umsatz %.0f, alt & kinderlos %.0f, stehen %.0f)  ·  Preys %.0f %% (konstant %.0f, kaum Umsatz %.0f, alt & kinderlos %.0f)",
+                 100.0 * w->stag_species[EVO_HUNTER], 100.0 * ph[EVO_STAG_CONSTANT], 100.0 * ph[EVO_STAG_TURNOVER], 100.0 * ph[EVO_STAG_OLD], 100.0 * ph[EVO_STAG_STILL],
+                 100.0 * w->stag_species[EVO_PREY], 100.0 * pp[EVO_STAG_CONSTANT], 100.0 * pp[EVO_STAG_TURNOVER], 100.0 * pp[EVO_STAG_OLD]);
+        put_text(dc, x, y, font_small, RGB(50, 50, 50), ALIGN_LEFT, t);
+        y += 28;
+    }
+    if(w->cfg.evo_world_drift || w->cfg.evo_world_drift_all){
+        // Welt-Drift durch Zuwanderung: geltender Faktor je Welt-Wert (die ersten EVO_DRIFT_BASIC, Reihenfolge wie drift_table)
+        static const wchar_t* names[EVO_DRIFT_BASIC] = {L"Gras-Energie", L"Wachstum", L"Aussaat", L"Wandern", L"Grundumsatz",
+            L"Bewegung", L"Lenken", L"Sicht", L"Neuron", L"Verbindung", L"Grasen", L"Gras->Energie", L"Beute->Energie",
+            L"Koerperwert", L"Hoechstalter", L"Geburtsverlust", L"Beutegroesse"};
+        y -= 8;
+        put_text(dc, x, y, font_bold, RGB(110, 60, 0), ALIGN_LEFT, L"Welt-Drift durch Zuwanderung (x eingestellter Wert)");
+        y += 22;
+        for(int k = 0; k < EVO_DRIFT_BASIC; ){
+            int len = 0;
+            for(int n = 0; n < 6 && k < EVO_DRIFT_BASIC; n++, k++){
+                len += swprintf(t + len, 256 - len, L"%ls%ls x%.2f", n > 0 ? L"  ·  " : L"", names[k], w->drift_f[k]);
+            }
+            put_text(dc, x, y, font_small, RGB(50, 50, 50), ALIGN_LEFT, t);
+            y += 20;
+        }
+        if(w->cfg.evo_world_drift_all){
+            // alle Werte driften einzeln: die beiden staerksten Abweichungen nennen (alle stehen im Log)
+            int lo = 0, hi = 0;
+            for(int k = 1; k < EVO_DRIFT_COUNT; k++){
+                if(w->drift_f[k] < w->drift_f[lo]) lo = k;
+                if(w->drift_f[k] > w->drift_f[hi]) hi = k;
+            }
+            swprintf(t, 256, L"Alle %d Werte einzeln  ·  am staerksten gesunken: %hs x%.2f  ·  gestiegen: %hs x%.2f",
+                     EVO_DRIFT_COUNT, evo_drift_name(lo), w->drift_f[lo], evo_drift_name(hi), w->drift_f[hi]);
+            put_text(dc, x, y, font_small, RGB(50, 50, 50), ALIGN_LEFT, t);
+            y += 20;
+        }
+        y += 8;
+    }
     put_text(dc, x, y, font_small, RGB(90, 90, 90), ALIGN_LEFT,
              L"Formen: rote Toene = Hunter, blaue Toene = Preys; Ecken, Zacken und Farbton sind Aussehens-Gene. Blass = hungrig, weisser Rand = sexuell.");
     y += 30;

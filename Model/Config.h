@@ -324,6 +324,13 @@ typedef struct sim_config{
     double evo_capacity;           // Energiespeicher bei Groesse 1
     double evo_start_energy;       // Anteil der Kapazitaet fuer die Startagenten
     double evo_immigrant_energy;   // Anteil der Kapazitaet, mit dem Zuwanderer ankommen
+    bool   evo_world_drift;        // jeder Zuwanderer verschiebt die nicht-genetischen Welt-Werte zufaellig (Evolution.c: evo_drift_*)
+    bool   evo_world_drift_all;    // jeder Zuwanderer verschiebt ALLE nicht genetisch bestimmten Werte, jeden mit eigenem Faktor
+    double evo_drift_strength;     // Schrittweite je Zuwanderer (Standardabweichung des log-Faktors)
+    double evo_drift_limit;        // die Welt-Werte bleiben zwischen eingestellt / Wert und eingestellt x Wert
+    int    evo_stagnation_window;  // alle so viele Steps wird die Stagnation der Welt neu bewertet (Evolution.c: update_stagnation)
+    double evo_stagnation_threshold; // ab dieser Stagnation (0..1) driftet die Welt zusaetzlich
+    double evo_stagnation_drift;   // Schrittweite der Welt-Drift je Fenster bei Stagnation 1 (0 = aus)
     double evo_graze_rate, evo_graze_efficiency;
     double evo_catch_efficiency, evo_body_value;
     double evo_birth_overhead;
