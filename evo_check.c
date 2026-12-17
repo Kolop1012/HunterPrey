@@ -51,7 +51,7 @@ int main(int argc, char** argv){
             for(int i = 0; i < w->count; i++) agent_steps += w->agents[i].alive;
         }
         evo_epoch_end(w, e, omp_get_wtime() - te);
-        if(getenv("STAG_DIAG")) printf("  Stagnation %.2f (H %.2f, P %.2f), Drift %.3f\n", w->stagnation, w->stag_species[0], w->stag_species[1], w->stag_drift);
+        if(getenv("STAG_DIAG")) printf("  Stagnation %.2f (H %.2f = %.0f Steps je Ereignis, P %.2f = %.0f), Drift %.3f\n", w->stagnation, w->stag_species[0], w->stag_steps[0], w->stag_species[1], w->stag_steps[1], w->stag_drift);
     }
     evo_update_stats(w);
     for(int s = 0; s < 2; s++){
@@ -61,9 +61,13 @@ int main(int argc, char** argv){
                st->mean[6], 100.0 * st->mean[7], st->mean_hidden, st->mean_layers, st->mean_memory, 100.0 * st->mean_density, st->mean[8],
                st->mean[9], st->mean[10], st->mean[11], st->mean[12], st->mean[13], st->mean_energy, st->mean_age);
     }
-    printf("Stagnation %.2f (Hunter %.2f: konstant %.2f, Umsatz %.2f, alt %.2f, stehen %.2f | Preys %.2f: konstant %.2f, Umsatz %.2f, alt %.2f)\n",
-           w->stagnation, w->stag_species[0], w->stag_part[0][0], w->stag_part[0][1], w->stag_part[0][2], w->stag_part[0][3],
-           w->stag_species[1], w->stag_part[1][0], w->stag_part[1][1], w->stag_part[1][2]);
+    printf("Stagnation %.2f, letztes Fenster:", w->stagnation);
+    for(int s = 0; s < 2; s++){
+        const long long* n = w->stag_count[s];
+        printf(" %s %.2f (%.0f Steps je Ereignis: Geburten %lld, gefressen %lld, verhungert %lld, Alter %lld, Zuwanderer %lld)%s", s == 0 ? "Hunter" : "Preys",
+               w->stag_species[s], w->stag_steps[s], n[0], n[1], n[2], n[3], n[4], s == 0 ? " |" : "\n");
+    }
+    if(w->cfg.evo_grass_cap) printf("Gras gesamt %.1f, Grenze %.1f\n", w->grass_total, w->grass_limit);
     printf("Zuwanderer: Hunter %lld, Preys %lld", w->st[0].immigrants, w->st[1].immigrants);
     if(w->cfg.evo_world_drift || w->cfg.evo_world_drift_all){
         printf(" | Welt-Drift:");

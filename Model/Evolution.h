@@ -69,10 +69,10 @@ typedef struct evo_agent{
     long long  age;
     long long  since_birth_given;  // Steps seit der letzten eigenen Fortpflanzung (bzw. seit Geburt)
     evo_genome g;
-    neural_net brain;            // das Netz, mit dem der Agent handelt (aendert sich durch Hebb-Lernen)
+    neural_net_f brain;          // das Netz, mit dem der Agent handelt (float; aendert sich durch Hebb-Lernen)
     neural_net born;             // das geerbte Netz; Kinder erben dieses, nicht das Gelernte (Darwin, nicht Lamarck)
-    double*    h;                // GRU-Zustand (brain.L.memory Werte)
-    double*    h_next;
+    float*     h;                // GRU-Zustand (brain.L.memory Werte)
+    float*     h_next;
     int        h_cap;
     int        synapses;         // vorhandene Verbindungen (Gewichte != 0) im geerbten Netz
     int        graze_cell;       // Graszelle, in der das Prey gerade verweilt (-1 = keine)
@@ -99,12 +99,8 @@ typedef struct evo_grass_cfg{
 #define EVO_DRIFT_COUNT 81
 const char* evo_drift_name(int k);   // Registry-Schluessel des k-ten Drift-Werts
 
-// Stagnation: steckt die Welt fest? Je Art EVO_STAG_PARTS Anzeichen 0..1 (1 = steht), siehe update_stagnation().
-enum { EVO_STAG_CONSTANT,    // Population schwankt kaum
-       EVO_STAG_TURNOVER,    // kaum Geburten und Tode
-       EVO_STAG_OLD,         // Agenten alt und kinderlos
-       EVO_STAG_STILL,       // Hunter stehen still (nur Hunter; Preys: -1)
-       EVO_STAG_PARTS };
+// Stagnation: veraendert sich die Population noch? Ereignisse je Art, siehe update_stagnation().
+enum { EVO_STAG_BIRTHS, EVO_STAG_EATEN, EVO_STAG_STARVED, EVO_STAG_AGED, EVO_STAG_IMMIGRANTS, EVO_STAG_EVENTS };
 
 typedef enum { EVO_PHASE_BASELINE, EVO_PHASE_EASY, EVO_PHASE_RAMP, EVO_PHASE_NORMAL } evo_phase;
 
@@ -124,13 +120,20 @@ typedef struct evo_species_stats{
     int    max_generation;
 } evo_species_stats;
 
+#define EVO_GRID_PER_CELL 4.0   // mittlere Agenten je Zelle des Raumgitters
+#define EVO_GRID_MAX 1024       // hoechstens so viele Zellen je Seite
+
 typedef struct evo_world{
     sim_config cfg;                  // wie eingestellt (Eingaben, Automatisierung)
     sim_config eff;                  // womit die Welt rechnet: cfg mit den Drift-Faktoren, jeden Step neu
     int        max_agents;           // Geburten-Grenze (lebende Agenten)
     int        slots;                // Array-Groesse = max_agents + Reserve fuer Zuwanderer
     evo_agent* agents;
-    int        count;                // hoechster benutzter Index + 1
+    int        count;                // hoechster benutzter Index + 1 (schrumpft am Step-Ende, wenn oben nur Tote liegen)
+    int        alive_n[2];           // Lebende je Art (spawn/kill fuehren sie mit)
+    int*       free_heap;            // freie Plaetze als Min-Heap: spawn nimmt den kleinsten; veraltete Eintraege (>= count oder lebend) werden verworfen
+    int        free_n, free_cap;
+    int        pending[2];           // in diesem Step beschlossene, noch nicht eingesetzte Geburten je Art (reproduce)
     long long  step;
     long long  next_id;
     uint64_t   rng;
@@ -145,18 +148,21 @@ typedef struct evo_world{
     double*    grass_sat;
     unsigned char* cell_q;           // Quadrant je Graszelle (0 oben links .. 3 unten rechts)
     evo_grass_cfg gq[4];             // Gras-Physik je Quadrant (ohne evo_quadrants alle gleich), jeden Step aktualisiert
+    double     grass_total;          // Gras-Energie der ganzen Karte (nach Wachstum und Begrenzung, jeden Step)
+    double     grass_limit;          // Grenze mit evo_grass_cap (sonst 0)
     double     grass_ref;            // groesste Gras-Energie je Zelle aller Gebiete (Normierung der Sinne und der Anzeige)            // Summen-Tabelle (grid+1)^2 des Grases, jeden Step neu: Fenster-Mittel in O(1)
 
     // Raumgitter fuer die Nachbarsuche
-    int        sgrid;
+    int        sgrid;                // Zellen je Seite; build_grid passt das jeden Step an die Dichte an (EVO_GRID_PER_CELL)
     double     scell;
-    int*       cell_start;
+    double     max_radius;           // groesster Koerperradius der Lebenden (Reichweite der Fress- und Partnersuche)
+    int*       cell_start;           // [2 * sgrid^2 + 1]: Eintraege von Art s in Zelle c liegen in cell_start[s*cells + c] .. [s*cells + c + 1]
     int*       cell_items;
     double*    cell_pos;             // [2 * slots] Position je Eintrag von cell_items (zusammenhaengend, fuer die Nachbarsuche)
     unsigned char* cell_sp;          // [slots] Art je Eintrag von cell_items
     int*       agent_cell;
 
-    double*    inputs;               // [max_agents * EVO_INPUT]
+    float*     inputs;               // [slots * EVO_INPUT]
 
     evo_phase  phase;
     long long  phase_since;
@@ -170,13 +176,12 @@ typedef struct evo_world{
     // Stagnation (alle evo_stagnation_window Steps neu bewertet)
     double     stagnation;                      // 0 = lebendig .. 1 = steht (Mittel beider Arten)
     double     stag_species[2];
-    double     stag_part[2][EVO_STAG_PARTS];    // -1 = Anzeichen gilt fuer diese Art nicht
+    double     stag_steps[2];                   // Lebens-Steps je Ereignis im letzten Fenster (-1 = kein Ereignis)
+    long long  stag_count[2][EVO_STAG_EVENTS];  // Ereignisse im letzten Fenster je Art und Sorte
     double     stag_drift;                      // Schrittweite der letzten Drift durch Stagnation (0 = keine)
-    long long  stag_since;                      // Beginn des laufenden Fensters; darunter dessen Summen
-    long long  stag_events[2];                  // Geburten + Tode je Art bei Fensterbeginn
-    double     stag_exposure[2];                // Lebens-Steps je Art im Fenster
-    int        stag_samples;
-    double     stag_pop[2], stag_pop_sq[2], stag_speed;
+    long long  stag_since;                      // Beginn des laufenden Fensters
+    long long  stag_start[2][EVO_STAG_EVENTS];  // Zaehlerstaende bei Fensterbeginn
+    double     stag_exposure[2];                // Lebens-Steps je Art im laufenden Fenster
 
     // Verlauf fuer die Anzeige: alle EVO_HIST_EVERY Steps die Populationen
     #define EVO_HIST_MAX 2000

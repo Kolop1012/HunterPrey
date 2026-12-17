@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <stdbool.h>
 #include <math.h>
@@ -237,54 +238,6 @@ static COLORREF mix(COLORREF a, COLORREF b, double t){
                (int)(GetBValue(a) + (GetBValue(b) - GetBValue(a)) * t));
 }
 
-static void draw_grass(HDC dc, const evo_world* w){
-    int G = w->grid;
-    if(grass_pixels_n != G * G){
-        free(grass_pixels);
-        grass_pixels = malloc(sizeof(unsigned) * (size_t)G * (size_t)G);
-        grass_pixels_n = G * G;
-    }
-    double gm = evo_grass_reference(w);
-    COLORREF barren = RGB(214, 200, 170), fertile_empty = RGB(196, 206, 150), full = RGB(40, 140, 50);
-    // sichtbare Zellen [c0, c1) x [r0, r1), als scharfe Bloecke (keine Glaettung)
-    double cell = w->cfg.border_length / G, s = view_scale();
-    int c0 = (int)floor(view_x0() / cell), c1 = (int)ceil((view_x0() + view_span()) / cell);
-    int r0 = (int)floor(view_y0() / cell), r1 = (int)ceil((view_y0() + view_span()) / cell);
-    if(c0 < 0) c0 = 0;
-    if(r0 < 0) r0 = 0;
-    if(c1 > G) c1 = G;
-    if(r1 > G) r1 = G;
-    int nw = c1 - c0, nh = r1 - r0;
-    if(nw <= 0 || nh <= 0) return;
-    for(int r = 0; r < nh; r++){
-        for(int cc = 0; cc < nw; cc++){
-            int k = (r0 + r) * G + (c0 + cc);
-            // kahl -> fruchtbar, aber abgegrast -> volles Gras
-            // Farbe je Quadrant auf dessen eigene Gras-Energie bezogen: jeder Quadrant sieht aus wie seine alte Arena
-            double qm = w->cfg.evo_quadrants ? w->gq[w->cell_q[k]].grass_max : gm;
-            COLORREF c = mix(barren, fertile_empty, w->fertility[k]);
-            c = mix(c, full, w->grass[k] / (qm > 1e-12 ? qm : gm));
-            grass_pixels[r * nw + cc] = (unsigned)(GetBValue(c) | (GetGValue(c) << 8) | (GetRValue(c) << 16));
-        }
-    }
-    BITMAPINFO bi;
-    memset(&bi, 0, sizeof(bi));
-    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
-    bi.bmiHeader.biWidth = nw;
-    bi.bmiHeader.biHeight = -nh;   // von oben nach unten
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-    int dx = WINDOW_PADDING + (int)lround((c0 * cell - view_x0()) * s);
-    int dy = WINDOW_PADDING + (int)lround((r0 * cell - view_y0()) * s);
-    int dw = (int)lround(nw * cell * s), dh = (int)lround(nh * cell * s);
-    SaveDC(dc);
-    IntersectClipRect(dc, WINDOW_PADDING, WINDOW_PADDING, WINDOW_PADDING + ARENA_SIZE, WINDOW_PADDING + ARENA_SIZE);
-    SetStretchBltMode(dc, COLORONCOLOR);
-    StretchDIBits(dc, dx, dy, dw, dh, 0, 0, nw, nh, grass_pixels, &bi, DIB_RGB_COLORS, SRCCOPY);
-    RestoreDC(dc, -1);
-}
-
 // Farbe aus dem Farbton-Gen: Mitte = klassische Artfarbe, Rand = Nachbartoene
 // (Hunter: orange - rot - magenta, Preys: tuerkis - blau - violett).
 static COLORREF look_color(int species, double t){
@@ -294,77 +247,236 @@ static COLORREF look_color(int species, double t){
     return t < 0.5 ? mix(s[0], s[1], 2.0 * t) : mix(s[1], s[2], 2.0 * t - 1.0);
 }
 
-// Form aus den Aussehens-Genen: 3..8 Ecken, Zacken machen aus dem Vieleck einen Stern, gedreht in Laufrichtung.
-static void draw_shape(HDC dc, int x, int y, int r, const evo_agent* a){
-    int corners = 3 + (int)floor(a->g.look[0] * 5.0 + 0.5);
-    double inner = 1.0 - 0.6 * a->g.look[1];   // Radius der Zwischenpunkte (1 = Vieleck)
-    bool star = a->g.look[1] > 0.08;
-    double heading = (a->vel[0] != 0.0 || a->vel[1] != 0.0) ? atan2(a->vel[1], a->vel[0]) : -1.5707963;
-    POINT pts[16];
-    int n = 0;
-    for(int k = 0; k < corners; k++){
-        double ang = heading + 6.283185307179586 * k / corners;
-        pts[n].x = x + (int)lround(cos(ang) * r);
-        pts[n].y = y + (int)lround(sin(ang) * r);
-        n++;
-        if(star){
-            double mid = ang + 3.141592653589793 / corners;
-            pts[n].x = x + (int)lround(cos(mid) * r * inner);
-            pts[n].y = y + (int)lround(sin(mid) * r * inner);
-            n++;
-        }
-    }
-    Polygon(dc, pts, n);
+// ===== Welt als Pixelbild =====
+// Gras und Agenten werden selbst in einen 32-Bit-Puffer (ARENA_SIZE x ARENA_SIZE) gerastert und mit einem einzigen
+// BitBlt ins Fenster gebracht. GDI zahlt je Polygon einen festen Preis (Pinsel, Stift, Aufruf); bei 100 000 Agenten
+// waren das mehrere hundert ms je Bild. Hier: Gras je Pixelzeile parallel, Agenten in waagrechten Streifen parallel
+// (jeder Thread schreibt nur in seine Streifen, ein Agent ueber zwei Streifen wird in beiden geclippt gezeichnet).
+
+#define RS_STRIPS 50                       // ARENA_SIZE / RS_STRIPS Zeilen je Streifen
+static uint32_t* rs_pix = NULL;            // Pixel des Weltbilds (0x00RRGGBB), gehoert zur DIB-Section rs_bmp
+static HBITMAP rs_bmp = NULL;
+static HDC rs_dc = NULL;
+
+static uint32_t px_rgb(COLORREF c){ return (uint32_t)(GetBValue(c) | (GetGValue(c) << 8) | (GetRValue(c) << 16)); }
+
+static bool rs_ensure(HDC like){
+    if(rs_bmp != NULL) return true;
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = ARENA_SIZE;
+    bi.bmiHeader.biHeight = -ARENA_SIZE;   // von oben nach unten
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = NULL;
+    rs_bmp = CreateDIBSection(like, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if(rs_bmp == NULL) return false;
+    rs_pix = bits;
+    rs_dc = CreateCompatibleDC(like);
+    SelectObject(rs_dc, rs_bmp);
+    return true;
 }
 
-static void draw_agents(HDC dc, const evo_world* w){
-    double scale = view_scale();
-    double x0 = view_x0(), y0 = view_y0(), span = view_span();
-    for(int i = 0; i < w->count; i++){
+// Gras: Farbe je sichtbarer Zelle einmal, dann je Pixel nachschlagen (scharfe Bloecke wie vorher).
+static void rs_grass(const evo_world* w){
+    int G = w->grid;
+    if(grass_pixels_n != G * G){
+        free(grass_pixels);
+        grass_pixels = malloc(sizeof(unsigned) * (size_t)G * (size_t)G);
+        grass_pixels_n = G * G;
+    }
+    double gm = evo_grass_reference(w);
+    COLORREF barren = RGB(214, 200, 170), fertile_empty = RGB(196, 206, 150), full = RGB(40, 140, 50);
+    double cell = w->cfg.border_length / G, s = view_scale(), x0 = view_x0(), y0 = view_y0();
+    static int col_cell[ARENA_SIZE], row_cell[ARENA_SIZE];
+    for(int p = 0; p < ARENA_SIZE; p++){
+        int cx = (int)floor((x0 + (p + 0.5) / s) / cell), cy = (int)floor((y0 + (p + 0.5) / s) / cell);
+        col_cell[p] = cx >= 0 && cx < G ? cx : -1;
+        row_cell[p] = cy >= 0 && cy < G ? cy : -1;
+    }
+    int c0 = G, c1 = -1, r0 = G, r1 = -1;
+    for(int p = 0; p < ARENA_SIZE; p++){
+        if(col_cell[p] >= 0){ if(col_cell[p] < c0) c0 = col_cell[p]; if(col_cell[p] > c1) c1 = col_cell[p]; }
+        if(row_cell[p] >= 0){ if(row_cell[p] < r0) r0 = row_cell[p]; if(row_cell[p] > r1) r1 = row_cell[p]; }
+    }
+    #pragma omp parallel for schedule(static)
+    for(int r = r0; r <= r1; r++){
+        for(int c = c0; c <= c1; c++){
+            int k = r * G + c;
+            // kahl -> fruchtbar, aber abgegrast -> volles Gras; je Quadrant auf dessen eigene Gras-Energie bezogen
+            double qm = w->cfg.evo_quadrants ? w->gq[w->cell_q[k]].grass_max : gm;
+            COLORREF col = mix(barren, fertile_empty, w->fertility[k]);
+            col = mix(col, full, w->grass[k] / (qm > 1e-12 ? qm : gm));
+            grass_pixels[k] = px_rgb(col);
+        }
+    }
+    uint32_t bg = px_rgb(RGB(232, 244, 228));
+    #pragma omp parallel for schedule(static)
+    for(int y = 0; y < ARENA_SIZE; y++){
+        uint32_t* row = rs_pix + (size_t)y * ARENA_SIZE;
+        int cy = row_cell[y];
+        if(cy < 0){ for(int x = 0; x < ARENA_SIZE; x++) row[x] = bg; continue; }
+        const unsigned* src = grass_pixels + (size_t)cy * G;
+        for(int x = 0; x < ARENA_SIZE; x++) row[x] = col_cell[x] >= 0 ? src[col_cell[x]] : bg;
+    }
+}
+
+// Was ein Agent zum Zeichnen braucht (vorab parallel aus der Welt gelesen).
+typedef struct rs_agent{
+    float x, y, r;          // Bildpunkt der Mitte und Radius in Pixeln (r < 2: nur ein Punkt)
+    uint32_t fill, line;
+    float heading, inner;
+    unsigned char corners, star;
+} rs_agent;
+static rs_agent* rs_ag = NULL;
+static int rs_ag_cap = 0;
+static int* rs_bucket = NULL;   // Agenten je Streifen: rs_bstart[s] .. rs_bstart[s+1]
+static int rs_bucket_cap = 0;
+static int rs_bstart[RS_STRIPS + 1];
+
+static inline void rs_put(int x, int y, int ylo, int yhi, uint32_t c){
+    if(x >= 0 && x < ARENA_SIZE && y >= ylo && y < yhi) rs_pix[(size_t)y * ARENA_SIZE + x] = c;
+}
+
+// Linie (1 px, DDA) nur innerhalb der Zeilen [ylo, yhi)
+static void rs_line(float xa, float ya, float xb, float yb, int ylo, int yhi, uint32_t c){
+    float dx = xb - xa, dy = yb - ya;
+    int n = (int)ceilf(fmaxf(fabsf(dx), fabsf(dy)));
+    if(n < 1) n = 1;
+    for(int k = 0; k <= n; k++){
+        float t = (float)k / n;
+        rs_put((int)floorf(xa + dx * t), (int)floorf(ya + dy * t), ylo, yhi, c);
+    }
+}
+
+// Agent als gefuelltes Vieleck/Stern (gerade-ungerade-Regel je Zeile) mit 1-px-Rand, geclippt auf [ylo, yhi).
+static void rs_draw_agent(const rs_agent* a, int ylo, int yhi){
+    if(a->r < 2.0f){
+        int cx = (int)floorf(a->x), cy = (int)floorf(a->y);
+        for(int dy = -1; dy <= 1; dy++) for(int dx = -1; dx <= 1; dx++) rs_put(cx + dx, cy + dy, ylo, yhi, a->fill);
+        return;
+    }
+    float px[16], py[16];
+    int n = 0;
+    for(int k = 0; k < a->corners; k++){
+        float ang = a->heading + 6.2831853f * k / a->corners;
+        px[n] = a->x + cosf(ang) * a->r; py[n] = a->y + sinf(ang) * a->r; n++;
+        if(a->star){
+            float mid = ang + 3.1415927f / a->corners;
+            px[n] = a->x + cosf(mid) * a->r * a->inner; py[n] = a->y + sinf(mid) * a->r * a->inner; n++;
+        }
+    }
+    int y0 = (int)floorf(a->y - a->r), y1 = (int)ceilf(a->y + a->r);
+    if(y0 < ylo) y0 = ylo;
+    if(y1 > yhi - 1) y1 = yhi - 1;
+    for(int y = y0; y <= y1; y++){
+        float sy = y + 0.5f, xs[16];
+        int m = 0;
+        for(int k = 0; k < n; k++){
+            int j = k + 1 < n ? k + 1 : 0;
+            float ya = py[k], yb = py[j];
+            if((ya <= sy && yb > sy) || (yb <= sy && ya > sy)) xs[m++] = px[k] + (sy - ya) / (yb - ya) * (px[j] - px[k]);
+        }
+        for(int u = 1; u < m; u++){ float v = xs[u]; int q = u - 1; while(q >= 0 && xs[q] > v){ xs[q + 1] = xs[q]; q--; } xs[q + 1] = v; }
+        uint32_t* row = rs_pix + (size_t)y * ARENA_SIZE;
+        for(int u = 0; u + 1 < m; u += 2){
+            int xa = (int)ceilf(xs[u] - 0.5f), xb = (int)floorf(xs[u + 1] - 0.5f);
+            if(xa < 0) xa = 0;
+            if(xb > ARENA_SIZE - 1) xb = ARENA_SIZE - 1;
+            for(int x = xa; x <= xb; x++) row[x] = a->fill;
+        }
+    }
+    for(int k = 0; k < n; k++){
+        int j = k + 1 < n ? k + 1 : 0;
+        rs_line(px[k], py[k], px[j], py[j], ylo, yhi, a->line);
+    }
+}
+
+static void rs_agents(const evo_world* w){
+    double scale = view_scale(), x0 = view_x0(), y0 = view_y0(), span = view_span();
+    // wie die alte Ansicht: 1.3-fach, mindestens 5 px bei einer 1000er-Arena auf 800 px; die Mindestgroesse waechst
+    // mit dem Zoom mit, damit eine Arena-Kante (bei Quadranten: Quadranten-Kante) auf ganzem Fenster aussieht wie frueher
+    double arena = w->cfg.evo_quadrants ? 0.5 * w->cfg.border_length : w->cfg.border_length;
+    double rmin = 5.0 * scale * arena / ARENA_SIZE;
+    int n = w->count;
+    if(rs_ag_cap < n){
+        free(rs_ag);
+        rs_ag = malloc(sizeof(rs_agent) * (size_t)n);
+        rs_ag_cap = rs_ag ? n : 0;
+        if(rs_ag == NULL) return;
+    }
+    #pragma omp parallel for schedule(static)
+    for(int i = 0; i < n; i++){
         const evo_agent* a = &w->agents[i];
+        rs_agent* d = &rs_ag[i];
+        d->r = -1.0f;
         if(!a->alive) continue;
         double rw = evo_radius(w, a);
         if(a->pos[0] < x0 - rw || a->pos[0] > x0 + span + rw || a->pos[1] < y0 - rw || a->pos[1] > y0 + span + rw) continue;
-        int x = WINDOW_PADDING + (int)lround((a->pos[0] - x0) * scale);
-        int y = WINDOW_PADDING + (int)lround((a->pos[1] - y0) * scale);
-        // wie die alte Ansicht: 1.3-fach, mindestens 5 px bei einer 1000er-Arena auf 800 px.
-        // Die Mindestgroesse waechst mit dem Zoom mit, damit eine Arena-Kante (bei Quadranten: eine
-        // Quadranten-Kante) auf ganzem Fenster genau so aussieht wie frueher.
-        double arena = w->cfg.evo_quadrants ? 0.5 * w->cfg.border_length : w->cfg.border_length;
-        double rmin = 5.0 * scale * arena / ARENA_SIZE;
         double rd = rw * scale * 1.3;
-        int r = (int)lround(rd > rmin ? rd : rmin);
-        if(r < 2){
-            // zu klein fuer eine Form: ein Punkt in der Artfarbe
-            COLORREF c = look_color(a->species, a->g.look[2]);
-            HBRUSH b = CreateSolidBrush(c);
-            RECT pr = {x - 1, y - 1, x + 2, y + 2};
-            FillRect(dc, &pr, b);
-            DeleteObject(b);
-            continue;
-        }
-        double e = a->energy / evo_capacity(w, a);
+        d->r = (float)(rd > rmin ? rd : rmin);
+        d->x = (float)((a->pos[0] - x0) * scale);
+        d->y = (float)((a->pos[1] - y0) * scale);
         COLORREF base = look_color(a->species, a->g.look[2]);
-        COLORREF fill = mix(RGB(250, 250, 250), base, 0.35 + 0.65 * e);   // blass = hungrig
-        HBRUSH brush = CreateSolidBrush(fill);
-        // sexuelle Agenten mit weissem Rand, ungeschlechtliche mit dunklem
-        HPEN pen = CreatePen(PS_SOLID, 1, a->g.sexual ? RGB(255, 255, 255) : RGB(20, 20, 20));
-        HGDIOBJ ob = SelectObject(dc, brush), op = SelectObject(dc, pen);
-        draw_shape(dc, x, y, r, a);
-        SelectObject(dc, ob);
-        SelectObject(dc, op);
-        DeleteObject(brush);
-        DeleteObject(pen);
-        if(view_brain_tracks(a->id)){
-            // Agent mit offener Gehirn-Ansicht: gelber Ring
-            HPEN ring = CreatePen(PS_SOLID, 2, RGB(255, 200, 0));
-            HGDIOBJ orn = SelectObject(dc, ring), obr = SelectObject(dc, GetStockObject(NULL_BRUSH));
-            int rr = r + 5;
-            Ellipse(dc, x - rr, y - rr, x + rr + 1, y + rr + 1);
-            SelectObject(dc, orn);
-            SelectObject(dc, obr);
-            DeleteObject(ring);
-        }
+        if(d->r < 2.0f){ d->fill = px_rgb(base); continue; }
+        double e = a->energy / evo_capacity(w, a);
+        d->fill = px_rgb(mix(RGB(250, 250, 250), base, 0.35 + 0.65 * e));   // blass = hungrig
+        d->line = a->g.sexual ? px_rgb(RGB(255, 255, 255)) : px_rgb(RGB(20, 20, 20));   // sexuell: weisser Rand
+        d->corners = (unsigned char)(3 + (int)floor(a->g.look[0] * 5.0 + 0.5));   // 3..8 Ecken
+        d->inner = (float)(1.0 - 0.6 * a->g.look[1]);                            // Zacken: Vieleck -> Stern
+        d->star = a->g.look[1] > 0.08;
+        d->heading = (float)((a->vel[0] != 0.0 || a->vel[1] != 0.0) ? atan2(a->vel[1], a->vel[0]) : -1.5707963);
+    }
+    // in Streifen einsortieren (seriell, Reihenfolge = Index, damit Ueberdeckungen stabil sind)
+    const int H = ARENA_SIZE / RS_STRIPS;
+    memset(rs_bstart, 0, sizeof(rs_bstart));
+    int total = 0;
+    for(int i = 0; i < n; i++){
+        if(rs_ag[i].r < 0.0f) continue;
+        float rr = rs_ag[i].r < 2.0f ? 2.0f : rs_ag[i].r + 1.0f;
+        int s0 = (int)floorf((rs_ag[i].y - rr) / H), s1 = (int)floorf((rs_ag[i].y + rr) / H);
+        if(s0 < 0) s0 = 0;
+        if(s1 > RS_STRIPS - 1) s1 = RS_STRIPS - 1;
+        for(int st = s0; st <= s1; st++){ rs_bstart[st + 1]++; total++; }
+    }
+    for(int st = 0; st < RS_STRIPS; st++) rs_bstart[st + 1] += rs_bstart[st];
+    if(rs_bucket_cap < total){
+        free(rs_bucket);
+        rs_bucket = malloc(sizeof(int) * (size_t)total);
+        rs_bucket_cap = rs_bucket ? total : 0;
+        if(rs_bucket == NULL) return;
+    }
+    int fill[RS_STRIPS];
+    memcpy(fill, rs_bstart, sizeof(fill));
+    for(int i = 0; i < n; i++){
+        if(rs_ag[i].r < 0.0f) continue;
+        float rr = rs_ag[i].r < 2.0f ? 2.0f : rs_ag[i].r + 1.0f;
+        int s0 = (int)floorf((rs_ag[i].y - rr) / H), s1 = (int)floorf((rs_ag[i].y + rr) / H);
+        if(s0 < 0) s0 = 0;
+        if(s1 > RS_STRIPS - 1) s1 = RS_STRIPS - 1;
+        for(int st = s0; st <= s1; st++) rs_bucket[fill[st]++] = i;
+    }
+    #pragma omp parallel for schedule(dynamic, 1)
+    for(int st = 0; st < RS_STRIPS; st++){
+        for(int q = rs_bstart[st]; q < rs_bstart[st + 1]; q++) rs_draw_agent(&rs_ag[rs_bucket[q]], st * H, (st + 1) * H);
+    }
+}
+
+// Gelber Ring um Agenten mit offener Gehirn-Ansicht (wenige, daher GDI)
+static void draw_brain_rings(HDC dc, const evo_world* w){
+    for(int i = 0; i < w->count && rs_ag != NULL && i < rs_ag_cap; i++){
+        const evo_agent* a = &w->agents[i];
+        if(!a->alive || rs_ag[i].r < 0.0f || !view_brain_tracks(a->id)) continue;
+        int x = WINDOW_PADDING + (int)lroundf(rs_ag[i].x), y = WINDOW_PADDING + (int)lroundf(rs_ag[i].y);
+        int rr = (int)lroundf(rs_ag[i].r) + 5;
+        HPEN ring = CreatePen(PS_SOLID, 2, RGB(255, 200, 0));
+        HGDIOBJ orn = SelectObject(dc, ring), obr = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        Ellipse(dc, x - rr, y - rr, x + rr + 1, y + rr + 1);
+        SelectObject(dc, orn);
+        SelectObject(dc, obr);
+        DeleteObject(ring);
     }
 }
 
@@ -444,19 +556,29 @@ static void draw_panel(HDC dc, const evo_world* w, int epoch){
         y += 32;
     }
     {
-        // Stagnation: steckt die Welt fest? (Anzeichen je Art, siehe update_stagnation in Evolution.c)
+        // Stagnation: veraendert sich die Population noch? (Ereignisse je Art, siehe update_stagnation in Evolution.c)
         y -= 8;
         bool drifts = w->stag_drift > 0.0;
         if(drifts) swprintf(t, 256, L"Stagnation %.0f %%  ·  ueber der Schwelle: Welt-Drift %.3f je Fenster", 100.0 * w->stagnation, w->stag_drift);
         else swprintf(t, 256, L"Stagnation %.0f %%", 100.0 * w->stagnation);
         put_text(dc, x, y, font_bold, drifts ? RGB(190, 40, 0) : RGB(30, 30, 30), ALIGN_LEFT, t);
+        if(w->cfg.evo_grass_cap){
+            wchar_t gt[128];
+            swprintf(gt, 128, L"Gras gesamt %.0f / Grenze %.0f", w->grass_total, w->grass_limit);
+            put_text(dc, x + 420, y + 2, font_small, w->grass_total >= 0.999 * w->grass_limit ? RGB(190, 40, 0) : RGB(50, 50, 50), ALIGN_LEFT, gt);
+        }
         y += 22;
-        const double* ph = w->stag_part[EVO_HUNTER];
-        const double* pp = w->stag_part[EVO_PREY];
-        swprintf(t, 256, L"Hunter %.0f %% (konstant %.0f, kaum Umsatz %.0f, alt & kinderlos %.0f, stehen %.0f)  ·  Preys %.0f %% (konstant %.0f, kaum Umsatz %.0f, alt & kinderlos %.0f)",
-                 100.0 * w->stag_species[EVO_HUNTER], 100.0 * ph[EVO_STAG_CONSTANT], 100.0 * ph[EVO_STAG_TURNOVER], 100.0 * ph[EVO_STAG_OLD], 100.0 * ph[EVO_STAG_STILL],
-                 100.0 * w->stag_species[EVO_PREY], 100.0 * pp[EVO_STAG_CONSTANT], 100.0 * pp[EVO_STAG_TURNOVER], 100.0 * pp[EVO_STAG_OLD]);
-        put_text(dc, x, y, font_small, RGB(50, 50, 50), ALIGN_LEFT, t);
+        for(int s = 0; s < 2; s++){
+            const long long* n = w->stag_count[s];
+            wchar_t per[48];
+            if(w->stag_steps[s] >= 0.0) swprintf(per, 48, L"%.0f Steps je Ereignis", w->stag_steps[s]);
+            else swprintf(per, 48, L"kein Ereignis");
+            swprintf(t, 256, L"%ls %.0f %%  ·  %ls (voll bei %.0f)  ·  letztes Fenster: Geburten %lld, gefressen %lld, verhungert %lld, Alter %lld, Zuwanderer %lld",
+                     s == EVO_HUNTER ? L"Hunter" : L"Preys", 100.0 * w->stag_species[s], per, w->eff.evo_stagnation_scale * w->eff.evo_max_age,
+                     n[EVO_STAG_BIRTHS], n[EVO_STAG_EATEN], n[EVO_STAG_STARVED], n[EVO_STAG_AGED], n[EVO_STAG_IMMIGRANTS]);
+            put_text(dc, x, y, font_small, RGB(50, 50, 50), ALIGN_LEFT, t);
+            y += 20;
+        }
         y += 28;
     }
     if(w->cfg.evo_world_drift || w->cfg.evo_world_drift_all){
@@ -509,8 +631,13 @@ static void draw_world(const evo_world* w, int epoch){
     FillRect(dc, &rect, bg);
     DeleteObject(bg);
     SetBkMode(dc, TRANSPARENT);
-    draw_grass(dc, w);
-    draw_agents(dc, w);
+    if(rs_ensure(hdc)){
+        rs_grass(w);
+        rs_agents(w);
+        GdiFlush();
+        BitBlt(dc, WINDOW_PADDING, WINDOW_PADDING, ARENA_SIZE, ARENA_SIZE, rs_dc, 0, 0, SRCCOPY);
+        draw_brain_rings(dc, w);
+    }
     HPEN border = CreatePen(PS_SOLID, 3, RGB(0, 0, 0));
     HGDIOBJ op = SelectObject(dc, border), ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
     Rectangle(dc, WINDOW_PADDING, WINDOW_PADDING, WINDOW_PADDING + ARENA_SIZE, WINDOW_PADDING + ARENA_SIZE);
@@ -565,9 +692,15 @@ void view_evo_frame(const evo_world* w, int epoch){
     }
     if(!app.render_running) return;
     view_brain_update(w, false);
-    if(evo_dirty || now - last_draw >= 1.0 / EVO_FRAME_RATE){
+    // hoechstens EVO_FRAME_RATE Bilder je Sekunde, und Zeichnen bekommt hoechstens ein Viertel der Zeit
+    // (bei sehr vielen Agenten dauert ein Bild laenger; dann werden die Pausen dazwischen laenger)
+    static double draw_cost = 0.0;
+    double gap = 3.0 * draw_cost > 1.0 / EVO_FRAME_RATE ? 3.0 * draw_cost : 1.0 / EVO_FRAME_RATE;
+    if(evo_dirty || now - last_draw >= gap){
+        double t0 = now_seconds();
         draw_world(w, epoch);
         last_draw = now_seconds();
+        draw_cost = last_draw - t0;
         evo_dirty = false;
     }
     if(evo_paused && app.render_running) view_cluster_show(w, evo_window);   // jede Pause: Cluster neu rechnen

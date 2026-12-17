@@ -582,15 +582,15 @@ static void snapshot(brain_view* v, const evo_world* w, int i){
     const evo_agent* a = &w->agents[i];
     v->alive = a->alive;
     v->species = a->species;
-    copy_brain(&v->net, &a->brain);
-    memcpy(v->in, w->inputs + (size_t)i * EVO_INPUT, sizeof(v->in));
+    nn_from_f(&v->net, &a->brain);
+    for(int k = 0; k < EVO_INPUT; k++) v->in[k] = w->inputs[(size_t)i * EVO_INPUT + k];
     int M = a->brain.L.memory;
     if(M > v->h_cap){
         double* nh = realloc(v->h, sizeof(double) * (size_t)M);
         if(nh == NULL){ M = v->h_cap; } else { v->h = nh; v->h_cap = M; }
     }
     if(v->h_cap > 0) memset(v->h, 0, sizeof(double) * (size_t)v->h_cap);
-    if(a->h && M > 0) memcpy(v->h, a->h, sizeof(double) * (size_t)M);
+    if(a->h) for(int m = 0; m < M; m++) v->h[m] = a->h[m];
     v->energy = a->energy / evo_capacity(w, a);
     v->age = a->age;
     v->generation = a->generation;

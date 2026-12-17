@@ -424,32 +424,44 @@ im Mittel eine Aenderung um `evo_drift_strength` x Wurzel(n).
 - Im leichten Start wandern meist viele zu (Zufallsnetze); die Welt driftet dort also schon, auch waehrend die
   Basislinie gemessen wird.
 
+## Gras gesamt begrenzen
+
+Schalter `evo_grass_cap` (Gruppe "Gras", sofort wirksam): die Gras-Energie der ganzen Karte bleibt unter
+`evo_grass_cap_share` x Bedarf, Bedarf = `evo_max_agents` x `evo_capacity` / `evo_graze_efficiency` (so viel Gras
+fuellt die Hoechstzahl Agenten der Groesse 1 ganz). `cap_grass()` zaehlt nach dem Graswachstum jeden Step die Summe
+und kuerzt ueber der Grenze jede Zelle im gleichen Verhaeltnis (Muster bleibt). Werte mit Welt-Drift gelten (`w->eff`).
+Anzeige: Evo-Fenster "Gras gesamt / Grenze" (rot an der Grenze), `w->grass_total`, `w->grass_limit`.
+
 ## Stagnation
 
-Steckt die Welt fest? `update_stagnation()` (Evolution.c) bewertet das alle `evo_stagnation_window` Steps (Standard
-1000) und legt `w->stagnation` (0 = lebendig .. 1 = steht) ab. Je Art bis zu vier Anzeichen, jedes 0..1:
+Veraendert sich die Population noch? `update_stagnation()` (Evolution.c) bewertet das alle `evo_stagnation_window`
+Steps (Standard 1000) und legt `w->stagnation` (0 = lebendig .. 1 = steht) ab. Gemessen wird nur der Umsatz:
 
-| Anzeichen | Rechnung |
-|---|---|
-| Population konstant | 1 - Variationskoeffizient der Population im Fenster / 0.1 (Stichprobe alle 50 Steps) |
-| kaum Umsatz | geschaetzte Lebensdauer = 2 x Lebens-Steps / (Geburten + Tode), geteilt durch das halbe Hoechstalter |
-| alt und kinderlos | 4 x Mittel ueber die Lebenden von (Alter / Hoechstalter) / (1 + Kinder) |
-| Hunter stehen | 1 - mittleres Tempo (Anteil des Hoechsttempos) / 0.3; nur Hunter (Preys stehen beim Grasen) |
+- Ereignisse je Art im Fenster = Geburten + gefressen + verhungert + an Alter gestorben + Zuwanderer.
+- Steps je Ereignis = Lebens-Steps der Art im Fenster / Ereignisse: so lange lebt ein Agent im Mittel, bis ihn ein
+  Ereignis trifft.
+- Stagnation der Art = Steps je Ereignis / (`evo_stagnation_scale` x Hoechstalter), hoechstens 1; ohne Ereignis 1.
+  Mit dem Standard 0.5 heisst 1: jeder stirbt nur noch an Altersschwaeche und wird genau einmal ersetzt.
+- Stagnation der Welt = Mittel beider Arten.
 
-Stagnation der Art = Mittel ihrer Anzeichen (eine ausgestorbene Art zaehlt 1), der Welt = Mittel beider Arten.
-Ein einzelnes Anzeichen reicht also nicht: eine volle, aber umsatzstarke Welt kaeme rechnerisch auf etwa 0.3.
+Der Massstab haengt am Hoechstalter, weil der Umsatz nie langsamer sein kann als das Altern: mit `evo_max_age`
+3000 liegt eine festgefahrene Art bei 1500 Steps je Ereignis, mit 50000 bei 25000. (Eine erste Fassung mischte
+"Population konstant", "alt und kinderlos" und "Hunter stehen" hinein und schlug in lebendigen Welten an.)
 
-Liegt die Stagnation ueber `evo_stagnation_threshold` (0.6) und ist einer der beiden Drift-Schalter an, macht die
+Liegt die Stagnation ueber `evo_stagnation_threshold` (0.9) und ist einer der beiden Drift-Schalter an, macht die
 Welt am Fensterende einen zusaetzlichen Drift-Schritt der Groesse `evo_stagnation_drift` (0.15) x Ueberschuss
 (0 an der Schwelle, 1 bei Stagnation 1) - auch ganz ohne Zuwanderung, und viel groesser als der Schritt eines
-Zuwanderers (0.02). Die Grenze `evo_drift_limit` gilt weiter. Ohne Drift-Schalter wird nur gemessen.
+Zuwanderers (0.02). Die Grenze `evo_drift_limit` gilt weiter. Ohne Drift-Schalter wird nur gemessen; waehrend der
+Basislinie driftet nichts (dort ist noch niemand alt genug zum Sterben).
 
-Gemessen (seed 3): gesunde Standardwelt 0.05..0.27; Welt ohne Kosten, ohne Geburten und ohne Fressen 0.72 nach
-einer Epoche, 0.97 ab Epoche 7 (Drift dann 0.14 je Fenster).
+Gemessen: Standardwelt (seed 3, Hoechstalter 50000) 0.04..0.09; Welt mit 500 Agenten und Hoechstalter 3000 meist
+0.04..0.3, einzelne Fenster bis 0.57; Welt ohne Kosten, Geburten und Fressen 1.0, ausser in dem Fenster, in dem
+ein ganzer Jahrgang an Alter stirbt.
 
-Anzeige: Evo-Fenster (Zeile "Stagnation" mit den Anzeichen, rot wenn sie gerade Drift ausloest), Dashboard-Diagramm
-"Stagnation", Log-Spalten `stagnation`, `stagnation_hunter`, `stagnation_prey`, `stagnation_drift` am Zeilenende,
-`evo_check` (`STAG_DIAG=1` druckt sie je Epoche).
+Anzeige: Evo-Fenster (Zeile "Stagnation", je Art Steps je Ereignis und die Ereignisse des letzten Fensters; rot,
+wenn sie gerade Drift ausloest), Dashboard-Diagramm "Stagnation", Log-Spalten `stagnation`, `stagnation_hunter`,
+`stagnation_prey`, `stagnation_drift`, `hunter_steps_per_event`, `prey_steps_per_event` am Zeilenende, `evo_check`
+(`STAG_DIAG=1` druckt sie je Epoche).
 
 ## Mutation & Lernen als Gene
 
@@ -467,3 +479,30 @@ Formmutation, Rauschen auf neue Neuronen, Hebb-Mutationsschritt und Hebb-Gewicht
 Tooltip im Startfenster (Evolutions-Modus): jeder Parameter hat eine Zeile "Genetisch: ..." (`cfg_param_genetics()`
 in Config.c): JA = Startwert eines Gens bzw. des vererbten Netzes, "mit Mutation & Lernen als Gene" = nur mit dem
 Schalter, "Grundwert fest" = ein Gen skaliert ihn je Agent, sonst "nein - gilt fest fuer alle Agenten".
+
+## Viele Agenten (Geschwindigkeit)
+
+Gemessen auf i7-12700K (20 Threads), Startpreset mit Hoechstzahl 1 000 000 und einem Bevoelkerungs-Hoch von etwa
+290 000 Preys: die ersten zwei Epochen dauerten 681 s, jetzt 63 s (4.65 -> 0.62 us je Agent und Step). Synthetische
+Welt mit 108 000 Agenten (Standardnetz): 96 -> 64 ms je Step. Was geaendert wurde:
+
+- **Keine Schleife ueber alle Agenten je Geburt:** Lebende je Art werden mitgezaehlt (`alive_n`), freie Plaetze
+  liegen in einem Min-Heap (`free_slot` nimmt wie frueher den kleinsten), `room_for` ist O(1). Vorher kostete jede
+  Geburt einen Durchlauf durch alle Agenten (quadratisch).
+- **`count` schrumpft wieder** (`trim_count`), sonst liefen nach einem Bevoelkerungs-Hoch alle Schleifen fuer
+  immer ueber Hunderttausende tote Plaetze.
+- **Raumgitter nach Dichte:** im Mittel 4 Agenten je Zelle, jeden Step neu bestimmt; Sicht-, Fress- und
+  Partnersuche durchsuchen so viele Zellen, wie ihre Reichweite braucht. Die Zellen sind nach Art getrennt; die
+  Sicht sucht Ring um Ring und hoert auf, sobald die Plaetze voll sind; eine seltene Art (z. B. 3 Hunter) wird direkt
+  durchsucht statt ueber Hunderte leerer Zellen.
+- **Geburten parallel:** seriell wird nur noch entschieden, wer sich fortpflanzt; Gene, Lebensfaehigkeit,
+  Kindernetz und Mutationen laufen parallel, jede Geburt mit eigenem Zufallsstrom (Ergebnis unabhaengig von der
+  Thread-Zahl). Nur die Formmutation bleibt seriell. Neu: eine nicht lebensfaehige Geburt haelt ihren Platz bis
+  zum Ende des Steps (wirkt nur knapp unter `evo_max_agents`).
+- **Fressen:** Suche parallel, Aufloesung seriell in Zufallsreihenfolge (gleiches Ergebnis wie vorher).
+- **Float-Netze:** das handelnde Netz (`brain`) ist float, das vererbte (`born`) bleibt double. Halbiert den
+  Speicherverkehr des Vorwaertsschritts; Abweichung zum double-Netz < 2e-7 (`nn_check`).
+
+Was jetzt begrenzt: der Vorwaertsschritt liest je Agent und Step dessen ganzes Netz (Standardnetz ~10 KB, davon
+97 % die erste Schicht: 32 Nachbar-Plaetze x 8 Werte). Bei 100 000 Agenten ist das Speicherbandbreite, nicht
+Rechenzeit. Groesster offener Hebel: weniger Nachbar-Plaetze oder ein gemeinsamer Plaetze-Encoder (aendert das Modell).

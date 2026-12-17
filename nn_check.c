@@ -107,6 +107,50 @@ static int reshape_check(int h_from, int l_from, int m_from, int h_to, int l_to,
     return ok ? 0 : 1;
 }
 
+// Float-Netz (Evolutions-Modus) gegen das double-Netz: gleiche Aktivierungen bis auf float-Rundung, mit und ohne
+// uebersprungene Input-Bereiche, ueber mehrere Steps (GRU-Zustand laeuft mit).
+static int float_check(int input, int hidden, int layers, int memory){
+    nn_layout L = nn_make_layout(input, hidden, layers, memory);
+    neural_net net = {0};
+    nn_alloc(&net, &L);
+    randomize_brain(&net, 1.0);
+    for(int i = 0; i < L.param_count; i++) if(rand01() < 0.3) net.p[i] = 0.0;
+    neural_net_f nf = {0};
+    nn_f_from(&nf, &net);
+    int S = nn_step_stride(&L);
+    double* act = calloc((size_t)S, sizeof(double));
+    float* actf = calloc((size_t)S, sizeof(float));
+    double* in = calloc((size_t)input, sizeof(double));
+    float* inf = calloc((size_t)input, sizeof(float));
+    double* h = calloc((size_t)memory, sizeof(double));
+    float* hf = calloc((size_t)memory, sizeof(float));
+    int ranges[4] = {0, input / 3, input / 2, input};   // Inputs dazwischen sind 0
+    double worst = 0.0;
+    for(int t = 0; t < 20; t++){
+        for(int i = 0; i < input; i++){
+            bool zero = i >= ranges[1] && i < ranges[2];
+            in[i] = zero ? 0.0 : (double)(float)rand_range(-1.0, 1.0);
+            inf[i] = (float)in[i];
+        }
+        nn_step_activations_ranges(&net, in, h, act, t % 2 ? ranges : NULL, t % 2 ? 2 : 0);
+        nn_f_step_activations_ranges(&nf, inf, hf, actf, t % 2 ? ranges : NULL, t % 2 ? 2 : 0);
+        for(int k = 0; k < S; k++) worst = fmax(worst, fabs(act[k] - (double)actf[k]));
+        const double* hn = act + layers * hidden + 4 * memory;
+        const float* hnf = actf + layers * hidden + 4 * memory;
+        for(int m = 0; m < memory; m++){ h[m] = hn[m]; hf[m] = hnf[m]; }
+    }
+    neural_net back = {0};
+    nn_from_f(&back, &nf);
+    double back_err = 0.0;
+    for(int i = 0; i < L.param_count; i++) back_err = fmax(back_err, fabs(back.p[i] - net.p[i]));
+    bool ok = worst < 1e-4 && back_err < 1e-6;
+    printf("Float-Netz %d Inputs, %dx%d, GRU %d: max. Abweichung %.2e, Rueckwandlung %.2e %s\n", input, hidden, layers, memory,
+           worst, back_err, ok ? "OK" : "FEHLER");
+    free(act); free(actf); free(in); free(inf); free(h); free(hf);
+    nn_free(&net); nn_free(&back); nn_f_free(&nf);
+    return ok ? 0 : 1;
+}
+
 int main(void){
     srand(3);
     int failures = 0;
@@ -116,6 +160,9 @@ int main(void){
     failures += reshape_check(6, 2, 4, 6, 4, 4, true);
     failures += reshape_check(2, 1, 1, 12, 3, 8, true);
     failures += reshape_check(12, 3, 8, 8, 2, 5, false);
+    failures += float_check(267, 8, 2, 8);
+    failures += float_check(267, 2, 1, 2);
+    failures += float_check(50, 24, 4, 16);
     printf(failures == 0 ? "Alle Checks bestanden\n" : "%d Check(s) fehlgeschlagen\n", failures);
     return failures;
 }

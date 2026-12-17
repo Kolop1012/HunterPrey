@@ -93,7 +93,7 @@ static const chart_def evo_charts[] = {
     {L"Ueberlebensdauer (Steps)", 2, {{L"Hunter (links)", EVO_M_SURV_H, DASH_HUNTER}, {L"Preys (rechts)", EVO_M_SURV_P, DASH_PREY}}, true, true},
     {L"Preys je Epoche", 2, {{L"Geburten", EVO_M_PREY_BIRTHS, DASH_PREY}, {L"gefressen", EVO_M_PREY_EATEN, DASH_ALERT}}, false, true},
     {L"Hunter je Epoche", 2, {{L"Geburten", EVO_M_HUNTER_BIRTHS, DASH_HUNTER}, {L"verhungert", EVO_M_HUNTER_STARVED, DASH_ALERT}}, false, true},
-    {L"Stagnation (%; hoch = Welt steckt fest)", 3, {{L"Welt", EVO_M_STAG, DASH_RECORD}, {L"Hunter", EVO_M_STAG_H, DASH_HUNTER}, {L"Preys", EVO_M_STAG_P, DASH_PREY}}, false, true},
+    {L"Stagnation (%; hoch = Population veraendert sich nicht)", 3, {{L"Welt", EVO_M_STAG, DASH_RECORD}, {L"Hunter", EVO_M_STAG_H, DASH_HUNTER}, {L"Preys", EVO_M_STAG_P, DASH_PREY}}, false, true},
     {L"Tempo (Anteil des Hoechsttempos)", 2, {{L"Hunter", EVO_M_SPEED_H, DASH_HUNTER}, {L"Preys", EVO_M_SPEED_P, DASH_PREY}}, false, true},
     {L"Gen: Groesse (Masse)", 2, {{L"Hunter", EVO_M_SIZE_H, DASH_HUNTER}, {L"Preys", EVO_M_SIZE_P, DASH_PREY}}, false, true},
     {L"Gen: Muskel (1 = schnell, 0 = wendig)", 2, {{L"Hunter", EVO_M_MUSCLE_H, DASH_HUNTER}, {L"Preys", EVO_M_MUSCLE_P, DASH_PREY}}, false, true},
