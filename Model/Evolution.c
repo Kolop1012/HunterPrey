@@ -469,7 +469,7 @@ static evo_genome default_genome(const evo_world* w, int species, uint64_t* rng)
     g.arch_noise = c->evo_arch_noise;
     g.hebb_mut = c->evo_hebb_mut;
     g.hebb_clip = c->evo_hebb_clip;
-    g.inputs = EVO_INPUT;
+    g.inputs = EVO_CORE_INPUT;
     clamp_meta_genes(&g);
     return g;
 }

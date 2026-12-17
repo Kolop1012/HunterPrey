@@ -21,6 +21,24 @@ static int migration_balance_controls_parameter(const char* key){
     return 0;
 }
 
+static int verify_default_input_genomes(const evo_world* w){
+    int checked = 0;
+    for(int i = 0; i < w->count; i++){
+        const evo_agent* a = &w->agents[i];
+        if(!a->alive) continue;
+        if(a->g.inputs != EVO_CORE_INPUT || a->brain.L.input != EVO_CORE_INPUT || a->born.L.input != EVO_CORE_INPUT){
+            fprintf(stderr, "Frisches Genom %lld startet nicht mit genau %d Inputs\n", a->id, EVO_CORE_INPUT);
+            return 0;
+        }
+        checked++;
+    }
+    if(checked == 0){
+        fprintf(stderr, "Keine frischen Genome fuer den Input-Startwert geprueft\n");
+        return 0;
+    }
+    return 1;
+}
+
 static int verify_evolution_invariants(const evo_world* w, const sim_config* initial_cfg){
     long long immigrants = w->st[EVO_HUNTER].immigrants + w->st[EVO_PREY].immigrants;
     for(int i = 0; i < w->count; i++){
@@ -163,6 +181,7 @@ int main(int argc, char** argv){
     sim_config initial_cfg = cfg;
     evo_world* w = evo_create(&cfg, seed);
     if(w == NULL){ printf("evo_create fehlgeschlagen\n"); return 1; }
+    if(!verify_default_input_genomes(w)){ evo_destroy(w); return 1; }
     if(log) evo_open_log(w, "network_persistent", seed);
     double agent_steps = 0.0;
     double t0 = omp_get_wtime();
