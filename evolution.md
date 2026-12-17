@@ -66,9 +66,20 @@ Grenzen und die Lebenden je Quadrant; Log: Spalten `prey_q1..q4`, `hunter_q1..q4
 | Mutation | eigene Mutationsstaerke, mutiert selbst mit |
 | sexuell an/aus | kippt bei jeder Geburt mit Wahrscheinlichkeit = Mutationsstaerke |
 | Netzform | Encoder-Breite, Schichten, GRU: je Geburt mit `evo_arch_mutation` +-1 (Net2Net, Verhalten bleibt) |
+| Eingabebreite | 5 bis alle Sinne; je Geburt kann die Zahl der Eingabeneuronen um 1 mutieren |
 
 Grundwerte fuer Geschwindigkeit, Wendigkeit und Sicht sind die normalen Parameter (`max_speed_*`, `*_agility`,
 `sight_radius`, `hunter_sight_factor`).
+
+Die ersten fuenf Netzeingaenge sind immer vorhanden und auf 0..1 normiert: Abstand zum naechsten Hunter, Abstand
+zum naechsten Prey, Abstand zur naechsten Wand (ohne Waende = 1), Abstand zum naechsten Grasfeld und Gras unter
+dem eigenen Agenten (0/1). Fehlende Nachbarn bzw. Grasfelder ergeben den Maximalabstand 1. Weitere Eingaben
+enthalten wie bisher Nachbar-Slots und lokale Gras-/Koerperwerte. Die Eingabebreite ist ein vererbtes Gen; ihr
+Netz wird beim Wachsen oder Schrumpfen so umgebaut, dass gemeinsame Eingangsgewichte erhalten bleiben.
+
+Aktivierungen: Encoder und GRU-Kandidat verwenden `tanh`, die GRU-Update- und Reset-Gates verwenden `sigmoid`;
+die Ausgaenge sind `tanh`-begrenzt. Jeder Ausgang muss mindestens eine echte Verbindung von einem GRU-Neuron
+haben; Initialisierung, Mutation und Formveraenderungen reparieren leere Ausgangszeilen.
 
 **Wie die Geschwindigkeiten aus der Konfiguration wirken:** `max_speed_hunter` / `max_speed_prey` sind die
 Grundtempi je Art. Das tatsaechliche Hoechsttempo eines Agenten ist Grundtempo x (0.5 + Muskel) x Masse^0.25,
@@ -114,8 +125,9 @@ Mittelwerte stehen im Fenster, im Dashboard (Netzform je Art) und im Log.
 - **Ungeschlechtlich** (Gen aus): Teilung, Kind = Kopie mit Mutation (eigene Mutationsstaerke).
 - **Sexuell** (Gen an): nur wenn ein zweiter fruchtbarer, sexueller Agent derselben Art in Fressreichweite ist.
   Jedes Gen kommt zufaellig von einem Elternteil; die Netze werden Gewicht fuer Gewicht gemischt, wenn beide
-  dieselbe Form haben, sonst erbt das Kind das Netz eines Elternteils. Mutation mit dem Mittel beider
-  Mutationsstaerken. Beide Eltern zahlen ihre Investition.
+  dieselbe Form haben, sonst erbt das Kind das Netz eines Elternteils. Das Kind erbt zudem zufaellig Werte aus den
+  GRU-Zustaenden seiner Eltern; das Mutations-Gen verrauscht diese Werte bei der Geburt. Mutation mit dem Mittel
+  beider Mutationsstaerken. Beide Eltern zahlen ihre Investition.
 - **Kosten:** `evo_birth_overhead` der Investition geht verloren. Bekommt das Kind weniger als
   `evo_min_birth_energy` seiner Kapazitaet, findet keine Geburt statt (sonst gewinnen winzige Kinder im Sekundentakt).
 - **Plaetze:** Geburten bis `evo_max_agents`; Preys hoechstens 90 %, Hunter hoechstens `evo_hunter_share`.
@@ -359,8 +371,10 @@ Rechenzeit fuer 1350 Preys etwa 0.25 s.
 
 ## Paarungsbereitschaft aus dem Netz
 
-`evo_mate_output` (Gruppe "Fortpflanzung", Neustart noetig): jedes Netz bekommt einen dritten Ausgang. Ein Agent
-pflanzt sich nur fort, wenn dieser Ausgang (tanh, plus Handlungsrauschen) ueber 0 liegt - zusaetzlich zu den
+`evo_mate_output` (Gruppe "Fortpflanzung", Neustart noetig; standardmaessig an): jedes Netz bekommt einen dritten
+Ausgang. Der tanh-Wert wird auf 0..1 abgebildet. Ein Agent versucht eine Fortpflanzung nur bei einer Flanke vom
+niedrigen Bereich (0..0.1) in den hohen Bereich (0.9..1) - ein anhaltend hohes Signal loest keine zweite Geburt aus.
+Zusaetzlich gelten die
 Gen-Bedingungen (Fruchtbarkeits-Zeit `fertility`, Energie-Schwelle `threshold`, bei sexuellen ein passender
 Partner in Reichweite). Ohne den Schalter entscheiden die Gene allein (Netze mit 2 Ausgaengen).
 
@@ -368,7 +382,7 @@ Partner in Reichweite). Ohne den Schalter entscheiden die Gene allein (Netze mit
   Mutation, Verbindungs-Mutation und Hebb-Lernen genauso veraendert.
 - Das Netz sieht dafuer seine Energie, die Nachbarn (Hunter-Naehe, Aussehen moeglicher Partner) und das Gras,
   nicht aber, wie lange die letzte Geburt her ist.
-- Dashboard: "Paarungsbereit (% mit 3. Ausgang > 0)"; Log: Spalte `<art>_mate_ready`; Gehirn-Ansicht: Ausgang
+- Dashboard: "Paarungsbereit (% mit 3. Ausgang >= 0.9)"; Log: Spalte `<art>_mate_ready`; Gehirn-Ansicht: Ausgang
   "Paarung".
 - Erster Lauf (Weideflecken, 8 Epochen): Preys steigen schnell auf 80-100 % Bereitschaft, Hunter pendeln um 55 %.
 
@@ -389,7 +403,15 @@ Ausgaenge: 0/1 Bewegung, dann Paarung (falls an), dann Investition (falls an); `
 - Die eigene Energie in Prozent der Kapazitaet ist schon immer ein Input ("Energie", 0..1).
 
 Zuwanderung: hatte eine Art eine ganze Epoche lang keine Geburt, kommen Zuwanderer als frische Zufalls-Agenten
-statt als Kopien der (offenbar unfruchtbaren) Lebenden.
+statt als Kopien der (offenbar unfruchtbaren) Lebenden. Der Schalter `evo_migration_balance` in der Gruppe
+"Population" aktiviert eine adaptive Balance: je Zuwanderer werden insgesamt 1 % normierte Aenderung zufaellig
+auf acht Kernwerte verteilt (Gras-zu-Energie, Beute-zu-Energie, Tempo und Wendigkeit beider Arten,
+Beutegroessen-Grenze und Startenergie der unterlegenen Art). Die aktuell kleinere Population profitiert; die
+Verschiebungen gelten fuer den Rest des Laufs und wachsen proportional zur Zahl der Zuwanderer. Automatisierungen
+dieser acht Werte pausieren, solange die Balance eingeschaltet ist; andere Automatisierungen laufen weiter. Das
+betrifft insbesondere die Zuwanderer-Startenergie (`evo_immigrant_energy`), deren Automation ohne Balance aktiv
+bleibt. Graswanderung (`evo_shift_rate`) und Glaettung (`evo_shift_diffusion`) sind getrennt und werden nicht
+beeinflusst. Der Schalter kann im Konfigurationsfenster an- oder ausgeschaltet werden.
 
 ## Mutation & Lernen als Gene
 

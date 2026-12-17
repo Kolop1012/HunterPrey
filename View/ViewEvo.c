@@ -438,8 +438,8 @@ static void draw_panel(HDC dc, const evo_world* w, int epoch){
                  st->mean[5], st->mean[6], 100.0 * st->mean[7], 100.0 * st->mean_energy, 100.0 * st->mean_speed);
         put_text(dc, x, y, font_small, RGB(50, 50, 50), ALIGN_LEFT, t);
         y += 20;
-        swprintf(t, 256, L"Netz %.1f x %.1f Schichten, GRU %.1f  ·  Verbindungen %.0f %%  ·  Hebb %.4f  ·  Partner-Toleranz %.2f",
-                 st->mean_hidden, st->mean_layers, st->mean_memory, 100.0 * st->mean_density, st->mean[9], st->mean[20]);
+        swprintf(t, 256, L"Netz %.1f x %.1f Schichten, GRU %.1f, Inputs %.0f  ·  Verbindungen %.0f %%  ·  Hebb %.4f  ·  Partner-Toleranz %.2f",
+                 st->mean_hidden, st->mean_layers, st->mean_memory, st->mean[29], 100.0 * st->mean_density, st->mean[9], st->mean[20]);
         put_text(dc, x, y, font_small, RGB(50, 50, 50), ALIGN_LEFT, t);
         y += 32;
     }
