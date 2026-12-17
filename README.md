@@ -15,6 +15,8 @@ The session folder name carries the net size too (`session_<date>_<time>_<hidden
 
 On startup a configuration window opens: all parameters are editable input fields, presets (`presets/*.cfg`, the last used one preselected via `gui_state.cfg`) can be loaded with Select and saved with Save preset. A dropdown lists the latest checkpoint of each recent session whose net size matches the configured `nn_hidden`/`nn_layers`; picking one loads it as starting point (agent brains, critics, hall of fame; distributed round-robin if the agent counts differ). Old version-1 checkpoints load their hall of fame as population. The Train button starts the simulation.
 
+The **Zufalls-Preset** button varies the current mode's settings around their current values (numeric values generally within ±50%, booleans randomly), subject to their limits and configuration validation. Zero values use the default or a small fallback scale. Existing automation remains in place. Each click creates an unsaved configuration and clears the preset name; enter a name and click **Preset speichern** to save it.
+
 Checkpoint layout, version 2 (little endian): `checkpoint_header` (see `Persistence.c`), then network records in this order:
 hunter hall of fame (`hunter_hof_count`), prey hall of fame (`prey_hof_count`), agent brains (`count_agents`, hunters first), critics (`count_agents`). Agents of one tribe share a network (see `training.md`); each agent record holds the network of its tribe.
 Each record is `double score; int32 number; int32 origin;` followed by `param_count` doubles in the order

@@ -1,4 +1,5 @@
 #include <math.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -328,6 +329,47 @@ bool cfg_parse(const cfg_param* p, const char* text, double* out){
 void cfg_defaults(sim_config* cfg){
     memset(cfg, 0, sizeof(*cfg));
     for(int i = 0; i < CFG_COUNT; i++) cfg_set(cfg, &cfg_params[i], cfg_params[i].def);
+}
+
+static double cfg_random_unit(unsigned int* rng){
+    unsigned int x = *rng;
+    if(x == 0) x = 1;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *rng = x;
+    return (double)x / ((double)UINT_MAX + 1.0);
+}
+
+void cfg_randomize(sim_config* cfg, unsigned int* rng){
+    bool evo = cfg->evo_mode;
+    for(int i = 0; i < CFG_COUNT; i++){
+        const cfg_param* p = &cfg_params[i];
+        if(!cfg_param_visible(p, evo) || strcmp(p->key, "evo_mode") == 0) continue;
+        double u = cfg_random_unit(rng);
+        if(p->type == CFG_T_BOOL){
+            cfg_set(cfg, p, u < 0.5 ? 0.0 : 1.0);
+            continue;
+        }
+        double current = cfg_get(cfg, p);
+        double scale = fabs(current);
+        if(scale == 0.0) scale = fabs(p->def);
+        if(scale == 0.0) scale = p->max < CFG_NO_MAX ? (p->max - p->min) * 0.1 : 1.0;
+        if(p->type == CFG_T_INT && scale < 1.0) scale = 1.0;
+        double v;
+        double lo = p->min, hi = p->max;
+        if(p->type == CFG_T_INT){
+            if(lo < INT_MIN) lo = INT_MIN;
+            if(hi > INT_MAX) hi = INT_MAX;
+            double radius = ceil(scale * 0.5);
+            lo = fmax(lo, current - radius);
+            hi = fmin(hi, current + radius);
+            v = lo + floor(u * (hi - lo + 1.0));
+        } else v = current + (u - 0.5) * scale;
+        if(v < lo) v = lo;
+        if(v > hi) v = hi;
+        cfg_set(cfg, p, v);
+    }
 }
 
 void cfg_validate(sim_config* cfg){

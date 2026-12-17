@@ -15,7 +15,7 @@
 // je Registry-Parameter. "Training starten" uebernimmt die Werte in cfg_target.
 
 #define CFG_EDIT_MAX 256
-#define IDC_CFG_EDIT_BASE 4000
+#define IDC_CFG_EDIT_BASE 6000
 #define IDC_PRESET_COMBO   4100
 #define IDC_PRESET_SELECT  4101
 #define IDC_PRESET_NAME    4102
@@ -29,6 +29,7 @@
 #define IDC_AUTO_SELECT    4110
 #define IDC_AUTO_MAX       4111
 #define IDC_AUTO_START     4112
+#define IDC_PRESET_RANDOM  4113
 
 #define CFG_COLS 6
 #define CFG_COL_W 290
@@ -367,6 +368,26 @@ static void cfg_on_select_preset(void){
     } else {
         cfg_set_status(L"Preset konnte nicht geladen werden");
     }
+}
+
+static void cfg_on_random_preset(HWND hwnd){
+    if(!cfg_fields_to_config()) return;
+    static unsigned int rng = 0;
+    if(rng == 0) rng = (unsigned int)GetTickCount() ^ (unsigned int)GetCurrentProcessId();
+    cfg_randomize(cfg_target, &rng);
+    cfg_adjust_count = cfg_validate_report(cfg_target, cfg_adjust_report, 512);
+    cfg_populate_fields();
+    cfg_fill_sessions(cfg_target);
+    auto_refresh_all();
+    auto_sync_controls();
+    if(auto_mode) InvalidateRect(hwnd, NULL, TRUE);
+    SendMessageW(preset_combo, CB_SETCURSEL, (WPARAM)-1, 0);
+    SetWindowTextW(preset_name_edit, L"");
+    if(cfg_adjust_count > 0){
+        wchar_t msg[560];
+        swprintf(msg, 560, L"Zufalls-Preset (ungespeichert); angepasst: %ls", cfg_adjust_report);
+        cfg_set_status(msg);
+    } else cfg_set_status(L"Zufalls-Preset (ungespeichert)");
 }
 
 static void cfg_on_save_preset(void){
@@ -784,8 +805,10 @@ static void cfg_create_controls(HWND hwnd){
         458, 15, 140, 24, hwnd, (HMENU)(INT_PTR)IDC_PRESET_NAME, inst, NULL);
     CreateWindowExW(0, L"BUTTON", L"Preset speichern", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
         606, 14, 130, 25, hwnd, (HMENU)(INT_PTR)IDC_PRESET_SAVE, inst, NULL);
+    CreateWindowExW(0, L"BUTTON", L"Zufalls-Preset", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+        750, 14, 130, 25, hwnd, (HMENU)(INT_PTR)IDC_PRESET_RANDOM, inst, NULL);
     cfg_status = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP,
-        750, 19, CFG_WIN_W - 750 - 230, 18, hwnd, (HMENU)(INT_PTR)IDC_CFG_STATUS, inst, NULL);
+        894, 19, CFG_WIN_W - 894 - 230, 18, hwnd, (HMENU)(INT_PTR)IDC_CFG_STATUS, inst, NULL);
     auto_toggle = CreateWindowExW(0, L"BUTTON", L"Automatisierung \u25B8", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
         CFG_WIN_W - 46 - 160, 14, 160, 25, hwnd, (HMENU)(INT_PTR)IDC_AUTO_TOGGLE, inst, NULL);
 
@@ -875,6 +898,7 @@ static LRESULT CALLBACK config_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         int id = LOWORD(wparam);
         if(id == IDC_PRESET_SELECT && HIWORD(wparam) == BN_CLICKED){ cfg_on_select_preset(); return 0; }
         if(id == IDC_PRESET_SAVE && HIWORD(wparam) == BN_CLICKED){ cfg_on_save_preset(); return 0; }
+        if(id == IDC_PRESET_RANDOM && HIWORD(wparam) == BN_CLICKED){ cfg_on_random_preset(hwnd); return 0; }
         if(id == IDC_CFG_TRAIN && HIWORD(wparam) == BN_CLICKED){ cfg_on_train(hwnd); return 0; }
         if(id == IDC_CFG_QUIT && HIWORD(wparam) == BN_CLICKED){ DestroyWindow(hwnd); return 0; }
         if(id == IDC_AUTO_TOGGLE && HIWORD(wparam) == BN_CLICKED){ auto_set_mode(hwnd, !auto_mode); return 0; }

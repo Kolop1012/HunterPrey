@@ -450,6 +450,8 @@ void             cfg_format(const sim_config* cfg, const cfg_param* p, wchar_t* 
 bool             cfg_parse(const cfg_param* p, const char* text, double* out);
 void             cfg_defaults(sim_config* cfg);
 void             cfg_validate(sim_config* cfg);
+// Aktiven Modus um aktuelle Werte variieren; Kombinationen danach mit cfg_validate pruefen.
+void             cfg_randomize(sim_config* cfg, unsigned int* rng);
 // Wie cfg_validate, schreibt aber jede Anpassung ("Label: alt -> neu; ...") nach out. Rueckgabe: Anzahl Anpassungen.
 int              cfg_validate_report(sim_config* cfg, wchar_t* out, int out_size);
 // Automatisierung: Wert des Parameters in einer Epoche (start = eingestellter Wert); Kurvenform aus bend.
