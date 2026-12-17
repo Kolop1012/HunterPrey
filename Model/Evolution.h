@@ -83,6 +83,7 @@ typedef struct evo_agent{
     int        graze_steps;      // Steps ohne Unterbrechung in dieser Zelle
     double     age_debt;         // angesammeltes Zusatz-Altern durch Hunger (ganze Steps wandern nach age)
     double     wish[2];          // Netz-Ausgabe dieses Steps
+    int        wall_rebound[2];  // Richtung nach Wandkontakt, bis wieder Abstand zur Wand besteht
     double     mate;             // Paarungssignal, auf 0..1 abgebildet
     double     mate_previous;    // Vorwert fuer die geforderte Flanke von <= 0.1 auf >= 0.9
     bool       mate_pending;     // Flanke bleibt bis zu einer erfolgreichen Geburt vorgemerkt
@@ -174,6 +175,8 @@ typedef struct evo_world{
     long long  phase_since;
     long long  last_birth[2];        // Step der letzten Geburt je Art (fuer die Zuwanderung)
     double     immigrant_energy[2];  // artspezifische Startenergie nach Migrations-Balance
+    double     migration_scale[4];   // Startwerte zum Normieren der additiven Balance-Schritte
+    bool       migration_balance_on;
     double     easy;                 // 0 = voll leicht, 1 = normal (Uebergang)
     evo_species_stats st[2];
     double     auto_start[CFG_AUTO_MAX];

@@ -11,7 +11,10 @@ hat ein eigenes Netz; gelernt wird nur ueber Geburt, Mutation und Tod.
 (Torus). Es gibt keine Ecken, in denen schwache, fehlmutierte Preys haengen bleiben und Hunter nur warten muessen.
 Alles laeuft ueber den Rand: Abstaende (kuerzester Weg), Nachbarsuche, Fressen und Paarung, Gras-Fenster, die
 Glaettung der Gras-Wanderung und das Rauschen selbst (kachelbar; die Fleckenzahl je Seite wird dafuer auf eine
-ganze Zahl gerundet). Die vier Wand-Inputs stehen dann konstant auf "weit weg". Aus = feste Waende wie bisher.
+ganze Zahl gerundet). Die vier Wand-Inputs stehen dann konstant auf "weit weg". Aus = feste Waende.
+An festen Waenden prallen Agenten ab und bewegen sich nach einem Kontakt zunaechst mindestens eine halbe Sichtweite
+(hoechstens ein Viertel der Weltbreite) von der Wand weg. So bleiben auch kleine Netze ohne gerichteten Wand-Input
+nicht in Ecken haengen. Bei sehr grossen Schritten werden mehrere Wandkontakte innerhalb eines Steps gespiegelt.
 
 ## Vier Quadranten
 
@@ -201,6 +204,8 @@ Gen-Mittel je Art) und `session_config.cfg`.
 Headless: `gcc -O3 -fopenmp evo_check.c Model/Evolution.c Model/NeuralLogic.c Model/Config.c Model/EvoCluster.c -o evo_check.exe -lm`,
 Aufruf `evo_check preset=datei.cfg epochs=N seed=N log key=value ...`. `mate_sync_check` startet mit Netz-Paarung
 und ausschliesslich sexuellen Agenten; der Lauf scheitert, wenn es in der zweiten Laufhaelfte keine Hunter-Geburt gibt.
+`gcc -O2 -fopenmp evo_corner_check.c Model/Evolution.c Model/NeuralLogic.c Model/Config.c -o evo_corner_check.exe -lm`
+prueft Start- und Zuwandererpositionen, Wandkontakte und das Migrations-Budget.
 
 ## Erste Beobachtungen (Standardwerte, 320 000 Steps, ein Seed)
 
@@ -424,8 +429,11 @@ statt als Kopien der (offenbar unfruchtbaren) Lebenden. Der Schalter `evo_migrat
 "Population" aktiviert eine adaptive Balance: je Zuwanderer werden insgesamt 1 % normierte Aenderung zufaellig
 auf acht Kernwerte verteilt (Gras-zu-Energie, Beute-zu-Energie, Tempo und Wendigkeit beider Arten,
 Beutegroessen-Grenze und Startenergie der unterlegenen Art). Die aktuell kleinere Population profitiert; die
-Verschiebungen gelten fuer den Rest des Laufs und wachsen proportional zur Zahl der Zuwanderer. Automatisierungen
-dieser acht Werte pausieren, solange die Balance eingeschaltet ist; andere Automatisierungen laufen weiter. Das
+Verschiebungen gelten fuer den Rest des Laufs und wachsen proportional zur Zahl der Zuwanderer. Fuer Tempo und
+Energie-Umwandlung beziehen sich die additiven Schritte auf die Werte beim Einschalten der Balance, nicht auf den
+bereits verschobenen Wert; so waechst das Aenderungsbudget nicht exponentiell. An Parametergrenzen kann ein Teil
+des Budgets entfallen. Automatisierungen dieser acht Werte pausieren, solange die Balance eingeschaltet ist;
+andere Automatisierungen laufen weiter. Das
 betrifft insbesondere die Zuwanderer-Startenergie (`evo_immigrant_energy`), deren Automation ohne Balance aktiv
 bleibt. Die beiden Welt-Drift-Schalter (`evo_world_drift` und `evo_world_drift_all`) bleiben fuer alle
 nicht-ueberlappenden Werte aktiv; fuer Gras-/Beute-Energie, Tempo/Wendigkeit, Beutegroessengrenze und

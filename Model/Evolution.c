@@ -703,6 +703,7 @@ static evo_agent* spawn_net(evo_world* w, int species, const evo_genome* g, neur
         a->pos[1] = clampd(y, r, w->eff.border_length - r);
     }
     a->vel[0] = a->vel[1] = 0.0;
+    a->wall_rebound[0] = a->wall_rebound[1] = 0;
     a->age = 0;
     a->since_birth_given = 0;
     a->children = 0;
@@ -899,12 +900,21 @@ static void reset_grass(evo_world* w){
     cap_grass(w);
 }
 
+static void capture_migration_scale(evo_world* w){
+    w->migration_scale[0] = w->cfg.evo_graze_efficiency;
+    w->migration_scale[1] = w->cfg.evo_catch_efficiency;
+    w->migration_scale[2] = w->cfg.max_speed_prey;
+    w->migration_scale[3] = w->cfg.max_speed_hunter;
+}
+
 evo_world* evo_create(const sim_config* cfg, unsigned seed){
     evo_world* w = calloc(1, sizeof(evo_world));
     if(w == NULL) return NULL;
     w->cfg = *cfg;
     w->immigrant_energy[EVO_HUNTER] = cfg->evo_immigrant_energy;
     w->immigrant_energy[EVO_PREY] = cfg->evo_immigrant_energy;
+    capture_migration_scale(w);
+    w->migration_balance_on = cfg->evo_migration_balance;
     w->eff = *cfg;
     for(int k = 0; k < EVO_DRIFT_COUNT; k++) w->drift_f[k] = 1.0;
     w->rng = ((uint64_t)seed << 1) ^ 0xA5A5A5A55A5A5A5Aull;
@@ -1618,10 +1628,10 @@ static void shift_migration_balance(evo_world* w, int underdog){
     double direction_prey = underdog == EVO_PREY ? 1.0 : -1.0;
     sim_config* c = &w->cfg;
     for(int k = 0; k < 8; k++) share[k] = EVO_MIGRATION_BALANCE_STEP * share[k] / total;
-    c->evo_graze_efficiency *= exp(direction_prey * share[0]);
-    c->evo_catch_efficiency *= exp(-direction_prey * share[1]);
-    c->max_speed_prey *= exp(direction_prey * share[2]);
-    c->max_speed_hunter *= exp(-direction_prey * share[3]);
+    c->evo_graze_efficiency = fmax(0.0, c->evo_graze_efficiency + direction_prey * share[0] * w->migration_scale[0]);
+    c->evo_catch_efficiency = fmax(0.0, c->evo_catch_efficiency - direction_prey * share[1] * w->migration_scale[1]);
+    c->max_speed_prey = fmax(1.0, c->max_speed_prey + direction_prey * share[2] * w->migration_scale[2]);
+    c->max_speed_hunter = fmax(1.0, c->max_speed_hunter - direction_prey * share[3] * w->migration_scale[3]);
     c->prey_agility = clampd(c->prey_agility + direction_prey * share[4], 0.01, 1.0);
     c->hunter_agility = clampd(c->hunter_agility - direction_prey * share[5], 0.01, 1.0);
     c->evo_predation_size_ratio = fmax(0.0, c->evo_predation_size_ratio - direction_prey * share[6]);
@@ -1737,6 +1747,8 @@ static float* act_buffer(size_t n){
 // ===== Ein Step =====
 
 void evo_step(evo_world* w){
+    if(w->cfg.evo_migration_balance && !w->migration_balance_on) capture_migration_scale(w);
+    w->migration_balance_on = w->cfg.evo_migration_balance;
     const sim_config* c = &w->eff;
     w->step++;
     build_grid(w);
@@ -1793,6 +1805,22 @@ void evo_step(evo_world* w){
         if(!a->alive) continue;
         double top = evo_top_speed(w, a);
         double wx = a->wish[0], wy = a->wish[1];
+        double r = evo_radius(w, a);
+        if(!c->evo_wrap && (a->wall_rebound[0] || a->wall_rebound[1])){
+            // Nach einem Aufprall zuerst Abstand gewinnen, auch wenn das Netz weiter zur Wand steuert.
+            double clearance = fmin(0.5 * evo_sight(w, a), 0.25 * c->border_length);
+            for(int axis = 0; axis < 2; axis++){
+                int dir = a->wall_rebound[axis];
+                if(dir != 0 && (dir > 0 ? a->pos[axis] >= r + clearance : a->pos[axis] <= c->border_length - r - clearance)){
+                    a->wall_rebound[axis] = 0;
+                } else if(dir != 0){
+                    double* wish = axis == 0 ? &wx : &wy;
+                    *wish = dir * fmax(fabs(*wish), 0.05);
+                }
+            }
+        } else if(c->evo_wrap){
+            a->wall_rebound[0] = a->wall_rebound[1] = 0;
+        }
         double wl = sqrt(wx * wx + wy * wy);
         if(wl > 1.0){ wx /= wl; wy /= wl; }
         double dvx = wx * top - a->vel[0], dvy = wy * top - a->vel[1];
@@ -1801,7 +1829,6 @@ void evo_step(evo_world* w){
         if(dv > max_dv){ dvx *= max_dv / dv; dvy *= max_dv / dv; dv = max_dv; }
         a->vel[0] += dvx;
         a->vel[1] += dvy;
-        double r = evo_radius(w, a);
         for(int axis = 0; axis < 2; axis++){
             double p = a->pos[axis] + a->vel[axis] * c->dt;
             if(c->evo_wrap){
@@ -1809,8 +1836,21 @@ void evo_step(evo_world* w){
                 continue;
             }
             if(p < r || p > c->border_length - r){
-                p = clampd(p, r, c->border_length - r);
-                a->vel[axis] = 0.0;
+                double span = c->border_length - 2.0 * r;
+                if(span > 0.0){
+                    double folded = fmod(p - r, 2.0 * span);
+                    if(folded < 0.0) folded += 2.0 * span;
+                    if(folded > span){
+                        p = r + 2.0 * span - folded;
+                        a->vel[axis] = -a->vel[axis];
+                    } else {
+                        p = r + folded;
+                    }
+                    a->wall_rebound[axis] = a->vel[axis] > 0.0 ? 1 : -1;
+                } else {
+                    p = 0.5 * c->border_length;
+                    a->vel[axis] = 0.0;
+                }
             }
             a->pos[axis] = p;
         }
@@ -1924,6 +1964,7 @@ void evo_epoch_begin(evo_world* w, int epoch){
             a->pos[0] = urand(&w->rng) * L;
             a->pos[1] = urand(&w->rng) * L;
             a->vel[0] = a->vel[1] = 0.0;
+            a->wall_rebound[0] = a->wall_rebound[1] = 0;
             a->energy = w->eff.evo_start_energy * evo_capacity(w, a);
             ensure_h(a);
         }

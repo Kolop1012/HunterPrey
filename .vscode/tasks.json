@@ -1,0 +1,66 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "HunterPrey: Build",
+            "type": "process",
+            "command": "C:\\msys64\\mingw64\\bin\\gcc.exe",
+            "args": [
+                "-O3", "-march=native", "-fopenmp",
+                "Control\\main.c", "Control\\App.c",
+                "Model\\Simulation.c", "Model\\Training.c", "Model\\NeuralLogic.c",
+                "Model\\Config.c", "Model\\Persistence.c", "Model\\Population.c",
+                "Model\\Evolution.c", "Model\\EvoCluster.c",
+                "View\\View.c", "View\\ViewArena.c", "View\\ViewDashboard.c",
+                "View\\ViewConfig.c", "View\\ViewEvo.c", "View\\ViewBrain.c",
+                "View\\ViewCluster.c",
+                "-o", "${env:TEMP}\\hunterprey-${workspaceFolderBasename}.exe",
+                "-lgdi32"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": { "PATH": "C:\\msys64\\mingw64\\bin;${env:PATH}" }
+            },
+            "problemMatcher": "$gcc",
+            "group": { "kind": "build", "isDefault": true }
+        },
+        {
+            "label": "HunterPrey: Build and run",
+            "type": "process",
+            "command": "${env:TEMP}\\hunterprey-${workspaceFolderBasename}.exe",
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": { "PATH": "C:\\msys64\\mingw64\\bin;${env:PATH}" }
+            },
+            "dependsOn": "HunterPrey: Build",
+            "problemMatcher": []
+        },
+        {
+            "label": "HunterPrey: Build corner check",
+            "type": "process",
+            "command": "C:\\msys64\\mingw64\\bin\\gcc.exe",
+            "args": [
+                "-O2", "-fopenmp", "evo_corner_check.c", "Model\\Evolution.c",
+                "Model\\NeuralLogic.c", "Model\\Config.c",
+                "-o", "${env:TEMP}\\hunterprey-corner-${workspaceFolderBasename}.exe", "-lm"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": { "PATH": "C:\\msys64\\mingw64\\bin;${env:PATH}" }
+            },
+            "problemMatcher": "$gcc"
+        },
+        {
+            "label": "HunterPrey: Run corner check",
+            "type": "process",
+            "command": "${env:TEMP}\\hunterprey-corner-${workspaceFolderBasename}.exe",
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": { "PATH": "C:\\msys64\\mingw64\\bin;${env:PATH}" }
+            },
+            "dependsOn": "HunterPrey: Build corner check",
+            "problemMatcher": [],
+            "group": "test"
+        }
+    ]
+}

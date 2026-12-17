@@ -301,14 +301,24 @@ static void rs_grass(const evo_world* w){
         if(col_cell[p] >= 0){ if(col_cell[p] < c0) c0 = col_cell[p]; if(col_cell[p] > c1) c1 = col_cell[p]; }
         if(row_cell[p] >= 0){ if(row_cell[p] < r0) r0 = row_cell[p]; if(row_cell[p] > r1) r1 = row_cell[p]; }
     }
+    // je Viertel: kleinster und groesster Graswert -> schwaechstes bzw. staerkstes Gruen
+    double qlo[4], qhi[4];
+    for(int q = 0; q < 4; q++){ qlo[q] = 1e300; qhi[q] = -1e300; }
+    for(int k = 0; k < G * G; k++){
+        int q = w->cell_q[k];
+        if(w->grass[k] < qlo[q]) qlo[q] = w->grass[k];
+        if(w->grass[k] > qhi[q]) qhi[q] = w->grass[k];
+    }
+    (void)gm;
     #pragma omp parallel for schedule(static)
     for(int r = r0; r <= r1; r++){
         for(int c = c0; c <= c1; c++){
             int k = r * G + c;
-            // kahl -> fruchtbar, aber abgegrast -> volles Gras; je Quadrant auf dessen eigene Gras-Energie bezogen
-            double qm = w->cfg.evo_quadrants ? w->gq[w->cell_q[k]].grass_max : gm;
+            int q = w->cell_q[k];
+            double span = qhi[q] - qlo[q];
+            double t = span > 1e-12 ? (w->grass[k] - qlo[q]) / span : 0.0;
             COLORREF col = mix(barren, fertile_empty, w->fertility[k]);
-            col = mix(col, full, w->grass[k] / (qm > 1e-12 ? qm : gm));
+            col = mix(col, full, t);
             grass_pixels[k] = px_rgb(col);
         }
     }
