@@ -54,6 +54,9 @@ static brain_view views[BRAIN_MAX];
 static bool brain_class_ok = false;
 static double last_refresh = 0.0;
 
+static const wchar_t* core_input_names[EVO_CORE_INPUT] = {
+    L"Naechster Hunter", L"Naechstes Prey", L"Naechste Wand", L"Naechstes Grasfeld", L"Steht auf Gras"
+};
 static const wchar_t* slot_value_names[EVO_SLOT_VALUES] = {L"dx", L"dy", L"vx", L"vy", L"Groesse", L"Ecken", L"Zacken", L"Farbton"};
 static const wchar_t* tail_names[EVO_TAIL] = {L"Wand unten", L"Wand oben", L"Wand links", L"Wand rechts", L"eigenes vx",
     L"eigenes vy", L"Energie", L"Gras hier", L"Gras in Sicht", L"Gras rechts-links", L"Gras unten-oben"};
@@ -110,11 +113,16 @@ static const wchar_t* output_name(const brain_view* v, int o){
 static void node_name(const brain_view* v, int node, wchar_t* buf, size_t size){
     const nn_layout* L = &v->net.L;
     if(node < L->input){
-        if(node < NN_NEIGHBOURS * EVO_SLOT_VALUES){
-            int slot = node / EVO_SLOT_VALUES;
-            swprintf(buf, size, L"Input: Nachbar %d, %ls", slot + 1, slot_value_names[node % EVO_SLOT_VALUES]);
+        if(node < EVO_CORE_INPUT){
+            swprintf(buf, size, L"Input: %ls", core_input_names[node]);
         } else {
-            swprintf(buf, size, L"Input: %ls", tail_names[node - NN_NEIGHBOURS * EVO_SLOT_VALUES]);
+            int sensor = node - EVO_CORE_INPUT;
+            if(sensor < NN_NEIGHBOURS * EVO_SLOT_VALUES){
+                int slot = sensor / EVO_SLOT_VALUES;
+                swprintf(buf, size, L"Input: Nachbar %d, %ls", slot + 1, slot_value_names[sensor % EVO_SLOT_VALUES]);
+            } else {
+                swprintf(buf, size, L"Input: %ls", tail_names[sensor - NN_NEIGHBOURS * EVO_SLOT_VALUES]);
+            }
         }
         return;
     }
@@ -129,7 +137,7 @@ static void node_name(const brain_view* v, int node, wchar_t* buf, size_t size){
         return;
     }
     node -= L->memory;
-    if(node == v->mate_idx) swprintf(buf, size, L"Ausgang Paarungsbereitschaft (> 0 = bereit)");
+    if(node == v->mate_idx) swprintf(buf, size, L"Ausgang Paarung (Flanke <= 0.1 auf >= 0.9)");
     else if(node == v->invest_idx) swprintf(buf, size, L"Ausgang Investition (-1..+1 = %.0f..%.0f %% der Energie, gerade %.0f %%)",
         100 * EVO_INVEST_MIN, 100 * EVO_INVEST_MAX, 100 * v->invest_net);
     else swprintf(buf, size, L"Ausgang %ls", output_name(v, node));
@@ -255,22 +263,37 @@ static void layout_nodes(brain_view* v, int W, int Hh){
     int arcroom = 150;
     int ncol = L->layers + 1;   // Encoder-Schichten + GRU
     double span = (double)(xout - arcroom - xin) / ncol;
-    // Inputs: 32 Nachbar-Gruppen zu je 8 Werten, kleine Luecke zwischen den Gruppen, dann die 11 Eigenwerte
-    // mit groesserem Abstand (sie tragen Namen).
+    // Pflichtsinne zuerst, danach Nachbargruppen und die benannten Eigenwerte; kleine Netze zeigen nur vorhandene Inputs.
     int tail_sp = 13, gap = 3;
-    int tail_h = EVO_TAIL * tail_sp + 10;
-    double nb_sp = (double)(bottom - top - tail_h - (NN_NEIGHBOURS - 1) * gap) / (NN_NEIGHBOURS * EVO_SLOT_VALUES);
+    int core_count = L->input < EVO_CORE_INPUT ? L->input : EVO_CORE_INPUT;
+    int sensor_count = L->input - core_count;
+    int neighbor_capacity = NN_NEIGHBOURS * EVO_SLOT_VALUES;
+    int neighbor_count = sensor_count < neighbor_capacity ? sensor_count : neighbor_capacity;
+    int tail_count = sensor_count - neighbor_count;
+    if(tail_count > EVO_TAIL) tail_count = EVO_TAIL;
+    int neighbor_groups = (neighbor_count + EVO_SLOT_VALUES - 1) / EVO_SLOT_VALUES;
+    int tail_h = (core_count + tail_count) * tail_sp + 20;
+    double nb_sp = neighbor_count > 0
+        ? (double)(bottom - top - tail_h - (neighbor_groups > 0 ? neighbor_groups - 1 : 0) * gap) / neighbor_count
+        : 0.0;
     if(nb_sp > 6.0) nb_sp = 6.0;
     double y = top;
-    for(int i = 0; i < NN_NEIGHBOURS * EVO_SLOT_VALUES; i++){
-        if(i > 0 && i % EVO_SLOT_VALUES == 0) y += gap;
+    for(int i = 0; i < core_count; i++){
         v->nx[i] = xin;
         v->ny[i] = (int)lround(y);
+        y += tail_sp;
+    }
+    y += 10;
+    for(int i = 0; i < neighbor_count; i++){
+        if(i > 0 && i % EVO_SLOT_VALUES == 0) y += gap;
+        int node = EVO_CORE_INPUT + i;
+        v->nx[node] = xin;
+        v->ny[node] = (int)lround(y);
         y += nb_sp;
     }
     y += 10;
-    for(int t = 0; t < EVO_TAIL; t++){
-        int i = NN_NEIGHBOURS * EVO_SLOT_VALUES + t;
+    for(int t = 0; t < tail_count; t++){
+        int i = EVO_CORE_INPUT + neighbor_capacity + t;
         v->nx[i] = xin;
         v->ny[i] = (int)lround(y);
         y += tail_sp;
@@ -433,6 +456,8 @@ static void paint_brain(brain_view* v, HDC hdc, int W, int Hh){
     wchar_t t[512];
     int xin = v->nx[0];
     put_text(dc, xin, BRAIN_TOP - 22, font_small, DASH_TEXT_DIM, ALIGN_CENTER, L"Inputs");
+    for(int k = 0; k < EVO_CORE_INPUT && k < L->input; k++)
+        put_text(dc, xin - 10, v->ny[k] - 7, font_small, DASH_TEXT_DIM, ALIGN_RIGHT, core_input_names[k]);
     for(int l = 0; l < L->layers; l++){
         swprintf(t, 512, L"Encoder %d", l + 1);
         put_text(dc, v->nx[node_enc(L, l, 0)], BRAIN_TOP - 22, font_small, DASH_TEXT_DIM, ALIGN_CENTER, t);
@@ -440,17 +465,24 @@ static void paint_brain(brain_view* v, HDC hdc, int W, int Hh){
     if(L->memory > 0) put_text(dc, v->nx[node_gru(L, 0)], BRAIN_TOP - 22, font_small, DASH_TEXT_DIM, ALIGN_CENTER, L"GRU");
     put_text(dc, v->nx[node_out(L, 0)], BRAIN_TOP - 22, font_small, DASH_TEXT_DIM, ALIGN_CENTER, L"Ausgaenge");
     int hunters_first = v->species == EVO_PREY;   // Preys: erst 5 Hunter, dann 27 Preys; Hunter umgekehrt
-    for(int s = 0; s < NN_NEIGHBOURS; s += 1){
+    int neighbor_count = L->input > EVO_CORE_INPUT ? L->input - EVO_CORE_INPUT : 0;
+    if(neighbor_count > NN_NEIGHBOURS * EVO_SLOT_VALUES) neighbor_count = NN_NEIGHBOURS * EVO_SLOT_VALUES;
+    int neighbor_groups = (neighbor_count + EVO_SLOT_VALUES - 1) / EVO_SLOT_VALUES;
+    for(int s = 0; s < neighbor_groups; s += 1){
         bool hunter = hunters_first ? s < NN_SLOT_HUNTERS : s >= NN_NEIGHBOURS - NN_SLOT_HUNTERS;
         int first = hunters_first ? (hunter ? 0 : NN_SLOT_HUNTERS) : (hunter ? NN_NEIGHBOURS - NN_SLOT_HUNTERS : 0);
         int nr = s - first + 1;
         if(nr != 1 && nr % 4 != 0) continue;   // nicht jede Gruppe beschriften, sonst zu eng
         swprintf(t, 512, L"%ls %d", hunter ? L"Hunter" : L"Prey", nr);
-        int y = v->ny[s * EVO_SLOT_VALUES] + (v->ny[s * EVO_SLOT_VALUES + EVO_SLOT_VALUES - 1] - v->ny[s * EVO_SLOT_VALUES]) / 2 - 7;
+        int node = EVO_CORE_INPUT + s * EVO_SLOT_VALUES;
+        int last = node + EVO_SLOT_VALUES - 1;
+        if(last >= L->input) last = L->input - 1;
+        int y = v->ny[node] + (v->ny[last] - v->ny[node]) / 2 - 7;
         put_text(dc, xin - 10, y, font_small, hunter ? DASH_HUNTER : DASH_PREY, ALIGN_RIGHT, t);
     }
-    for(int k = 0; k < EVO_TAIL; k++){
-        int i = NN_NEIGHBOURS * EVO_SLOT_VALUES + k;
+    int tail_start = EVO_CORE_INPUT + NN_NEIGHBOURS * EVO_SLOT_VALUES;
+    for(int i = tail_start; i < L->input; i++){
+        int k = i - tail_start;
         put_text(dc, xin - 10, v->ny[i] - 7, font_small, DASH_TEXT_DIM, ALIGN_RIGHT, tail_names[k]);
     }
     for(int o = 0; o < L->output; o++){

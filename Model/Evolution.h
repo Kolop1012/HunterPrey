@@ -16,12 +16,15 @@
 #define EVO_HUNTER 0
 #define EVO_PREY   1
 
-// Eingaben je Nachbar-Slot: Naehe-Vektor x/y, Geschwindigkeit x/y, relative Masse, Aussehen (3 Werte)
+// Feste Kerneingaben plus Eingaben je Nachbar-Slot: Naehe-Vektor x/y, Geschwindigkeit x/y, relative Masse,
+// Aussehen (3 Werte).
+#define EVO_CORE_INPUT 5
 #define EVO_SLOT_VALUES 8
 // Anhang: 4 Wand-Abstaende, eigene Geschwindigkeit x/y, eigene Energie, Gras hier,
 // mittlere Grasdichte im Sichtfenster, Richtung zu mehr Gras x/y (rechte minus linke bzw. untere minus obere Haelfte)
 #define EVO_TAIL 11
-#define EVO_INPUT (NN_NEIGHBOURS * EVO_SLOT_VALUES + EVO_TAIL)
+#define EVO_SENSOR_INPUT (NN_NEIGHBOURS * EVO_SLOT_VALUES + EVO_TAIL)
+#define EVO_INPUT (EVO_CORE_INPUT + EVO_SENSOR_INPUT)
 
 // Gene. Die Abwaegungen (Kosten, Geschwindigkeit, Wendigkeit) sind fest verdrahtet, siehe evo_body_*() in Evolution.c.
 typedef struct evo_genome{
@@ -48,9 +51,10 @@ typedef struct evo_genome{
     double arch_noise;  // Rauschen auf die Eingaenge neuer Neuronen (x mut_sigma)
     double hebb_mut;    // Schrittweite, mit der die Hebb-Staerke mutiert
     double hebb_clip;   // Hebb-Lernen haelt jedes Gewicht innerhalb +-hebb_clip
+    int    inputs;      // Anzahl aktiver Netzeingaenge (5 Pflichtsinne bis EVO_INPUT)
 } evo_genome;
 
-#define EVO_GENES 29   // Anzahl Gen-Werte in der Statistik (siehe evo_gene_names)
+#define EVO_GENES 30   // Anzahl Gen-Werte in der Statistik (siehe evo_gene_names)
 extern const char* evo_gene_names[EVO_GENES];
 void evo_genome_values(const evo_genome* g, double* v);      // die EVO_GENES Gen-Werte in der Reihenfolge von evo_gene_names
 bool evo_mates_accept(const evo_genome* a, const evo_genome* b);   // wuerden sich beide als Partner akzeptieren?
@@ -79,7 +83,8 @@ typedef struct evo_agent{
     int        graze_steps;      // Steps ohne Unterbrechung in dieser Zelle
     double     age_debt;         // angesammeltes Zusatz-Altern durch Hunger (ganze Steps wandern nach age)
     double     wish[2];          // Netz-Ausgabe dieses Steps
-    double     mate;             // Paarungsbereitschaft (3. Ausgang, nur mit evo_mate_output; > 0 = bereit)
+    double     mate;             // Paarungssignal, auf 0..1 abgebildet
+    double     mate_previous;    // Vorwert fuer die geforderte Flanke von <= 0.1 auf >= 0.9
     double     invest_net;       // vom Netz gewuenschte Investition 0.02..0.95 (nur mit evo_invest_output)
     double     log_size;         // log(g.size), einmal bei der Geburt gerechnet (fuer die Groessen-Inputs)
     uint64_t   rng;
@@ -114,7 +119,7 @@ typedef struct evo_species_stats{
     double mean_hidden, mean_memory, mean_layers, mean_energy, mean_age;
     double mean_density;                   // Anteil vorhandener Verbindungen
     double mean_speed;                     // Tempo / eigenes Hoechsttempo (0 = steht, 1 = Vollgas)
-    double mate_share;                     // Anteil paarungsbereit (3. Ausgang > 0; ohne evo_mate_output 1)
+    double mate_share;                     // Anteil mit Paarungssignal >= 0.9; ohne evo_mate_output 1
     double mean_invest_net;                // mittlere Investition laut Netz (nur mit evo_invest_output)
     int    alive_q[4];                     // Lebende je Quadrant (0 oben links .. 3 unten rechts)
     int    max_generation;
@@ -167,6 +172,7 @@ typedef struct evo_world{
     evo_phase  phase;
     long long  phase_since;
     long long  last_birth[2];        // Step der letzten Geburt je Art (fuer die Zuwanderung)
+    double     immigrant_energy[2];  // artspezifische Startenergie nach Migrations-Balance
     double     easy;                 // 0 = voll leicht, 1 = normal (Uebergang)
     evo_species_stats st[2];
     double     auto_start[CFG_AUTO_MAX];

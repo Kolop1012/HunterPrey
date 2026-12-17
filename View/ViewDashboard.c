@@ -101,7 +101,7 @@ static const chart_def evo_charts[] = {
     {L"Gen: Fortpflanzungs-Schwelle (Anteil Speicher)", 2, {{L"Hunter", EVO_M_THRESH_H, DASH_HUNTER}, {L"Preys", EVO_M_THRESH_P, DASH_PREY}}, false, true},
     {L"Investition ins Kind (Anteil Energie; Gen bzw. Netz)", 2, {{L"Hunter", EVO_M_INVEST_H, DASH_HUNTER}, {L"Preys", EVO_M_INVEST_P, DASH_PREY}}, false, true},
     {L"Gen: fruchtbar nach (Steps)", 2, {{L"Hunter (links)", EVO_M_FERT_H, DASH_HUNTER}, {L"Preys (rechts)", EVO_M_FERT_P, DASH_PREY}}, true, true},
-    {L"Paarungsbereit (% mit 3. Ausgang > 0)", 2, {{L"Hunter", EVO_M_MATE_H, DASH_HUNTER}, {L"Preys", EVO_M_MATE_P, DASH_PREY}}, false, true},
+    {L"Paarungsbereit (% mit 3. Ausgang >= 0.9)", 2, {{L"Hunter", EVO_M_MATE_H, DASH_HUNTER}, {L"Preys", EVO_M_MATE_P, DASH_PREY}}, false, true},
     {L"Sexuell (%)", 2, {{L"Hunter", EVO_M_SEXUAL_H, DASH_HUNTER}, {L"Preys", EVO_M_SEXUAL_P, DASH_PREY}}, false, true},
     {L"Gen: Partner-Toleranz (2 = jeder, klein = waehlerisch)", 2, {{L"Hunter", EVO_M_TOL_H, DASH_HUNTER}, {L"Preys", EVO_M_TOL_P, DASH_PREY}}, false, true},
     {L"Hebb-Staerke", 2, {{L"Hunter", EVO_M_HEBB_H, DASH_HUNTER}, {L"Preys", EVO_M_HEBB_P, DASH_PREY}}, false, true},
