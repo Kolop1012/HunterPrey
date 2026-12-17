@@ -133,6 +133,9 @@ typedef struct evo_species_stats{
 typedef struct evo_world{
     sim_config cfg;                  // wie eingestellt (Eingaben, Automatisierung)
     sim_config eff;                  // womit die Welt rechnet: cfg mit den Drift-Faktoren, jeden Step neu
+    bool       is_composite;
+    int        quarter_index;        // -1 fuer die normale Welt, sonst 0..3
+    struct evo_world* quarter_worlds[4];
     int        max_agents;           // Geburten-Grenze (lebende Agenten)
     int        slots;                // Array-Groesse = max_agents + Reserve fuer Zuwanderer
     evo_agent* agents;
@@ -144,6 +147,7 @@ typedef struct evo_world{
     long long  step;
     long long  next_id;
     uint64_t   rng;
+    uint64_t   serial_rng;           // unabhaengiger Zustand fuer rand() je isolierter Welt
 
     // Gras
     int        grid;
@@ -206,6 +210,8 @@ typedef struct evo_world{
 evo_world* evo_create(const sim_config* cfg, unsigned seed);
 void       evo_destroy(evo_world* w);
 void       evo_step(evo_world* w);
+// Kombinierte, schreibgeschuetzte Momentaufnahme fuer Anzeige und Cluster; nur bei Bedarf aufrufen.
+void       evo_prepare_view(evo_world* w);
 // Epochenbeginn: Automatisierungen anwenden, bei evo_reset_epochs Welt neu aufsetzen.
 void       evo_epoch_begin(evo_world* w, int epoch);
 // Epochenende: Statistik ausrechnen, CSV-Zeile schreiben.

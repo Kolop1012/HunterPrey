@@ -1,4 +1,5 @@
 #include <math.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -295,22 +296,32 @@ static inline int scell_wrap(const evo_world* w, int g){ return pmod(g, w->sgrid
 
 // ===== Koerper: feste Abwaegungen =====
 
+static const evo_world* agent_world(const evo_world* w, const evo_agent* a){
+    if(!w->is_composite) return w;
+    double mid = w->cfg.border_length * 0.5;
+    int q = (a->pos[0] >= mid ? 1 : 0) + (a->pos[1] >= mid ? 2 : 0);
+    return w->quarter_worlds[q];
+}
+
 double evo_mass(const evo_agent* a){ return a->g.size; }
-double evo_radius(const evo_world* w, const evo_agent* a){ return w->eff.body_radius * sqrt(a->g.size); }
+double evo_radius(const evo_world* w, const evo_agent* a){ return agent_world(w, a)->eff.body_radius * sqrt(a->g.size); }
 static double base_speed(const evo_world* w, int species){ return species == EVO_HUNTER ? w->eff.max_speed_hunter : w->eff.max_speed_prey; }
 // Groesse: schneller (m^0.25), aber traeger (m^-0.25). Muskel: 0 = wendig, 1 = schnell.
 double evo_top_speed(const evo_world* w, const evo_agent* a){
+    w = agent_world(w, a);
     return base_speed(w, a->species) * (0.5 + (w->eff.evo_speed_range - 0.5) * a->g.muscle) * pow(a->g.size, 0.25);
 }
 double evo_agility(const evo_world* w, const evo_agent* a){
+    w = agent_world(w, a);
     double base = a->species == EVO_HUNTER ? w->eff.hunter_agility : w->eff.prey_agility;
     return clampd(base * (1.5 - a->g.muscle) * pow(a->g.size, -0.25), 0.001, 1.0);
 }
 double evo_sight(const evo_world* w, const evo_agent* a){
+    w = agent_world(w, a);
     double base = w->eff.sight_radius * (a->species == EVO_HUNTER ? w->eff.hunter_sight_factor : 1.0);
     return base * a->g.sight;
 }
-double evo_capacity(const evo_world* w, const evo_agent* a){ return w->eff.evo_capacity * a->g.size; }
+double evo_capacity(const evo_world* w, const evo_agent* a){ return agent_world(w, a)->eff.evo_capacity * a->g.size; }
 static int brain_neurons(const evo_agent* a){ return a->brain.L.hidden * a->brain.L.layers + a->brain.L.memory; }
 
 const char* evo_gene_names[EVO_GENES] = {"size", "muscle", "sight", "threshold", "invest", "fertility", "mutation", "sexual",
@@ -685,6 +696,7 @@ static void spawn_finish(evo_agent* a){
 // take: brain wird uebernommen (mit dem alten Netz des Platzes getauscht; der Aufrufer gibt es frei) statt kopiert.
 // take macht ausserdem spawn_finish nicht: das holt reproduce fuer alle Kinder parallel nach.
 static evo_agent* spawn_net(evo_world* w, int species, const evo_genome* g, neural_net* brain, bool take, double x, double y, double energy, int generation){
+    if(w->quarter_index >= 0 && w->alive_n[0] + w->alive_n[1] >= w->max_agents) return NULL;
     int i = free_slot(w);
     if(i < 0) return NULL;
     evo_agent* a = &w->agents[i];
@@ -712,7 +724,7 @@ static evo_agent* spawn_net(evo_world* w, int species, const evo_genome* g, neur
     a->mate_pending = false;
     a->invest_net = g->invest;
     a->generation = generation;
-    a->id = w->next_id++;
+    a->id = w->quarter_index >= 0 ? 4 * w->next_id++ + w->quarter_index : w->next_id++;
     a->rng = xs_next(&w->rng) | 1ull;
     if(brain != NULL && take){
         neural_net t = a->born; a->born = *brain; *brain = t;
@@ -865,7 +877,8 @@ static void place_initial(evo_world* w){
         for(int k = 0; k < n; k++){
             evo_genome g = default_genome(w, s, &w->rng);
             double L = w->eff.border_length;
-            spawn(w, s, &g, NULL, urand(&w->rng) * L, urand(&w->rng) * L, w->eff.evo_start_energy * w->eff.evo_capacity * g.size, 0);
+            evo_agent* a = spawn(w, s, &g, NULL, urand(&w->rng) * L, urand(&w->rng) * L, w->eff.evo_start_energy * w->eff.evo_capacity * g.size, 0);
+            if(a == NULL && w->quarter_index >= 0) break;
         }
     }
 }
@@ -907,9 +920,10 @@ static void capture_migration_scale(evo_world* w){
     w->migration_scale[3] = w->cfg.max_speed_hunter;
 }
 
-evo_world* evo_create(const sim_config* cfg, unsigned seed){
+static evo_world* evo_create_single(const sim_config* cfg, unsigned seed, int quarter){
     evo_world* w = calloc(1, sizeof(evo_world));
     if(w == NULL) return NULL;
+    w->quarter_index = quarter;
     w->cfg = *cfg;
     w->immigrant_energy[EVO_HUNTER] = cfg->evo_immigrant_energy;
     w->immigrant_energy[EVO_PREY] = cfg->evo_immigrant_energy;
@@ -918,6 +932,7 @@ evo_world* evo_create(const sim_config* cfg, unsigned seed){
     w->eff = *cfg;
     for(int k = 0; k < EVO_DRIFT_COUNT; k++) w->drift_f[k] = 1.0;
     w->rng = ((uint64_t)seed << 1) ^ 0xA5A5A5A55A5A5A5Aull;
+    w->serial_rng = ((uint64_t)seed << 1) ^ 0xC6BC279692B5CC83ull;
     w->noise_seed = (double)(seed % 100000u);
     w->max_agents = cfg->evo_max_agents;
     // Reserve, damit Zuwanderer auch in einer vollen Welt Platz finden (sonst kann eine Art aussterben)
@@ -964,8 +979,176 @@ evo_world* evo_create(const sim_config* cfg, unsigned seed){
     return w;
 }
 
+static int quarter_share(int total, int quarter){
+    return total / 4 + (quarter < total % 4 ? 1 : 0);
+}
+
+static void quarter_config(sim_config* dst, const sim_config* src, int q){
+    *dst = *src;
+    dst->evo_isolated_quarters = false;
+    dst->border_length = src->border_length * 0.5;
+    dst->evo_grid = (src->evo_grid + 1) / 2;
+    dst->evo_max_agents = quarter_share(src->evo_max_agents, q);
+    dst->evo_start_hunters = quarter_share(src->evo_start_hunters, q);
+    dst->evo_start_prey = quarter_share(src->evo_start_prey, q);
+    dst->evo_min_hunters = quarter_share(src->evo_min_hunters, q);
+    dst->evo_min_prey = quarter_share(src->evo_min_prey, q);
+    if(src->evo_quadrants){
+        dst->evo_grass_max = src->evo_q_grass_max[q];
+        dst->evo_grass_growth = src->evo_q_grass_growth[q];
+        dst->evo_grass_seed = src->evo_q_grass_seed[q];
+        dst->evo_noise_scale = src->evo_q_noise_scale[q];
+        dst->evo_speck_amount = src->evo_q_speck_amount[q];
+        dst->evo_fertile_threshold = src->evo_q_fertile_threshold[q];
+        dst->evo_grass_contrast = src->evo_q_grass_contrast[q];
+        dst->evo_shift_rate = src->evo_q_shift_rate[q];
+    }
+    dst->evo_quadrants = false;
+    dst->auto_count = 0;
+    for(int k = 0; k < src->auto_count; k++){
+        cfg_automation au = src->autos[k];
+        if(strcmp(au.key, "evo_min_hunters") == 0 || strcmp(au.key, "evo_min_prey") == 0) continue;
+        if(strncmp(au.key, "evo_q", 5) == 0 && au.key[5] >= '1' && au.key[5] <= '4' && au.key[6] == '_'){
+            if(!src->evo_quadrants || au.key[5] != '1' + q) continue;
+            char key[sizeof(au.key)];
+            snprintf(key, sizeof(key), "evo_%s", au.key + 7);
+            snprintf(au.key, sizeof(au.key), "%s", key);
+        } else if(src->evo_quadrants){
+            static const char* const grass_keys[] = {
+                "evo_grass_max", "evo_grass_growth", "evo_grass_seed", "evo_noise_scale",
+                "evo_speck_amount", "evo_fertile_threshold", "evo_grass_contrast", "evo_shift_rate"
+            };
+            bool ignored = false;
+            for(size_t j = 0; j < sizeof(grass_keys) / sizeof(grass_keys[0]); j++)
+                if(strcmp(au.key, grass_keys[j]) == 0) ignored = true;
+            if(ignored) continue;
+        }
+        dst->autos[dst->auto_count++] = au;
+    }
+}
+
+static void composite_metrics(evo_world* w){
+    w->grass_total = w->grass_limit = w->stagnation = w->stag_drift = w->easy = 0.0;
+    for(int k = 0; k < EVO_DRIFT_COUNT; k++) w->drift_f[k] = 0.0;
+    for(int s = 0; s < 2; s++){
+        evo_species_stats* st = &w->st[s];
+        st->alive = w->alive_n[s] = 0;
+        st->births = st->deaths_eaten = st->deaths_starved = st->deaths_age = st->immigrants = 0;
+        st->base_exposure = st->base_deaths = st->ema_exposure = st->ema_deaths = 0.0;
+        st->max_generation = 0;
+        w->stag_species[s] = w->stag_steps[s] = 0.0;
+        for(int k = 0; k < EVO_STAG_EVENTS; k++) w->stag_count[s][k] = 0;
+    }
+    for(int q = 0; q < 4; q++){
+        evo_world* c = w->quarter_worlds[q];
+        w->grass_total += c->grass_total;
+        w->grass_limit += c->grass_limit;
+        w->stagnation += c->stagnation * 0.25;
+        w->stag_drift += c->stag_drift * 0.25;
+        w->easy += c->easy * 0.25;
+        for(int k = 0; k < EVO_DRIFT_COUNT; k++) w->drift_f[k] += c->drift_f[k] * 0.25;
+        for(int s = 0; s < 2; s++){
+            evo_species_stats* st = &w->st[s];
+            const evo_species_stats* cs = &c->st[s];
+            st->alive += c->alive_n[s];
+            w->alive_n[s] += c->alive_n[s];
+            st->alive_q[q] = c->alive_n[s];
+            st->births += cs->births; st->deaths_eaten += cs->deaths_eaten;
+            st->deaths_starved += cs->deaths_starved; st->deaths_age += cs->deaths_age;
+            st->immigrants += cs->immigrants;
+            st->base_exposure += cs->base_exposure; st->base_deaths += cs->base_deaths;
+            st->ema_exposure += cs->ema_exposure; st->ema_deaths += cs->ema_deaths;
+            if(cs->max_generation > st->max_generation) st->max_generation = cs->max_generation;
+            w->stag_species[s] += c->stag_species[s] * 0.25;
+            w->stag_steps[s] += c->stag_steps[s] * 0.25;
+            for(int k = 0; k < EVO_STAG_EVENTS; k++) w->stag_count[s][k] += c->stag_count[s][k];
+        }
+    }
+    w->step = w->quarter_worlds[0]->step;
+    w->phase = w->quarter_worlds[0]->phase;
+}
+
+void evo_prepare_view(evo_world* w){
+    if(!w->is_composite) return;
+    int n = 0, G = w->grid, half = G / 2;
+    w->grass_ref = 0.0;
+    for(int q = 0; q < 4; q++){
+        const evo_world* c = w->quarter_worlds[q];
+        double x = (q & 1) ? w->cfg.border_length * 0.5 : 0.0;
+        double y = (q & 2) ? w->cfg.border_length * 0.5 : 0.0;
+        for(int i = 0; i < c->count; i++){
+            if(!c->agents[i].alive) continue;
+            w->agents[n] = c->agents[i];
+            w->agents[n].pos[0] += x;
+            w->agents[n].pos[1] += y;
+            memcpy(w->inputs + (size_t)n * EVO_INPUT, c->inputs + (size_t)i * EVO_INPUT, sizeof(float) * EVO_INPUT);
+            n++;
+        }
+        int ox = (q & 1) ? half : 0, oy = (q & 2) ? half : 0;
+        for(int cy = 0; cy < half; cy++){
+            for(int cx = 0; cx < half; cx++){
+                int dst = (oy + cy) * G + ox + cx, src = cy * half + cx;
+                w->grass[dst] = c->grass[src];
+                w->fertility[dst] = c->fertility[src];
+                w->cell_q[dst] = (unsigned char)q;
+            }
+        }
+        w->gq[q] = c->gq[0];
+        if(c->grass_ref > w->grass_ref) w->grass_ref = c->grass_ref;
+    }
+    if(w->grass_ref <= 1e-12) w->grass_ref = 1.0;
+    w->count = n;
+}
+
+evo_world* evo_create(const sim_config* cfg, unsigned seed){
+    if(!cfg->evo_isolated_quarters) return evo_create_single(cfg, seed, -1);
+    evo_world* w = calloc(1, sizeof(evo_world));
+    if(w == NULL) return NULL;
+    w->is_composite = true;
+    w->quarter_index = -1;
+    w->cfg = w->eff = *cfg;
+    w->max_agents = cfg->evo_max_agents;
+    for(int k = 0; k < cfg->auto_count; k++){
+        const cfg_param* p = cfg_param_find(cfg->autos[k].key);
+        w->auto_start[k] = p != NULL ? cfg_get(cfg, p) : 0.0;
+    }
+    for(int q = 0; q < 4; q++){
+        sim_config local;
+        quarter_config(&local, cfg, q);
+        w->quarter_worlds[q] = evo_create_single(&local, seed + 0x9E3779B9u * (unsigned)q, q);
+        if(w->quarter_worlds[q] == NULL || w->quarter_worlds[q]->slots > INT_MAX - w->slots){
+            evo_destroy(w);
+            return NULL;
+        }
+        w->slots += w->quarter_worlds[q]->slots;
+    }
+    int half = w->quarter_worlds[0]->grid;
+    if(half > INT_MAX / 2){ evo_destroy(w); return NULL; }
+    w->grid = half * 2;
+    size_t cells = (size_t)w->grid * (size_t)w->grid;
+    w->agents = calloc((size_t)w->slots, sizeof(evo_agent));
+    w->inputs = calloc((size_t)w->slots * EVO_INPUT, sizeof(float));
+    w->grass = calloc(cells, sizeof(double));
+    w->fertility = calloc(cells, sizeof(double));
+    w->cell_q = calloc(cells, 1);
+    if(!w->agents || !w->inputs || !w->grass || !w->fertility || !w->cell_q){
+        evo_destroy(w);
+        return NULL;
+    }
+    composite_metrics(w);
+    evo_prepare_view(w);
+    return w;
+}
+
 void evo_destroy(evo_world* w){
     if(w == NULL) return;
+    if(w->is_composite){
+        for(int q = 0; q < 4; q++) evo_destroy(w->quarter_worlds[q]);
+        if(w->log) fclose(w->log);
+        free(w->agents); free(w->inputs); free(w->grass); free(w->fertility); free(w->cell_q);
+        free(w);
+        return;
+    }
     if(w->agents){
         for(int i = 0; i < w->slots; i++){
             nn_f_free(&w->agents[i].brain);
@@ -1643,6 +1826,7 @@ static void immigrate(evo_world* w){
         int min = s == EVO_HUNTER ? w->eff.evo_min_hunters : w->eff.evo_min_prey;
         int alive = alive_count(w, s);
         while(alive < min){
+            if(w->quarter_index >= 0 && w->alive_n[0] + w->alive_n[1] >= w->max_agents) break;
             double L = w->eff.border_length;
             // Kopie eines Lebenden (mutiert), sonst zufaellig. Hatte die Art eine ganze Epoche lang keine Geburt,
             // sind die Lebenden offenbar unfruchtbar (z. B. Netze, die zu wenig investieren): dann kommen frische
@@ -1747,6 +1931,23 @@ static float* act_buffer(size_t n){
 // ===== Ein Step =====
 
 void evo_step(evo_world* w){
+    if(w->is_composite){
+        for(int q = 0; q < 4; q++){
+            evo_world* c = w->quarter_worlds[q];
+            srand((unsigned)xs_next(&c->serial_rng));
+            evo_step(c);
+        }
+        composite_metrics(w);
+        if(w->step % EVO_HIST_EVERY == 0){
+            if(w->hist_count == EVO_HIST_MAX){
+                for(int s = 0; s < 2; s++) memmove(w->hist_pop[s], w->hist_pop[s] + 1, sizeof(float) * (EVO_HIST_MAX - 1));
+                w->hist_count--;
+            }
+            for(int s = 0; s < 2; s++) w->hist_pop[s][w->hist_count] = (float)w->alive_n[s];
+            w->hist_count++;
+        }
+        return;
+    }
     if(w->cfg.evo_migration_balance && !w->migration_balance_on) capture_migration_scale(w);
     w->migration_balance_on = w->cfg.evo_migration_balance;
     const sim_config* c = &w->eff;
@@ -1941,6 +2142,25 @@ void evo_step(evo_world* w){
 // ===== Epochen, Statistik, Log =====
 
 void evo_epoch_begin(evo_world* w, int epoch){
+    if(w->is_composite){
+        for(int k = 0; k < w->cfg.auto_count; k++){
+            const cfg_automation* au = &w->cfg.autos[k];
+            const cfg_param* p = cfg_param_find(au->key);
+            if(!cfg_automatable(p) || au->bypass) continue;
+            if(w->cfg.evo_migration_balance && migration_balance_controls_parameter(au->key)) continue;
+            double v = clampd(cfg_automation_value(au, w->auto_start[k], epoch), p->min, p->max);
+            cfg_set(&w->cfg, p, p->type == CFG_T_INT ? floor(v + 0.5) : v);
+        }
+        w->eff = w->cfg;
+        for(int q = 0; q < 4; q++){
+            evo_world* c = w->quarter_worlds[q];
+            c->cfg.evo_min_hunters = quarter_share(w->cfg.evo_min_hunters, q);
+            c->cfg.evo_min_prey = quarter_share(w->cfg.evo_min_prey, q);
+            evo_epoch_begin(c, epoch);
+        }
+        composite_metrics(w);
+        return;
+    }
     for(int k = 0; k < w->cfg.auto_count; k++){
         const cfg_automation* au = &w->cfg.autos[k];
         const cfg_param* p = cfg_param_find(au->key);
@@ -1973,6 +2193,28 @@ void evo_epoch_begin(evo_world* w, int epoch){
 }
 
 void evo_update_stats(evo_world* w){
+    if(w->is_composite){
+        for(int q = 0; q < 4; q++) evo_update_stats(w->quarter_worlds[q]);
+        composite_metrics(w);
+        for(int s = 0; s < 2; s++){
+            evo_species_stats* st = &w->st[s];
+            memset(st->mean, 0, sizeof(st->mean));
+            st->mean_hidden = st->mean_memory = st->mean_layers = st->mean_energy = st->mean_age = 0.0;
+            st->mean_density = st->mean_speed = st->mate_share = st->mean_invest_net = 0.0;
+            for(int q = 0; q < 4; q++){
+                const evo_species_stats* cs = &w->quarter_worlds[q]->st[s];
+                double f = st->alive > 0 ? (double)cs->alive / st->alive : 0.0;
+                for(int k = 0; k < EVO_GENES; k++) st->mean[k] += cs->mean[k] * f;
+                st->mean_hidden += cs->mean_hidden * f; st->mean_memory += cs->mean_memory * f;
+                st->mean_layers += cs->mean_layers * f; st->mean_energy += cs->mean_energy * f;
+                st->mean_age += cs->mean_age * f; st->mean_density += cs->mean_density * f;
+                st->mean_speed += cs->mean_speed * f; st->mate_share += cs->mate_share * f;
+                st->mean_invest_net += cs->mean_invest_net * f;
+            }
+        }
+        evo_prepare_view(w);
+        return;
+    }
     for(int s = 0; s < 2; s++){
         evo_species_stats* st = &w->st[s];
         double sum[EVO_GENES] = {0};
@@ -2047,7 +2289,7 @@ void evo_epoch_end(evo_world* w, int epoch, double seconds){
     double grass = 0.0;
     for(int k = 0; k < w->grid * w->grid; k++) grass += w->grass[k];
     printf("Evo-Epoche %d | Step %lld | %s | Hunter %d (Geb. %lld, verhungert %lld) | Preys %d (Geb. %lld, gefressen %lld) | Ueberleben H %.0f / P %.0f (Basis %.0f / %.0f) | Groesse H %.2f P %.2f | sexuell H %.0f%% P %.0f%% | Gen. H %d P %d\n",
-           epoch, w->step, evo_phase_name(w->phase),
+           epoch, w->step, w->is_composite ? "vier Welten" : evo_phase_name(w->phase),
            w->st[0].alive, w->st[0].births, w->st[0].deaths_starved, w->st[1].alive, w->st[1].births, w->st[1].deaths_eaten,
            evo_survival(w, 0), evo_survival(w, 1), evo_baseline_survival(w, 0), evo_baseline_survival(w, 1),
            w->st[0].mean[0], w->st[1].mean[0], 100.0 * w->st[0].mean[7], 100.0 * w->st[1].mean[7],

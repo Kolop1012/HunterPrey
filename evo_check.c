@@ -67,12 +67,12 @@ static int verify_evolution_invariants(const evo_world* w, const sim_config* ini
     }
     for(int s = 0; s < 2; s++){
         int minimum = s == EVO_HUNTER ? w->eff.evo_min_hunters : w->eff.evo_min_prey;
-        if(w->alive_n[s] < minimum){
+        if(!w->is_composite && w->alive_n[s] < minimum){
             fprintf(stderr, "%s unter Mindestzahl: %d von %d\n", s == EVO_HUNTER ? "Hunter" : "Preys", w->alive_n[s], minimum);
             return 0;
         }
     }
-    if(initial_cfg->evo_migration_balance && immigrants > 0
+    if(!w->is_composite && initial_cfg->evo_migration_balance && immigrants > 0
        && w->cfg.max_speed_hunter == initial_cfg->max_speed_hunter
        && w->cfg.max_speed_prey == initial_cfg->max_speed_prey
        && w->cfg.evo_graze_efficiency == initial_cfg->evo_graze_efficiency
@@ -83,7 +83,7 @@ static int verify_evolution_invariants(const evo_world* w, const sim_config* ini
         fprintf(stderr, "Migration hat trotz Zuwanderern keine Balance angepasst\n");
         return 0;
     }
-    if(initial_cfg->evo_migration_balance && immigrants > 0
+    if(!w->is_composite && initial_cfg->evo_migration_balance && immigrants > 0
        && (initial_cfg->evo_world_drift || initial_cfg->evo_world_drift_all)){
         int drift_count = initial_cfg->evo_world_drift_all ? EVO_DRIFT_COUNT : EVO_DRIFT_BASIC;
         bool non_overlapping_drift = false;
@@ -103,7 +103,7 @@ static int verify_evolution_invariants(const evo_world* w, const sim_config* ini
             return 0;
         }
     }
-    for(int i = 0; i < initial_cfg->auto_count; i++){
+    for(int i = 0; !w->is_composite && i < initial_cfg->auto_count; i++){
         const cfg_automation* au = &initial_cfg->autos[i];
         const cfg_param* p = cfg_param_find(au->key);
         if(!cfg_automatable(p) || au->bypass) continue;
@@ -204,7 +204,7 @@ int main(int argc, char** argv){
         int hunter_births_before_epoch = w->st[EVO_HUNTER].births;
         for(int s = 0; s < w->cfg.evo_epoch_steps; s++){
             evo_step(w);
-            for(int i = 0; i < w->count; i++) agent_steps += w->agents[i].alive;
+            agent_steps += w->alive_n[0] + w->alive_n[1];
         }
         evo_epoch_end(w, e, omp_get_wtime() - te);
         if(hunter_birth_check && e > cfg.epochs / 2

@@ -345,7 +345,7 @@ void view_cluster_show(const evo_world* w, HWND owner){
     evo_cluster_compute(w, EVO_PREY, &cl_res[EVO_PREY]);
     evo_cluster_compute(w, EVO_HUNTER, &cl_res[EVO_HUNTER]);
     cl_border = w->cfg.border_length;
-    cl_quadrants = w->cfg.evo_quadrants;
+    cl_quadrants = w->cfg.evo_quadrants || w->is_composite;
     cl_step = w->step;
     cl_hover_species = cl_hover_cluster = -1;
     if(cl_window == NULL){

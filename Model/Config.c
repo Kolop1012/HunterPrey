@@ -143,6 +143,7 @@ static const cfg_param cfg_params[] = {
     CFG_IE(evo_epoch_steps,        "Evo: Steps je Epoche (Log)",      CFG_EPOCH,   10.0, CFG_NO_MAX, 2000),
     CFG_BE(evo_reset_epochs,       "Evo: Welt jede Epoche neu",       CFG_EPOCH,   0.0),
     CFG_BE(evo_wrap,               "Evo: Welt ohne Waende (Torus)",   CFG_EPOCH,   1.0),
+    CFG_BE(evo_isolated_quarters,  "Evo: Vier isolierte Viertelwelten", CFG_RESTART, 0.0),
     CFG_BE(evo_mate_output,        "Evo: Netz entscheidet Fortpflanzung", CFG_RESTART, 1.0),
     CFG_BE(evo_migration_balance,  "Evo: Migration verschiebt Balance",  CFG_LIVE,    0.0),
     CFG_BE(evo_genetic_mutation,   "Evo: Mutation & Lernen als Gene", CFG_RESTART, 0.0),
@@ -691,6 +692,7 @@ static const cfg_help_entry cfg_help[] = {
     {"evo_genetic_mutation", L"An: die acht Werte dieser Gruppe (Gewichts-Mutationen, Schrittweite, Verbindungs-Mutationen, Formmutation, Neuronen je Formmutation, Rauschen auf neue Neuronen, Hebb-Mutationsschritt, Hebb-Gewichtsgrenze) werden Gene. Die eingestellten Werte sind dann nur die Startwerte; jeder Agent erbt seine eigenen und sie mutieren bei jeder Geburt mit einem Faktor (log-normal, Staerke = Mutations-Gen). So kann die Evolution selbst herausfinden, wie stark sie mutiert und wie stark im Leben gelernt wird. Ein Startwert 0 wird dabei zu einem kleinen Mindestwert, damit sich das Gen ueberhaupt veraendern kann. Aus: die Werte gelten fest fuer alle (wie bisher)."},
     {"evo_invest_output", L"An: jedes Netz bekommt einen weiteren Ausgang \"Investition\". Er bestimmt, welchen Anteil seiner Energie ein Agent bei einer Geburt ans Kind gibt (-1 .. +1 wird zu 2 % .. 95 %, derselbe Bereich wie beim Gen). Das Gen \"Investition\" wird dann nicht mehr benutzt. So kann das Netz je nach Lage entscheiden, z. B. viel geben, wenn es satt ist, wenig, wenn Hunter nah sind. Die Mindest-Geburtsenergie gilt weiter: ist das Angebot zu klein, findet keine Geburt statt. Aus: das Gen entscheidet. Aendert die Netzform, gilt daher erst nach einem Neustart."},
     {"evo_wrap", L"An: keine Waende. Wer an einer Seite hinauslaeuft, kommt auf der gegenueberliegenden wieder herein (Torus); es gibt keine Ecken, in die Agenten gedraengt werden koennen. Gras, Sicht und Abstaende laufen ueber den Rand. Aus: feste Waende."},
+    {"evo_isolated_quarters", L"An: vier raeumlich und biologisch getrennte Viertelwelten. Der Torus gilt bei eingeschaltetem Torus-Schalter fuer jedes Viertel einzeln. Mindest- und Hoechstpopulation werden auf vier verteilt, auch die Reste; die harte Hoechstgrenze hat Vorrang. Migrations-Balance und Welt-Drift wirken lokal, die Cluster-Analyse umfasst alle Viertel. Aus: bisherige gemeinsame Welt. Aenderung erfordert Neustart."},
     {"evo_reset_epochs", L"An: Gras, Positionen und Energie werden jede Epoche neu gesetzt (Gene und Netze bleiben). Aus: eine durchlaufende Welt."},
     {"evo_start_prey", L"Anzahl zufaelliger Preys am Anfang."},
     {"evo_start_hunters", L"Anzahl zufaelliger Hunter am Anfang."},
@@ -833,7 +835,7 @@ static const cfg_group cfg_groups_rl[] = {
 
 static const cfg_group cfg_groups_evo[] = {
     {L"Ablauf", "evo_mode epochs evo_epoch_steps evo_reset_epochs render_start_epoch save_every_epochs"},
-    {L"Welt & Physik", "evo_wrap border_length dt body_radius eat_tolerance max_speed_hunter max_speed_prey evo_speed_range hunter_agility prey_agility sight_radius hunter_sight_factor"},
+    {L"Welt & Physik", "evo_wrap evo_isolated_quarters border_length dt body_radius eat_tolerance max_speed_hunter max_speed_prey evo_speed_range hunter_agility prey_agility sight_radius hunter_sight_factor"},
     {L"Gras", "evo_quadrants evo_grid evo_grass_max evo_grass_growth evo_grass_seed evo_noise_scale evo_noise_octaves evo_speck_amount evo_fertile_threshold evo_grass_contrast evo_grass_normalize evo_grass_cap evo_grass_cap_share evo_shift_rate evo_shift_diffusion"},
     {L"Quadrant 1 (oben links)", "evo_q1_grass_max evo_q1_grass_growth evo_q1_grass_seed evo_q1_noise_scale evo_q1_speck_amount evo_q1_fertile_threshold evo_q1_grass_contrast evo_q1_shift_rate"},
     {L"Quadrant 2 (oben rechts)", "evo_q2_grass_max evo_q2_grass_growth evo_q2_grass_seed evo_q2_noise_scale evo_q2_speck_amount evo_q2_fertile_threshold evo_q2_grass_contrast evo_q2_shift_rate"},

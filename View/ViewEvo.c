@@ -153,6 +153,7 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         ReleaseCapture();
         // Pause + Klick: naechsten lebenden Agenten unter dem Mauszeiger suchen und sein Gehirn zeigen
         if(click && evo_paused && evo_cur != NULL){
+            app_prepare_evo_view();
             const evo_world* w = evo_cur;
             double s = view_scale();
             double wx = view_x0() + (mx - WINDOW_PADDING) / s, wy = view_y0() + (my - WINDOW_PADDING) / s;
@@ -210,7 +211,10 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         if(wparam == VK_DOWN) evo_speed = evo_speed <= 0.0 ? 2000.0 : (evo_speed / 2.0 < 1.0 ? 1.0 : evo_speed / 2.0);
         if(wparam == VK_END) evo_speed = 0.0;
         if(wparam == VK_SPACE) evo_paused = !evo_paused;
-        if(wparam == 'G' && evo_cur != NULL) view_cluster_show(evo_cur, hwnd);
+        if(wparam == 'G' && evo_cur != NULL){
+            app_prepare_evo_view();
+            view_cluster_show(evo_cur, hwnd);
+        }
         if(wparam == VK_HOME){ view_zoom = 1.0; view_cx = view_cy = 0.5 * view_world; }
         if(evo_speed > 100000.0) evo_speed = 0.0;
         evo_dirty = true;
@@ -408,7 +412,7 @@ static void rs_agents(const evo_world* w){
     double scale = view_scale(), x0 = view_x0(), y0 = view_y0(), span = view_span();
     // wie die alte Ansicht: 1.3-fach, mindestens 5 px bei einer 1000er-Arena auf 800 px; die Mindestgroesse waechst
     // mit dem Zoom mit, damit eine Arena-Kante (bei Quadranten: Quadranten-Kante) auf ganzem Fenster aussieht wie frueher
-    double arena = w->cfg.evo_quadrants ? 0.5 * w->cfg.border_length : w->cfg.border_length;
+    double arena = (w->cfg.evo_quadrants || w->is_composite) ? 0.5 * w->cfg.border_length : w->cfg.border_length;
     double rmin = 5.0 * scale * arena / ARENA_SIZE;
     int n = w->count;
     if(rs_ag_cap < n){
@@ -517,11 +521,15 @@ static void draw_panel(HDC dc, const evo_world* w, int epoch){
     wchar_t t[256];
     put_text(dc, x, y, font_title, RGB(20, 60, 20), ALIGN_LEFT, L"Evolution (ohne Backprop)");
     y += 40;
-    swprintf(t, 256, L"Epoche %d  ·  Step %lld  ·  Phase: %hs%ls", epoch, w->step, evo_phase_name(w->phase),
-             w->phase == EVO_PHASE_RAMP ? L" " : L"");
+    if(w->is_composite)
+        swprintf(t, 256, L"Epoche %d  ·  Step %lld  ·  Phasen Q1-4: %hs / %hs / %hs / %hs", epoch, w->step,
+                 evo_phase_name(w->quarter_worlds[0]->phase), evo_phase_name(w->quarter_worlds[1]->phase),
+                 evo_phase_name(w->quarter_worlds[2]->phase), evo_phase_name(w->quarter_worlds[3]->phase));
+    else swprintf(t, 256, L"Epoche %d  ·  Step %lld  ·  Phase: %hs%ls", epoch, w->step, evo_phase_name(w->phase),
+                  w->phase == EVO_PHASE_RAMP ? L" " : L"");
     put_text(dc, x, y, font_text, RGB(30, 30, 30), ALIGN_LEFT, t);
     y += 24;
-    if(w->phase == EVO_PHASE_RAMP){
+    if(!w->is_composite && w->phase == EVO_PHASE_RAMP){
         swprintf(t, 256, L"Uebergang zu normal: %.0f %%", 100.0 * w->easy);
         put_text(dc, x, y, font_text, RGB(30, 30, 30), ALIGN_LEFT, t);
         y += 24;
@@ -535,7 +543,7 @@ static void draw_panel(HDC dc, const evo_world* w, int epoch){
     for(int s = 0; s < 2; s++){
         const evo_species_stats* st = &w->st[s];
         COLORREF col = s == EVO_HUNTER ? RGB(170, 30, 20) : RGB(30, 60, 170);
-        if(w->cfg.evo_quadrants)
+        if(w->cfg.evo_quadrants || w->is_composite)
             swprintf(t, 256, L"%ls: %d lebend (Q1 %d · Q2 %d · Q3 %d · Q4 %d)  ·  Generation bis %d", s == EVO_HUNTER ? L"Hunter" : L"Preys",
                      st->alive, st->alive_q[0], st->alive_q[1], st->alive_q[2], st->alive_q[3], st->max_generation);
         else
@@ -547,7 +555,9 @@ static void draw_panel(HDC dc, const evo_world* w, int epoch){
         put_text(dc, x, y, font_small, RGB(50, 50, 50), ALIGN_LEFT, t);
         y += 20;
         double base = evo_baseline_survival(w, s);
-        if(w->phase == EVO_PHASE_BASELINE) swprintf(t, 256, L"Ueberlebensdauer %.0f Steps (Basislinie wird gemessen)", evo_survival(w, s));
+        if(w->is_composite) swprintf(t, 256, L"Ueberlebensdauer gesamt %.0f Steps  ·  Basislinien gesamt %.0f",
+                                     evo_survival(w, s), base);
+        else if(w->phase == EVO_PHASE_BASELINE) swprintf(t, 256, L"Ueberlebensdauer %.0f Steps (Basislinie wird gemessen)", evo_survival(w, s));
         else swprintf(t, 256, L"Ueberlebensdauer %.0f Steps  ·  Basislinie %.0f  ·  Ziel leicht->normal %.0f",
                       evo_survival(w, s), base, base * w->cfg.evo_easy_target);
         put_text(dc, x, y, font_small, RGB(50, 50, 50), ALIGN_LEFT, t);
@@ -597,7 +607,8 @@ static void draw_panel(HDC dc, const evo_world* w, int epoch){
             L"Bewegung", L"Lenken", L"Sicht", L"Neuron", L"Verbindung", L"Grasen", L"Gras->Energie", L"Beute->Energie",
             L"Koerperwert", L"Hoechstalter", L"Geburtsverlust", L"Beutegroesse"};
         y -= 8;
-        put_text(dc, x, y, font_bold, RGB(110, 60, 0), ALIGN_LEFT, L"Welt-Drift durch Zuwanderung (x eingestellter Wert)");
+        put_text(dc, x, y, font_bold, RGB(110, 60, 0), ALIGN_LEFT,
+                 w->is_composite ? L"Welt-Drift: Mittelwert der Viertel (x eingestellter Wert)" : L"Welt-Drift durch Zuwanderung (x eingestellter Wert)");
         y += 22;
         for(int k = 0; k < EVO_DRIFT_BASIC; ){
             int len = 0;
@@ -654,7 +665,7 @@ static void draw_world(const evo_world* w, int epoch){
     SelectObject(dc, op);
     SelectObject(dc, ob);
     DeleteObject(border);
-    if(w->cfg.evo_quadrants){
+    if(w->cfg.evo_quadrants || w->is_composite){
         // Quadrantengrenzen (in Weltkoordinaten, folgen Zoom und Ausschnitt)
         double s = view_scale(), half = 0.5 * w->cfg.border_length;
         int mx = WINDOW_PADDING + (int)lround((half - view_x0()) * s);
@@ -708,15 +719,19 @@ void view_evo_frame(const evo_world* w, int epoch){
     double gap = 3.0 * draw_cost > 1.0 / EVO_FRAME_RATE ? 3.0 * draw_cost : 1.0 / EVO_FRAME_RATE;
     if(evo_dirty || now - last_draw >= gap){
         double t0 = now_seconds();
+        app_prepare_evo_view();
         draw_world(w, epoch);
         last_draw = now_seconds();
         draw_cost = last_draw - t0;
         evo_dirty = false;
     }
-    if(evo_paused && app.render_running) view_cluster_show(w, evo_window);   // jede Pause: Cluster neu rechnen
+    if(evo_paused && app.render_running){
+        app_prepare_evo_view();
+        view_cluster_show(w, evo_window);   // jede Pause: Cluster neu rechnen
+    }
     while(evo_paused && app.render_running){
         process_window_messages();
-        if(evo_dirty){ draw_world(w, epoch); evo_dirty = false; view_brain_update(w, true); }
+        if(evo_dirty){ app_prepare_evo_view(); draw_world(w, epoch); evo_dirty = false; view_brain_update(w, true); }
         Sleep(15);
     }
     if(evo_speed > 0.0){

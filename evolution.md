@@ -22,10 +22,23 @@ nicht in Ecken haengen. Bei sehr grossen Schritten werden mehrere Wandkontakte i
 "Quadrant 1..4" im Startfenster: Energie je Zelle, Wachstum, Aussaat, Fleckenzahl, Sprenkel, Fruchtbarkeits-Schwelle,
 Kontrast, Wanderung). Q1 oben links, Q2 oben rechts, Q3 unten links, Q4 unten rechts. Die allgemeinen Gras-Werte
 gelten dann nicht; Oktaven, Normierung und Glaettung bleiben gemeinsam. Normiert wird je Quadrant (die staerkste
-Stelle eines Quadranten hat dessen volle Gras-Energie). Die Grenzen sind harte Lebensraum-Grenzen; ohne Waende
-grenzt jeder Quadrant ueber den Rand auch an die anderen. Die Gras-Sinne der Agenten sind auf die groesste
+Stelle eines Quadranten hat dessen volle Gras-Energie). Die Grenzen sind harte Lebensraum-Grenzen; ohne isolierte
+Viertelwelten und ohne Waende grenzt jeder Quadrant ueber den Rand auch an die anderen. Die Gras-Sinne der Agenten sind auf die groesste
 Gras-Energie aller Quadranten normiert, damit "viel Gras" ueberall dasselbe bedeutet. Fenster: gestrichelte
 Grenzen und die Lebenden je Quadrant; Log: Spalten `prey_q1..q4`, `hunter_q1..q4`.
+
+## Isolierte Viertelwelten
+
+`evo_isolated_quarters` (unter "Welt & Physik", Standard aus, Neustart erforderlich) teilt die Welt in vier
+raeumlich und biologisch unabhaengige Viertelwelten. Agenten und ihre biologischen Wechselwirkungen bleiben im
+jeweiligen Viertel; bei eingeschaltetem `evo_wrap` gilt der Torus fuer jedes Viertel einzeln, sonst gelten dort
+feste Waende. Der Schalter ist unabhaengig von `evo_quadrants` fuer die Gras-Physik.
+Die Mindestpopulationen und die harte maximale Gesamtpopulation werden auf die vier Viertel verteilt; Reste
+werden in Reihenfolge Q1 bis Q4 verteilt. Uebersteigen die Mindestpopulationen die verfuegbare Hoechstzahl, hat die harte
+Hoechstgrenze Vorrang. Migrations-Balance und Welt-Drift wirken lokal je Viertel, die Cluster-Analyse umfasst
+weiterhin alle vier Welten gemeinsam. Bei ungeradem `evo_grid` wird das kombinierte Grasraster auf die naechste
+gerade Zahl erweitert. Der CSV-Phasenwert steht fuer Q1, Driftfaktoren fuer das Mittel der vier Viertel.
+Ist der Schalter aus, bleibt das bisherige Verhalten erhalten.
 
 ## Energie: die einzige Waehrung
 

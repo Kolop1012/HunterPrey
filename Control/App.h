@@ -31,6 +31,9 @@ extern app_state app;
 // Hotkeys + Fenster-Nachrichten; aus dem Step-Loop heraus aufgerufen.
 void app_pump_input(void);
 
+// Aktualisiert den kombinierten Evolutions-Snapshot nur nach einer Aenderung der Welt.
+void app_prepare_evo_view(void);
+
 // Aus dem param_adjust_view: pending_cfg wurde von der View befuellt.
 // LIVE-Parameter wirken sofort, EPOCH-Parameter beim naechsten Epochenbeginn,
 // RESTART-Parameter (Netzform) nach Rueckfrage mit vollem Reset.

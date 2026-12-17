@@ -354,16 +354,22 @@ static void draw_chart_grid(HDC hdc, int width, int height, int charts_top, cons
 static void paint_evo_dashboard(HDC hdc, int width, int height){
     const int margin = 16, gap = 12;
     wchar_t text[256];
+    app_prepare_evo_view();
     const evo_world* w = app.evo;
     put_text(hdc, margin, 12, font_title, DASH_TEXT, ALIGN_LEFT, L"HunterPrey Evolution");
     draw_live_cluster_button(hdc, margin + text_width(hdc, font_title, L"HunterPrey Evolution") + 24, 12);
-    swprintf(text, 256, L"Step %lld  \u00b7  Phase: %hs  \u00b7  %d Preys, %d Hunter  \u00b7  Generation bis %d (Preys) / %d (Hunter)",
-             w->step, evo_phase_name(w->phase), w->st[EVO_PREY].alive, w->st[EVO_HUNTER].alive,
-             w->st[EVO_PREY].max_generation, w->st[EVO_HUNTER].max_generation);
+    if(w->is_composite)
+        swprintf(text, 256, L"Step %lld  \u00b7  Phasen Q1-4: %hs / %hs / %hs / %hs  \u00b7  %d Preys, %d Hunter",
+                 w->step, evo_phase_name(w->quarter_worlds[0]->phase), evo_phase_name(w->quarter_worlds[1]->phase),
+                 evo_phase_name(w->quarter_worlds[2]->phase), evo_phase_name(w->quarter_worlds[3]->phase),
+                 w->st[EVO_PREY].alive, w->st[EVO_HUNTER].alive);
+    else swprintf(text, 256, L"Step %lld  \u00b7  Phase: %hs  \u00b7  %d Preys, %d Hunter  \u00b7  Generation bis %d (Preys) / %d (Hunter)",
+                  w->step, evo_phase_name(w->phase), w->st[EVO_PREY].alive, w->st[EVO_HUNTER].alive,
+                  w->st[EVO_PREY].max_generation, w->st[EVO_HUNTER].max_generation);
     put_text(hdc, margin, 42, font_text, DASH_TEXT_DIM, ALIGN_LEFT, text);
     int pill_right = width - margin;
     pill_right = draw_pill(hdc, pill_right, 14, dashboard_rendering ? L"Rendering" : L"Fast Training", dashboard_rendering ? DASH_STEPS : DASH_PREY);
-    if(w->phase != EVO_PHASE_NORMAL) pill_right = draw_pill(hdc, pill_right, 14, w->phase == EVO_PHASE_RAMP ? L"Uebergang" : L"leichter Start", DASH_RECORD);
+    if(!w->is_composite && w->phase != EVO_PHASE_NORMAL) pill_right = draw_pill(hdc, pill_right, 14, w->phase == EVO_PHASE_RAMP ? L"Uebergang" : L"leichter Start", DASH_RECORD);
     put_text(hdc, width - margin, 44, font_small, DASH_TEXT_DIM, ALIGN_RIGHT, L"V: Rendering an/aus");
 
     static const struct { const wchar_t* label; int metric; COLORREF color; } cards[] = {

@@ -15,6 +15,14 @@
 
 app_state app;
 
+static bool evo_view_stale = true;
+
+void app_prepare_evo_view(void){
+    if(app.evo == NULL || !evo_view_stale) return;
+    evo_prepare_view(app.evo);
+    evo_view_stale = false;
+}
+
 static void toggle_render_mode(void){
     app.force_render = !app.force_render;
     if(app.force_render){
@@ -136,12 +144,17 @@ void app_run_evo(void){
     for(int e = 1; e <= w->cfg.epochs; e++){
         double t0 = omp_get_wtime();
         evo_epoch_begin(w, e);
+        evo_view_stale = true;
         if(e == w->cfg.render_start_epoch) app.evo_render = true;
         bool rendered = false;
         for(int s = 0; s < w->cfg.evo_epoch_steps; s++){
             evo_step(w);
+            evo_view_stale = true;
             if(app.evo_render && app.render_running){
-                if(s % 50 == 0) evo_update_stats(w);   // Kennzahlen fuer die Anzeige
+                if(s % 50 == 0){
+                    evo_update_stats(w);   // Kennzahlen fuer die Anzeige
+                    evo_view_stale = false;
+                }
                 view_evo_frame(w, e);
                 rendered = true;
                 if(s % 16 == 0) app_pump_input();
@@ -150,6 +163,8 @@ void app_run_evo(void){
             }
         }
         evo_epoch_end(w, e, omp_get_wtime() - t0);
+        evo_view_stale = true;
+        app_prepare_evo_view();
         if(app.evo_live_cluster) view_cluster_show(w, NULL);   // Live-Cluster: neu rechnen, Fenster auffrischen
         dashboard_record_evo_epoch(w, e, omp_get_wtime() - t0, rendered);
         view_dashboard_repaint();

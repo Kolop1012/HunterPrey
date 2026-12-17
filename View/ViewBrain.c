@@ -674,6 +674,7 @@ void view_brain_update(const evo_world* w, bool force){
     double now = now_seconds();
     if(!force && now - last_refresh < BRAIN_REFRESH) return;
     last_refresh = now;
+    app_prepare_evo_view();
     for(int k = 0; k < BRAIN_MAX; k++){
         brain_view* v = &views[k];
         if(!v->hwnd || !v->alive) continue;
