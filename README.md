@@ -31,7 +31,7 @@ The `everything_mode` switch in the startup window gives each net input for *all
 
 ## Agent Arena window
 
-Keys: V toggles rendering / fast training, Enter skips the epoch. Clicking an agent selects it and opens the AgentPOV panel on the right: it shows what the agent currently perceives — its sight circle, the arena borders within it, and the up to 5 neighbours the network receives as black dots connected by lines — plus two arrows for the wish velocity the network outputs and the actual velocity. Clicking empty space deselects.
+Keys: V toggles rendering / fast training, Enter skips the epoch. Drag the marked lower-right arena corner to resize the square view; the side panel moves with it. Clicking an agent selects it and opens the AgentPOV panel on the right: it shows what the agent currently perceives — its sight circle, the arena borders within it, and the up to 5 neighbours the network receives as black dots connected by lines — plus two arrows for the wish velocity the network outputs and the actual velocity. Clicking empty space deselects.
 
 The slider right of the arena sets the playback speed from 0.05x to 100x (1x = 100 simulation steps per second, logarithmic, drag with the left mouse button). It only paces the display, the simulation itself is unchanged; above what the CPU can compute the simulation simply runs at full speed, drawing at most 60 frames per second.
 

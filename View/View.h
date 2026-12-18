@@ -61,6 +61,19 @@ bool register_window_class(const wchar_t* class_name, WNDPROC proc);
 void process_window_messages(void);
 void view_pump_events(void);   // Nachrichten pumpen + Dashboard-Repaint-Takt
 
+typedef struct arena_resize{
+    int size, preferred, drag_size, drag_x, drag_y;
+    bool dragging;
+} arena_resize;
+
+#define ARENA_RESIZE_INIT {ARENA_SIZE, ARENA_SIZE, 0, 0, 0, false}
+void arena_resize_fit(arena_resize* r, int width, int height, int panel_width);
+bool arena_resize_hit(const arena_resize* r, int x, int y);
+bool arena_resize_begin(arena_resize* r, int x, int y);
+void arena_resize_move(arena_resize* r, int x, int y, int width, int height, int panel_width);
+void arena_resize_draw(HDC dc, const arena_resize* r);
+void arena_resize_min_track(HWND hwnd, MINMAXINFO* info, int panel_width);
+
 // ===== Arena-Fenster =====
 // Ein Frame pro Simulationsschritt (mit interner Wiedergabe-Bremsung).
 void view_arena_frame(arena* a, int epoch, int step);

@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdbool.h>
 #include <math.h>
 #include <string.h>
@@ -70,6 +71,58 @@ void draw_line(HDC hdc, int x1, int y1, int x2, int y2, COLORREF color){
     LineTo(hdc, x2, y2);
     SelectObject(hdc, old_pen);
     DeleteObject(pen);
+}
+
+void arena_resize_fit(arena_resize* r, int width, int height, int panel_width){
+    int max_width = width - WINDOW_PADDING - panel_width;
+    int max_height = height - WINDOW_PADDING - 12;
+    int limit = max_width < max_height ? max_width : max_height;
+    if(limit < 1) limit = 1;
+    int minimum = limit < 180 ? limit : 180;
+    r->size = r->preferred < minimum ? minimum : r->preferred;
+    if(r->size > limit) r->size = limit;
+}
+
+bool arena_resize_hit(const arena_resize* r, int x, int y){
+    int corner = WINDOW_PADDING + r->size;
+    return x >= corner - 18 && x <= corner + 8 && y >= corner - 18 && y <= corner + 8;
+}
+
+bool arena_resize_begin(arena_resize* r, int x, int y){
+    if(!arena_resize_hit(r, x, y)) return false;
+    r->dragging = true;
+    r->drag_size = r->size;
+    r->drag_x = x;
+    r->drag_y = y;
+    return true;
+}
+
+void arena_resize_move(arena_resize* r, int x, int y, int width, int height, int panel_width){
+    int dx = x - r->drag_x, dy = y - r->drag_y;
+    int delta = abs(dx) >= abs(dy) ? dx : dy;
+    r->preferred = r->drag_size + delta;
+    arena_resize_fit(r, width, height, panel_width);
+    r->preferred = r->size;
+}
+
+void arena_resize_draw(HDC dc, const arena_resize* r){
+    int c = WINDOW_PADDING + r->size;
+    RECT box = {c - 18, c - 18, c + 1, c + 1};
+    HBRUSH bg = CreateSolidBrush(RGB(245, 245, 245));
+    FillRect(dc, &box, bg);
+    DeleteObject(bg);
+    draw_line(dc, c - 14, c - 3, c - 3, c - 14, RGB(40, 40, 40));
+    draw_line(dc, c - 9, c - 3, c - 3, c - 9, RGB(40, 40, 40));
+    draw_line(dc, c - 4, c - 3, c - 3, c - 4, RGB(40, 40, 40));
+    put_text(dc, c - 22, c - 20, font_small, RGB(30, 30, 30), ALIGN_RIGHT, L"Groesse ziehen");
+}
+
+void arena_resize_min_track(HWND hwnd, MINMAXINFO* info, int panel_width){
+    RECT r = {0, 0, WINDOW_PADDING + 180 + panel_width, 320};
+    AdjustWindowRectEx(&r, (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE), FALSE,
+                       (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+    info->ptMinTrackSize.x = r.right - r.left;
+    info->ptMinTrackSize.y = r.bottom - r.top;
 }
 
 COLORREF blend_color(COLORREF a, COLORREF b, double amount){

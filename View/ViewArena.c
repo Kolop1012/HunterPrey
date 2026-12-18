@@ -15,6 +15,9 @@ static bool slider_dragging = false;
 static bool arena_dirty = false;
 static int last_draw_epoch = 0;
 static int last_draw_step = 0;
+static arena_resize arena_view = ARENA_RESIZE_INIT;
+static int pov_size = 640;
+#define ARENA_PANEL_WIDTH 720
 
 // Wiedergabe-Geschwindigkeit der Arena: 1x = SPEED_STEPS_PER_SECOND Simulationsschritte pro Sekunde. Der Regler
 // (logarithmisch, SPEED_LOG_MIN..SPEED_LOG_MAX als Zehnerpotenz) bremst nur die Darstellung; die Simulation selbst
@@ -22,7 +25,7 @@ static int last_draw_step = 0;
 #define SPEED_STEPS_PER_SECOND 100.0
 #define SPEED_LOG_MIN -1.3
 #define SPEED_LOG_MAX 2.0
-#define SLIDER_X0 (WINDOW_PADDING + ARENA_SIZE + 50)
+#define SLIDER_X0 (WINDOW_PADDING + arena_view.size + 50)
 #define SLIDER_X1 (SLIDER_X0 + 400)
 #define SLIDER_Y 130
 #define MAX_FRAME_RATE 60.0
@@ -31,7 +34,7 @@ static int last_draw_step = 0;
 // seine wahrgenommenen Nachbarn und seine Wunschrichtung.
 #define POV_X0 SLIDER_X0
 #define POV_Y0 190
-#define POV_SIZE 640
+#define POV_SIZE pov_size
 
 static double view_speed = 1.0;
 
@@ -72,7 +75,7 @@ static COLORREF agent_color(const arena* a, int i){
 }
 
 static int world_to_screen(const arena* a, double value){
-    return WINDOW_PADDING + (int)((value / a->cfg.border_length) * (double)ARENA_SIZE);
+    return WINDOW_PADDING + (int)((value / a->cfg.border_length) * (double)arena_view.size);
 }
 
 // Gelaende (Hoehenkarte in Grautoenen, Hoehlen dunkelbraun) als Bild, neu nur bei neuem Gelaende.
@@ -117,7 +120,9 @@ static void draw_terrain(HDC hdc, const arena* a){
     }
     HDC mem = CreateCompatibleDC(hdc);
     HGDIOBJ old = SelectObject(mem, terrain_bitmap);
-    BitBlt(hdc, WINDOW_PADDING, WINDOW_PADDING, ARENA_SIZE, ARENA_SIZE, mem, 0, 0, SRCCOPY);
+    SetStretchBltMode(hdc, COLORONCOLOR);
+    StretchBlt(hdc, WINDOW_PADDING, WINDOW_PADDING, arena_view.size, arena_view.size,
+               mem, 0, 0, ARENA_SIZE, ARENA_SIZE, SRCCOPY);
     SelectObject(mem, old);
     DeleteDC(mem);
 }
@@ -299,7 +304,7 @@ static void draw_arena(arena* a, int epoch, int step){
     HPEN border_pen = CreatePen(PS_SOLID, 3, RGB(0, 0, 0));
     HGDIOBJ old_pen = SelectObject(hdc, border_pen);
     HGDIOBJ old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-    Rectangle(hdc, WINDOW_PADDING, WINDOW_PADDING, WINDOW_PADDING + ARENA_SIZE, WINDOW_PADDING + ARENA_SIZE);
+    Rectangle(hdc, WINDOW_PADDING, WINDOW_PADDING, WINDOW_PADDING + arena_view.size, WINDOW_PADDING + arena_view.size);
     SelectObject(hdc, old_brush);
     SelectObject(hdc, old_pen);
     DeleteObject(border_pen);
@@ -315,7 +320,7 @@ static void draw_arena(arena* a, int epoch, int step){
 
         int x = world_to_screen(a, a->agents[i].pos[0]);
         int y = world_to_screen(a, a->agents[i].pos[1]);
-        int r = (int)((a->cfg.body_radius / a->cfg.border_length) * (double)ARENA_SIZE);
+        int r = (int)((a->cfg.body_radius / a->cfg.border_length) * (double)arena_view.size);
         if(r < 4) r = 4;
 
         Ellipse(hdc, x - r, y - r, x + r, y + r);
@@ -354,6 +359,7 @@ static void draw_arena(arena* a, int epoch, int step){
     TextOutA(hdc, 10, 10, info, (int)strlen(info));
     if(app.selected_agent >= 0) draw_agent_pov(hdc, a);
     draw_speed_slider(hdc);
+    arena_resize_draw(hdc, &arena_view);
 
     ReleaseDC(render_window, hdc);
 }
@@ -370,6 +376,31 @@ static LRESULT CALLBACK arena_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
         return 0;
     }
     if(msg == WM_ERASEBKGND) return 1;
+    if(msg == WM_GETMINMAXINFO){
+        arena_resize_min_track(hwnd, (MINMAXINFO*)lparam, ARENA_PANEL_WIDTH);
+        return 0;
+    }
+    if(msg == WM_SIZE){
+        if(wparam != SIZE_MINIMIZED){
+            RECT r;
+            GetClientRect(hwnd, &r);
+            arena_resize_fit(&arena_view, r.right, r.bottom, ARENA_PANEL_WIDTH);
+            pov_size = r.bottom - POV_Y0 - 40;
+            if(pov_size > 640) pov_size = 640;
+            if(pov_size < 40) pov_size = 40;
+            arena_dirty = true;
+        }
+        return 0;
+    }
+    if(msg == WM_SETCURSOR && LOWORD(lparam) == HTCLIENT){
+        POINT p;
+        GetCursorPos(&p);
+        ScreenToClient(hwnd, &p);
+        if(arena_view.dragging || arena_resize_hit(&arena_view, p.x, p.y)){
+            SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_SIZENWSE));
+            return TRUE;
+        }
+    }
     if(msg == WM_PAINT){
         PAINTSTRUCT ps;
         BeginPaint(hwnd, &ps);
@@ -378,12 +409,21 @@ static LRESULT CALLBACK arena_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
         return 0;
     }
     if(msg == WM_MOUSEMOVE){
-        if(slider_dragging) slider_set_from_x((int)(short)LOWORD(lparam));
+        if(arena_view.dragging){
+            RECT r;
+            GetClientRect(hwnd, &r);
+            arena_resize_move(&arena_view, (short)LOWORD(lparam), (short)HIWORD(lparam), r.right, r.bottom, ARENA_PANEL_WIDTH);
+            arena_dirty = true;
+        } else if(slider_dragging) slider_set_from_x((int)(short)LOWORD(lparam));
         return 0;
     }
     if(msg == WM_LBUTTONDOWN){
         int mx = (int)(short)LOWORD(lparam);
         int my = (int)(short)HIWORD(lparam);
+        if(arena_resize_begin(&arena_view, mx, my)){
+            SetCapture(hwnd);
+            return 0;
+        }
         if(slider_hit(mx, my)){
             slider_dragging = true;
             SetCapture(hwnd);
@@ -392,10 +432,10 @@ static LRESULT CALLBACK arena_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
         }
         // Klick in die Arena waehlt den naechsten Agenten fuer die AgentPOV-Ansicht.
         arena* a = app.a;
-        if(a != NULL && mx >= WINDOW_PADDING && mx <= WINDOW_PADDING + ARENA_SIZE
-           && my >= WINDOW_PADDING && my <= WINDOW_PADDING + ARENA_SIZE){
-            double wx = ((double)(mx - WINDOW_PADDING) / (double)ARENA_SIZE) * a->cfg.border_length;
-            double wy = ((double)(my - WINDOW_PADDING) / (double)ARENA_SIZE) * a->cfg.border_length;
+        if(a != NULL && mx >= WINDOW_PADDING && mx <= WINDOW_PADDING + arena_view.size
+           && my >= WINDOW_PADDING && my <= WINDOW_PADDING + arena_view.size){
+            double wx = ((double)(mx - WINDOW_PADDING) / (double)arena_view.size) * a->cfg.border_length;
+            double wy = ((double)(my - WINDOW_PADDING) / (double)arena_view.size) * a->cfg.border_length;
             double best = a->cfg.border_length * 0.04; // Klickradius ~3% der Arena
             int pick = -1;
             for(int i = 0; i < a->count_agents; i++){
@@ -412,10 +452,16 @@ static LRESULT CALLBACK arena_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
         return 0;
     }
     if(msg == WM_LBUTTONUP){
-        if(slider_dragging){
+        if(arena_view.dragging || slider_dragging){
+            arena_view.dragging = false;
             slider_dragging = false;
             ReleaseCapture();
         }
+        return 0;
+    }
+    if(msg == WM_CAPTURECHANGED){
+        arena_view.dragging = false;
+        slider_dragging = false;
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wparam, lparam);

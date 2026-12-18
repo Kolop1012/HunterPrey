@@ -360,7 +360,10 @@ Rechenzeit hier etwa 11 s je 2000 Steps (2 Kerne).
 ### Fenster: Zoom
 Der angezeigte Koerperradius ist der physische Radius plus 10 %, unabhaengig von Zoom und Weltgroesse.
 Unter einem Pixel grosse Koerper erscheinen mindestens als einzelner Pixel. Mausrad = Zoom um den Mauszeiger
-(1x bis 32x), Ziehen = Ausschnitt verschieben, Pos1 = ganze Welt. Die Grasfarbe wird je Quadrant skaliert.
+(1x bis 32x), Ziehen = Ausschnitt verschieben, Pos1 = ganze Welt. Die markierte Ecke rechts unten zieht die
+quadratische Arena groesser oder kleiner; die Seitentafel rueckt mit. Die Arena passt sich auch ans Fenster an.
+Bei wenig Fensterhoehe scrollt das Mausrad ueber der Seitentafel deren Inhalt.
+Das Bild wird intern mit fester Aufloesung gerastert und fuer die Anzeige skaliert. Die Grasfarbe wird je Quadrant skaliert.
 
 `presets/VierWeideland.cfg`: Kontroll-Preset, alle vier Quadranten = Weideland.
 

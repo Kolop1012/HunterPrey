@@ -22,8 +22,12 @@ static bool evo_paused = false;
 static bool evo_dirty = true;
 static unsigned* grass_pixels = NULL;
 static int grass_pixels_n = 0;
+static arena_resize evo_arena = ARENA_RESIZE_INIT;
+static int evo_panel_scroll = 0;
+static int evo_panel_bottom = 0;
 
-#define EVO_PANEL_X (WINDOW_PADDING + ARENA_SIZE + 40)
+#define EVO_PANEL_WIDTH 780
+#define EVO_PANEL_X (WINDOW_PADDING + evo_arena.size + 40)
 #define EVO_RADIUS_SCALE 1.1
 
 // Ausschnitt: zoom 1 = ganze Welt; Mausrad zoomt um den Mauszeiger, Ziehen verschiebt, Pos1 = ganze Welt.
@@ -39,6 +43,7 @@ static double view_drag_cx, view_drag_cy;
 
 static double view_span(void){ return view_world / view_zoom; }
 static double view_scale(void){ return (double)ARENA_SIZE / view_span(); }
+static double view_screen_scale(void){ return (double)evo_arena.size / view_span(); }
 static void view_clamp(void){
     double half = 0.5 * view_span();
     if(view_cx < half) view_cx = half;
@@ -49,7 +54,22 @@ static void view_clamp(void){
 static double view_x0(void){ return view_cx - 0.5 * view_span(); }
 static double view_y0(void){ return view_cy - 0.5 * view_span(); }
 static bool in_arena(int x, int y){
-    return x >= WINDOW_PADDING && x < WINDOW_PADDING + ARENA_SIZE && y >= WINDOW_PADDING && y < WINDOW_PADDING + ARENA_SIZE;
+    return x >= WINDOW_PADDING && x < WINDOW_PADDING + evo_arena.size && y >= WINDOW_PADDING && y < WINDOW_PADDING + evo_arena.size;
+}
+static int evo_pick(const evo_world* w, int mx, int my){
+    double s = view_screen_scale();
+    double wx = view_x0() + (mx - WINDOW_PADDING) / s, wy = view_y0() + (my - WINDOW_PADDING) / s;
+    int best = -1;
+    double bd = 1e30;
+    for(int i = 0; i < w->count; i++){
+        const evo_agent* a = &w->agents[i];
+        if(!a->alive) continue;
+        double dx = a->pos[0] - wx, dy = a->pos[1] - wy;
+        double d = sqrt(dx * dx + dy * dy) * s;
+        double reach = evo_radius(w, a) * s * EVO_RADIUS_SCALE + 8.0;
+        if(d <= reach && d < bd){ bd = d; best = i; }
+    }
+    return best;
 }
 #define EVO_FRAME_RATE 30.0
 
@@ -77,7 +97,15 @@ static void evo_slider_set(int x){
 }
 
 static bool evo_slider_hit(int x, int y){
+    y += evo_panel_scroll;
     return x >= EVO_SLIDER_X0 - 12 && x <= EVO_SLIDER_X1 + 12 && y >= EVO_SLIDER_Y - 16 && y <= EVO_SLIDER_Y + 16;
+}
+
+static int evo_panel_scroll_max(HWND hwnd){
+    RECT r;
+    GetClientRect(hwnd, &r);
+    int max = evo_panel_bottom - r.bottom + 12;
+    return max > 0 ? max : 0;
 }
 
 static void draw_slider(HDC dc){
@@ -112,6 +140,30 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         return 0;
     }
     if(msg == WM_ERASEBKGND) return 1;
+    if(msg == WM_GETMINMAXINFO){
+        arena_resize_min_track(hwnd, (MINMAXINFO*)lparam, EVO_PANEL_WIDTH);
+        return 0;
+    }
+    if(msg == WM_SIZE){
+        if(wparam != SIZE_MINIMIZED){
+            RECT r;
+            GetClientRect(hwnd, &r);
+            arena_resize_fit(&evo_arena, r.right, r.bottom, EVO_PANEL_WIDTH);
+            int max = evo_panel_scroll_max(hwnd);
+            if(evo_panel_scroll > max) evo_panel_scroll = max;
+            evo_dirty = true;
+        }
+        return 0;
+    }
+    if(msg == WM_SETCURSOR && LOWORD(lparam) == HTCLIENT){
+        POINT p;
+        GetCursorPos(&p);
+        ScreenToClient(hwnd, &p);
+        if(evo_arena.dragging || arena_resize_hit(&evo_arena, p.x, p.y)){
+            SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_SIZENWSE));
+            return TRUE;
+        }
+    }
     if(msg == WM_PAINT){
         PAINTSTRUCT ps;
         BeginPaint(hwnd, &ps);
@@ -121,7 +173,9 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     }
     if(msg == WM_LBUTTONDOWN){
         int mx = (short)LOWORD(lparam), my = (short)HIWORD(lparam);
-        if(evo_slider_hit(mx, my)){
+        if(arena_resize_begin(&evo_arena, mx, my)){
+            SetCapture(hwnd);
+        } else if(evo_slider_hit(mx, my)){
             evo_slider_drag = true;
             SetCapture(hwnd);
             evo_slider_set(mx);
@@ -134,12 +188,24 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         }
         return 0;
     }
+    if(msg == WM_MOUSEMOVE && evo_arena.dragging){
+        RECT r;
+        GetClientRect(hwnd, &r);
+        arena_resize_move(&evo_arena, (short)LOWORD(lparam), (short)HIWORD(lparam), r.right, r.bottom, EVO_PANEL_WIDTH);
+        evo_dirty = true;
+        return 0;
+    }
+    if(msg == WM_LBUTTONUP && evo_arena.dragging){
+        evo_arena.dragging = false;
+        ReleaseCapture();
+        return 0;
+    }
     if(msg == WM_MOUSEMOVE && view_press){
         int mx = (short)LOWORD(lparam), my = (short)HIWORD(lparam);
         // erst ab 4 px Bewegung ist es Ziehen (sonst Klick); Ziehen nur, wenn hineingezoomt
         if(!view_drag && view_zoom > 1.0 && abs(mx - view_drag_x) + abs(my - view_drag_y) > 4) view_drag = true;
         if(!view_drag) return 0;
-        double s = view_scale();
+        double s = view_screen_scale();
         view_cx = view_drag_cx - ((short)LOWORD(lparam) - view_drag_x) / s;
         view_cy = view_drag_cy - ((short)HIWORD(lparam) - view_drag_y) / s;
         view_clamp();
@@ -153,21 +219,10 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         view_drag = false;
         ReleaseCapture();
         // Pause + Klick: naechsten lebenden Agenten unter dem Mauszeiger suchen und sein Gehirn zeigen
-        if(click && evo_paused && evo_cur != NULL){
+        if(click && in_arena(mx, my) && evo_paused && evo_cur != NULL){
             app_prepare_evo_view();
             const evo_world* w = evo_cur;
-            double s = view_scale();
-            double wx = view_x0() + (mx - WINDOW_PADDING) / s, wy = view_y0() + (my - WINDOW_PADDING) / s;
-            int best = -1;
-            double bd = 1e30;
-            for(int i = 0; i < w->count; i++){
-                const evo_agent* a = &w->agents[i];
-                if(!a->alive) continue;
-                double dx = a->pos[0] - wx, dy = a->pos[1] - wy;
-                double d = sqrt(dx * dx + dy * dy) * s;   // in Pixeln
-                double reach = evo_radius(w, a) * s * EVO_RADIUS_SCALE + 8.0;
-                if(d <= reach && d < bd){ bd = d; best = i; }
-            }
+            int best = evo_pick(w, mx, my);
             if(best >= 0){
                 view_brain_open(w, best);
                 evo_dirty = true;
@@ -178,14 +233,23 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     if(msg == WM_MOUSEWHEEL){
         POINT pt = {(short)LOWORD(lparam), (short)HIWORD(lparam)};
         ScreenToClient(hwnd, &pt);
-        if(!in_arena(pt.x, pt.y)) return 0;
+        if(!in_arena(pt.x, pt.y)){
+            if(pt.x >= EVO_PANEL_X - 8){
+                int max = evo_panel_scroll_max(hwnd);
+                evo_panel_scroll -= GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA * 60;
+                if(evo_panel_scroll < 0) evo_panel_scroll = 0;
+                if(evo_panel_scroll > max) evo_panel_scroll = max;
+                evo_dirty = true;
+            }
+            return 0;
+        }
         // Weltpunkt unter dem Mauszeiger bleibt beim Zoomen an seiner Stelle
-        double s = view_scale();
+        double s = view_screen_scale();
         double wx = view_x0() + (pt.x - WINDOW_PADDING) / s, wy = view_y0() + (pt.y - WINDOW_PADDING) / s;
         int notches = GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA;
         double z = view_zoom * pow(1.25, notches);
         view_zoom = z < 1.0 ? 1.0 : (z > 32.0 ? 32.0 : z);
-        s = view_scale();
+        s = view_screen_scale();
         view_cx = wx - (pt.x - WINDOW_PADDING) / s + 0.5 * view_span();
         view_cy = wy - (pt.y - WINDOW_PADDING) / s + 0.5 * view_span();
         view_clamp();
@@ -202,6 +266,7 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         return 0;
     }
     if(msg == WM_CAPTURECHANGED){
+        evo_arena.dragging = false;
         evo_slider_drag = false;
         if((HWND)lparam != hwnd) view_press = false;
         view_drag = false;
@@ -491,11 +556,12 @@ static void rs_agents(const evo_world* w){
 
 // Gelber Ring um Agenten mit offener Gehirn-Ansicht (wenige, daher GDI)
 static void draw_brain_rings(HDC dc, const evo_world* w){
+    double scale = (double)evo_arena.size / ARENA_SIZE;
     for(int i = 0; i < w->count && rs_ag != NULL && i < rs_ag_cap; i++){
         const evo_agent* a = &w->agents[i];
         if(!a->alive || rs_ag[i].r < 0.0f || !view_brain_tracks(a->id)) continue;
-        int x = WINDOW_PADDING + (int)lroundf(rs_ag[i].x), y = WINDOW_PADDING + (int)lroundf(rs_ag[i].y);
-        int rr = (int)lroundf(rs_ag[i].r) + 5;
+        int x = WINDOW_PADDING + (int)lround(rs_ag[i].x * scale), y = WINDOW_PADDING + (int)lround(rs_ag[i].y * scale);
+        int rr = (int)lround(rs_ag[i].r * scale) + 5;
         HPEN ring = CreatePen(PS_SOLID, 2, RGB(255, 200, 0));
         HGDIOBJ orn = SelectObject(dc, ring), obr = SelectObject(dc, GetStockObject(NULL_BRUSH));
         Ellipse(dc, x - rr, y - rr, x + rr + 1, y + rr + 1);
@@ -649,6 +715,7 @@ static void draw_panel(HDC dc, const evo_world* w, int epoch){
     draw_history(dc, w, x, y, 720, 170, EVO_PREY, RGB(30, 70, 210), L"Preys");
     y += 180;
     draw_history(dc, w, x, y, 720, 170, EVO_HUNTER, RGB(200, 30, 20), L"Hunter");
+    evo_panel_bottom = y + 170;
 }
 
 static void draw_world(const evo_world* w, int epoch){
@@ -667,24 +734,26 @@ static void draw_world(const evo_world* w, int epoch){
         rs_grass(w);
         rs_agents(w);
         GdiFlush();
-        BitBlt(dc, WINDOW_PADDING, WINDOW_PADDING, ARENA_SIZE, ARENA_SIZE, rs_dc, 0, 0, SRCCOPY);
+        SetStretchBltMode(dc, COLORONCOLOR);
+        StretchBlt(dc, WINDOW_PADDING, WINDOW_PADDING, evo_arena.size, evo_arena.size,
+                   rs_dc, 0, 0, ARENA_SIZE, ARENA_SIZE, SRCCOPY);
         draw_brain_rings(dc, w);
     }
     HPEN border = CreatePen(PS_SOLID, 3, RGB(0, 0, 0));
     HGDIOBJ op = SelectObject(dc, border), ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    Rectangle(dc, WINDOW_PADDING, WINDOW_PADDING, WINDOW_PADDING + ARENA_SIZE, WINDOW_PADDING + ARENA_SIZE);
+    Rectangle(dc, WINDOW_PADDING, WINDOW_PADDING, WINDOW_PADDING + evo_arena.size, WINDOW_PADDING + evo_arena.size);
     SelectObject(dc, op);
     SelectObject(dc, ob);
     DeleteObject(border);
     if(w->cfg.evo_quadrants || w->is_composite){
         // Quadrantengrenzen (in Weltkoordinaten, folgen Zoom und Ausschnitt)
-        double s = view_scale(), half = 0.5 * w->cfg.border_length;
+        double s = view_screen_scale(), half = 0.5 * w->cfg.border_length;
         int mx = WINDOW_PADDING + (int)lround((half - view_x0()) * s);
         int my = WINDOW_PADDING + (int)lround((half - view_y0()) * s);
         HPEN qp = CreatePen(PS_DOT, 1, RGB(60, 60, 60));
         HGDIOBJ oq = SelectObject(dc, qp);
-        if(in_arena(mx, WINDOW_PADDING)){ MoveToEx(dc, mx, WINDOW_PADDING, NULL); LineTo(dc, mx, WINDOW_PADDING + ARENA_SIZE); }
-        if(in_arena(WINDOW_PADDING, my)){ MoveToEx(dc, WINDOW_PADDING, my, NULL); LineTo(dc, WINDOW_PADDING + ARENA_SIZE, my); }
+        if(in_arena(mx, WINDOW_PADDING)){ MoveToEx(dc, mx, WINDOW_PADDING, NULL); LineTo(dc, mx, WINDOW_PADDING + evo_arena.size); }
+        if(in_arena(WINDOW_PADDING, my)){ MoveToEx(dc, WINDOW_PADDING, my, NULL); LineTo(dc, WINDOW_PADDING + evo_arena.size, my); }
         SelectObject(dc, oq);
         DeleteObject(qp);
         const wchar_t* names[4] = {L"Q1", L"Q2", L"Q3", L"Q4"};
@@ -697,9 +766,43 @@ static void draw_world(const evo_world* w, int epoch){
     if(view_zoom > 1.0){
         wchar_t zt[64];
         swprintf(zt, 64, L"Zoom %.1fx", view_zoom);
-        put_text(dc, WINDOW_PADDING + ARENA_SIZE - 8, WINDOW_PADDING + ARENA_SIZE - 20, font_small, RGB(30, 30, 30), ALIGN_RIGHT, zt);
+        put_text(dc, WINDOW_PADDING + evo_arena.size - 8, WINDOW_PADDING + evo_arena.size - 40, font_small, RGB(30, 30, 30), ALIGN_RIGHT, zt);
     }
+    int saved = SaveDC(dc);
+    IntersectClipRect(dc, EVO_PANEL_X - 8, 0, width, height);
+    SetViewportOrgEx(dc, 0, -evo_panel_scroll, NULL);
     draw_panel(dc, w, epoch);
+    RestoreDC(dc, saved);
+    int max_scroll = evo_panel_scroll_max(evo_window);
+    if(evo_panel_scroll > max_scroll){
+        evo_panel_scroll = max_scroll;
+        RECT panel = {EVO_PANEL_X - 8, 0, width, height};
+        HBRUSH panel_bg = CreateSolidBrush(RGB(232, 244, 228));
+        FillRect(dc, &panel, panel_bg);
+        DeleteObject(panel_bg);
+        saved = SaveDC(dc);
+        IntersectClipRect(dc, EVO_PANEL_X - 8, 0, width, height);
+        SetViewportOrgEx(dc, 0, -evo_panel_scroll, NULL);
+        draw_panel(dc, w, epoch);
+        RestoreDC(dc, saved);
+    }
+    if(max_scroll > 0){
+        int bar_top = 18, bar_height = height - 24;
+        int thumb = (int)((double)bar_height * height / (height + max_scroll));
+        if(thumb < 20) thumb = 20;
+        if(thumb > bar_height) thumb = bar_height;
+        int y = bar_top + (bar_height - thumb) * evo_panel_scroll / max_scroll;
+        RECT track = {width - 8, bar_top, width - 3, bar_top + bar_height};
+        RECT handle = {width - 8, y, width - 3, y + thumb};
+        HBRUSH bg = CreateSolidBrush(RGB(205, 215, 205));
+        HBRUSH fg = CreateSolidBrush(RGB(80, 120, 80));
+        FillRect(dc, &track, bg);
+        FillRect(dc, &handle, fg);
+        DeleteObject(bg);
+        DeleteObject(fg);
+        put_text(dc, width - 12, 1, font_small, RGB(70, 90, 70), ALIGN_RIGHT, L"Panel: Mausrad");
+    }
+    arena_resize_draw(dc, &evo_arena);
     BitBlt(hdc, 0, 0, width, height, dc, 0, 0, SRCCOPY);
     SelectObject(dc, old);
     DeleteObject(bmp);
