@@ -260,6 +260,9 @@ static double kmeans(const double* x, int n, int d, int k, int* label, double* c
     return rss;
 }
 
+static void cluster_core(const double* raw, int n, const double* gen_v, const unsigned char* sex_v, uint64_t step,
+                         int species, double gap_mult, evo_cluster_result* r, const evo_world* w);
+
 void evo_cluster_free(evo_cluster_result* r){
     free(r->agent); free(r->label); free(r->pc); free(r->pos);
     memset(r, 0, sizeof(*r));
@@ -291,13 +294,44 @@ void evo_cluster_compute(const evo_world* w, int species, evo_cluster_result* r)
     // Rohdaten: Merkmale | Marker
     const int D = D_ALL;
     double* raw = malloc(sizeof(double) * (size_t)n * D);
+    double* gen_v = malloc(sizeof(double) * (size_t)n);
+    unsigned char* sex_v = malloc((size_t)n);
     #pragma omp parallel for schedule(dynamic, 16)
     for(int s = 0; s < n; s++){
         const evo_agent* a = &w->agents[r->agent[s]];
         double* row = raw + (size_t)s * D;
         trait_values(a, row);
         marker_signature(&a->born, row + EVO_CL_TRAITS);
+        gen_v[s] = a->generation;
+        sex_v[s] = a->g.sexual ? 1 : 0;
     }
+    cluster_core(raw, n, gen_v, sex_v, (uint64_t)w->step, species, 1.0, r, w);
+    free(raw); free(gen_v); free(sex_v);
+}
+
+void evo_cluster_row(const evo_agent* a, double* row){
+    trait_values(a, row);
+    marker_signature(&a->born, row + EVO_CL_TRAITS);
+}
+
+void evo_cluster_rows(const double* raw, int n, const double* gen, const unsigned char* sexual, long long step,
+                      int species, double gap_mult, evo_cluster_result* r){
+    evo_cluster_free(r);
+    r->species = species;
+    r->step = (int)step;
+    for(int k = 0; k <= EVO_CL_MAX; k++) r->gap[k] = r->gap_s[k] = NAN;
+    r->n = n;
+    if(n <= 0) return;
+    r->label = calloc((size_t)n, sizeof(int));
+    r->pc = calloc((size_t)n * 2, sizeof(float));
+    if(!r->label || !r->pc){ evo_cluster_free(r); return; }
+    cluster_core(raw, n, gen, sexual, (uint64_t)step, species, gap_mult, r, NULL);
+}
+
+// Kern: Clustering aus Rohzeilen (Merkmale | Marker). w darf NULL sein (dann keine Paarungs-Akzeptanz/Viertel).
+static void cluster_core(const double* raw, int n, const double* gen_v, const unsigned char* sex_v, uint64_t step,
+                         int species, double gap_mult, evo_cluster_result* r, const evo_world* w){
+    const int D = D_ALL;
     double mean[D_ALL], sd[D_ALL];
     for(int j = 0; j < D; j++){
         // zwei Durchgaenge: bei einem Gen, das alle gleich haben, ist die Varianz so genau 0 (die Formel
@@ -375,7 +409,7 @@ void evo_cluster_compute(const evo_world* w, int species, evo_cluster_result* r)
     int* best_lab = malloc(sizeof(int) * (size_t)n);
     int* klabs = malloc(sizeof(int) * (size_t)n * (EVO_CL_MAX + 1));
     double* cent = malloc(sizeof(double) * (size_t)EVO_CL_MAX * pcs);
-    uint64_t rng = 0xC0FFEEull ^ (uint64_t)w->step ^ ((uint64_t)species << 32);
+    uint64_t rng = 0xC0FFEEull ^ step ^ ((uint64_t)species << 32);
     double logw[EVO_CL_MAX + 2];
     for(int k = 1; k <= kmax; k++){
         double best_rss = 1e300;
@@ -418,7 +452,7 @@ void evo_cluster_compute(const evo_world* w, int species, evo_cluster_result* r)
     }
     int best_k = kmax;
     for(int k = 1; k < kmax; k++){
-        if(r->gap[k] >= r->gap[k + 1] - r->gap_s[k + 1]){ best_k = k; break; }
+        if(r->gap[k] >= r->gap[k + 1] - gap_mult * r->gap_s[k + 1]){ best_k = k; break; }
     }
     memcpy(best_lab, klabs + (size_t)best_k * n, sizeof(int) * (size_t)n);
     free(klabs);
@@ -437,12 +471,13 @@ void evo_cluster_compute(const evo_world* w, int species, evo_cluster_result* r)
     memset(cen, 0, sizeof(cen));
     for(int i = 0; i < n; i++){
         int c = r->label[i];
-        const evo_agent* a = &w->agents[r->agent[i]];
         r->size[c]++;
-        r->gen[c] += a->generation;
-        r->sexual[c] += a->g.sexual ? 1.0 : 0.0;
-        int qx = a->pos[0] >= 0.5 * w->cfg.border_length, qy = a->pos[1] >= 0.5 * w->cfg.border_length;
-        r->quad[c][qy * 2 + qx]++;
+        r->gen[c] += gen_v[i];
+        r->sexual[c] += sex_v[i] ? 1.0 : 0.0;
+        if(w && r->pos){
+            int qx = r->pos[2 * i] >= 0.5 * w->cfg.border_length, qy = r->pos[2 * i + 1] >= 0.5 * w->cfg.border_length;
+            r->quad[c][qy * 2 + qx]++;
+        }
         for(int j = 0; j < D; j++) cen[c][j] += x[(size_t)i * D + j];
         for(int j = 0; j < EVO_CL_TRAITS; j++) r->trait_mean[c][j] += raw[(size_t)i * D + j];
     }
@@ -486,7 +521,7 @@ void evo_cluster_compute(const evo_world* w, int species, evo_cluster_result* r)
             for(int j = 0; j < D; j++){ double t = cen[a][j] - cen[b][j]; d2 += t * t; }
             r->dist[a][b] = sqrt(d2);
             int na = r->size[a], nb = r->size[b];
-            if(na == 0 || nb == 0 || (a == b && na < 2)){ r->accept[a][b] = NAN; continue; }
+            if(!w || na == 0 || nb == 0 || (a == b && na < 2)){ r->accept[a][b] = NAN; continue; }
             int ok = 0, tries = 400;
             for(int t = 0; t < tries; t++){
                 int i = byc[first[a] + (int)(urand_cl(&rng) * na)];
@@ -535,5 +570,5 @@ void evo_cluster_compute(const evo_world* w, int species, evo_cluster_result* r)
         }
     }
 
-    free(raw); free(x); free(cov); free(vec); free(sc); free(lab); free(best_lab); free(cent);
+    free(x); free(cov); free(vec); free(sc); free(lab); free(best_lab); free(cent);
 }

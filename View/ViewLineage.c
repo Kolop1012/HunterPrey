@@ -18,7 +18,7 @@
 // Schritts) und merkt sich nur Linien-Nummern, nie Knoten-Indizes, weil Ausduennen diese umnummeriert.
 // Mausrad: vertikal scrollen, Umschalt: horizontal, Strg: Zoom; Ziehen verschiebt.
 
-#define LIN_HEAD 52
+#define LIN_HEAD 84
 #define LIN_FOOT 96
 #define LIN_LANE 34
 #define LIN_PLOT_TOP 40
@@ -32,6 +32,13 @@ static int lin_hover_species = -1, lin_hover_node = -1, lin_hover_lineage = -1;
 static bool lin_drag = false;
 static int lin_drag_species = -1, lin_drag_x, lin_drag_y;
 
+// Empfindlichkeits-Regler: Stufe 0..EVO_LIN_LEVEL_MAX; die Neuberechnung laeuft in einem Arbeits-Thread
+static int lin_slider = -1;                 // Zielstufe waehrend des Ziehens/Rechnens (-1 = die angezeigte)
+static bool lin_slider_drag = false;
+static evo_lin_job* lin_job = NULL;
+static HANDLE lin_thread = NULL;
+static const wchar_t* lin_msg = NULL;
+
 static const COLORREF lin_colors[EVO_CL_MAX] = {
     RGB(76, 201, 240), RGB(247, 37, 133), RGB(255, 209, 102), RGB(6, 214, 160),
     RGB(179, 136, 255), RGB(255, 159, 28), RGB(229, 229, 229), RGB(138, 201, 38)};
@@ -40,7 +47,7 @@ static const COLORREF lin_colors[EVO_CL_MAX] = {
 typedef struct lin_layout{
     int* lane;        // [lineages] Zeile oder -1
     int* first;       // [lineages] erster Knoten
-    int lanes, lineages, nodes, rec_count;
+    int lanes, lineages, nodes, rec_count, view_gen;
 } lin_layout;
 static lin_layout lin_lay[2];
 
@@ -88,10 +95,10 @@ static int primary_parent_lineage(const evo_lin_species* sp, int first){
 static void build_layout(const evo_lineage* L, int species){
     const evo_lin_species* sp = &L->sp[species];
     lin_layout* lay = &lin_lay[species];
-    if(lay->lane && lay->nodes == sp->n && lay->lineages == sp->lineages && lay->rec_count == L->rec_count) return;
+    if(lay->lane && lay->nodes == sp->n && lay->lineages == sp->lineages && lay->rec_count == L->rec_count && lay->view_gen == L->view_gen) return;
     free_layout(lay);
     int n = sp->lineages;
-    lay->lineages = n; lay->nodes = sp->n; lay->rec_count = L->rec_count;
+    lay->lineages = n; lay->nodes = sp->n; lay->rec_count = L->rec_count; lay->view_gen = L->view_gen;
     if(n <= 0) return;
     lay->lane = malloc(sizeof(int) * (size_t)n);
     lay->first = malloc(sizeof(int) * (size_t)n);
@@ -176,7 +183,7 @@ static void draw_disc(HDC dc, int cx, int cy, int r, COLORREF fill, COLORREF lin
 }
 
 static void clamp_scroll(int s, const RECT* plot, const lin_layout* lay, const evo_lineage* L){
-    int maxx = L->rec_count * lin_colw + 2 * LIN_PAD - (plot->right - plot->left);
+    int maxx = evo_lineage_shown_recs(L) * lin_colw + 2 * LIN_PAD - (plot->right - plot->left);
     int maxy = lay->lanes * LIN_LANE + 8 - (plot->bottom - plot->top);
     if(maxx < 0) maxx = 0;
     if(maxy < 0) maxy = 0;
@@ -345,6 +352,59 @@ static void draw_footer(HDC dc, const evo_lineage* L, int w, int h){
              L"Ring: weiss = Verschmelzung, gelb = Gruender, Kreuz = ausgestorben. Hex-Name = gerundete Mittelgene (kein eindeutiger Schluessel; .2 = gleicher Name in derselben Epoche). Nur im Speicher (nicht gespeichert). Bei Paarung zaehlen beide Eltern-Linien je zur Haelfte; Zuwanderer-Kopien erben nur die Linie ihres Vorbilds.");
 }
 
+static int slider_level(const evo_lineage* L){
+    return lin_slider >= 0 ? lin_slider : (L ? L->level : EVO_LIN_LEVEL_DEFAULT);
+}
+
+static void slider_geom(int w, int* x0, int* x1, int* y){ *x0 = w - 460; *x1 = w - 40; *y = 74; }
+
+static int slider_x(int w, int level){
+    int x0, x1, y;
+    slider_geom(w, &x0, &x1, &y);
+    return x0 + (x1 - x0) * level / EVO_LIN_LEVEL_MAX;
+}
+
+static bool slider_hit(int w, int mx, int my){
+    int x0, x1, y;
+    slider_geom(w, &x0, &x1, &y);
+    return mx >= x0 - 12 && mx <= x1 + 12 && my >= y - 14 && my <= y + 14;
+}
+
+static int slider_from_x(int w, int mx){
+    int x0, x1, y;
+    slider_geom(w, &x0, &x1, &y);
+    int v = (int)lround((double)(mx - x0) * EVO_LIN_LEVEL_MAX / (double)(x1 - x0));
+    return v < 0 ? 0 : (v > EVO_LIN_LEVEL_MAX ? EVO_LIN_LEVEL_MAX : v);
+}
+
+static void draw_slider(HDC dc, const evo_lineage* L, int w){
+    int x0, x1, y;
+    slider_geom(w, &x0, &x1, &y);
+    int lv = slider_level(L);
+    wchar_t t[300];
+    const wchar_t* what = lv == EVO_LIN_LEVEL_DEFAULT ? L"Standard = aufgezeichnete Cluster" : (lv > EVO_LIN_LEVEL_DEFAULT ? L"enger" : L"groeber");
+    if(lin_job != NULL) swprintf(t, 300, L"Empfindlichkeit %d/%d (%ls)  |  berechne %d/%d ...", lv, EVO_LIN_LEVEL_MAX, what, lin_job->progress, lin_job->nsnap);
+    else swprintf(t, 300, L"Empfindlichkeit %d/%d (%ls)", lv, EVO_LIN_LEVEL_MAX, what);
+    put_text(dc, x0 - 120, 50, font_bold, DASH_TEXT, ALIGN_LEFT, t);
+    fill_rect(dc, x0, y - 2, x1, y + 2, DASH_BORDER);
+    for(int i = 0; i <= EVO_LIN_LEVEL_MAX; i++){
+        int x = slider_x(w, i);
+        fill_rect(dc, x - 1, y - (i == EVO_LIN_LEVEL_DEFAULT ? 8 : 5), x + 2, y + (i == EVO_LIN_LEVEL_DEFAULT ? 8 : 5), i == EVO_LIN_LEVEL_DEFAULT ? lin_colors[0] : DASH_TEXT_DIM);
+    }
+    int kx = slider_x(w, lv);
+    fill_rect(dc, kx - 5, y - 10, kx + 6, y + 10, lin_job ? DASH_TEXT_DIM : DASH_TEXT);
+    put_text(dc, x0 - 120, 70, font_small, DASH_TEXT_DIM, ALIGN_LEFT, L"weniger Cluster");
+    put_text(dc, x1 + 12, 70, font_small, DASH_TEXT_DIM, ALIGN_LEFT, L"mehr Cluster");
+    const wchar_t* note = NULL;
+    if(lin_msg) note = lin_msg;
+    else if(L && L->buf_error) note = L"Genom-Puffer-Fehler: neuere Epochen sind nicht neu berechenbar";
+    else if(L && L->orig_valid && L->rec_count > L->shown_recs) {
+        swprintf(t, 300, L"Neuberechnung enthaelt %d von %d Epochen - Regler erneut loslassen aktualisiert", L->shown_recs, L->rec_count);
+        note = t;
+    }
+    if(note) put_text(dc, w - 16, 28, font_small, DASH_ALERT, ALIGN_RIGHT, note);
+}
+
 static void paint(HDC hdc, int w, int h){
     HDC dc = CreateCompatibleDC(hdc);
     HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
@@ -358,8 +418,9 @@ static void paint(HDC hdc, int w, int h){
         put_text(dc, 16, 32, font_text, DASH_TEXT_DIM, ALIGN_LEFT,
                  L"Noch keine protokollierte Epoche. Das Protokoll wird nach jeder Epoche geschrieben, sobald \"Abstammung protokollieren\" an ist.");
     } else {
-        swprintf(t, 300, L"Abstammung  ·  %d Epochen im Protokoll (bis Epoche %d, alle erhalten, nur im Speicher)", L->rec_count, L->last_epoch);
+        swprintf(t, 300, L"Abstammung  ·  %d Epochen im Protokoll (bis Epoche %d, alle erhalten, nur im Speicher)", evo_lineage_shown_recs(L), evo_lineage_shown_last(L));
         put_text(dc, 16, 8, font_bold, DASH_TEXT, ALIGN_LEFT, t);
+        draw_slider(dc, L, w);
         put_text(dc, 16, 32, font_small, DASH_TEXT_DIM, ALIGN_LEFT,
                  L"Mausrad: scrollen  ·  Umschalt+Rad: seitwaerts  ·  Strg+Rad: Zoom  ·  Ziehen: verschieben");
         for(int slot = 0; slot < 2; slot++){
@@ -483,7 +544,7 @@ static void an_build(void){
     an_clear();
     const evo_lineage* L = app_lineage();
     an_add(L"Wiederkehr aehnlicher Cluster (GESCHAETZT)");
-    if(L == NULL || L->rec_count == 0){
+    if(L == NULL || evo_lineage_shown_recs(L) == 0){
         an_add(L"Kein Verlauf vorhanden: noch keine protokollierte Epoche (\"Abstammung protokollieren\" einschalten).");
         return;
     }
@@ -492,7 +553,7 @@ static void an_build(void){
     an_add(L"Rueckkehr = mindestens eine protokollierte Epoche ohne aehnlichen Cluster, danach wieder einer. Preys und Hunter werden getrennt betrachtet.");
     an_add(L"Grenzen: Das ist Aehnlichkeit der Durchschnitts-Gene, KEINE beobachtete Abstammung und kein Beweis, dass eine Art ausstarb oder zurueckkam");
     an_add(L"(es kann Konvergenz sein, ein Cluster unter der Erkennungsschwelle oder k-means-Rauschen). Schleichende Drift wird durch die Verkettung mitgenommen.");
-    an_add(L"Es zaehlen nur protokollierte Epochen (%d, bis Epoche %d); ausgelassene Epochen (Abstand > 1) und Zeiten ohne Protokoll sind unsichtbar.", L->rec_count, L->last_epoch);
+    an_add(L"Es zaehlen nur protokollierte Epochen (%d, bis Epoche %d); ausgelassene Epochen (Abstand > 1) und Zeiten ohne Protokoll sind unsichtbar.", evo_lineage_shown_recs(L), evo_lineage_shown_last(L));
     an_species(L, EVO_PREY);
     an_species(L, EVO_HUNTER);
 }
@@ -583,9 +644,84 @@ static void analysis_open(void){
     if(an_window == NULL) an_clear();
 }
 
+static DWORD WINAPI lin_thread_proc(LPVOID p){
+    evo_lineage_job_run((evo_lin_job*)p);
+    return 0;
+}
+
+static void job_stop(void){
+    if(lin_job == NULL) return;
+    lin_job->cancel = 1;
+    if(lin_thread){
+        WaitForSingleObject(lin_thread, INFINITE);
+        CloseHandle(lin_thread);
+        lin_thread = NULL;
+    }
+    evo_lineage_job_discard(lin_job);
+    lin_job = NULL;
+}
+
+// Nach einem Wechsel der angezeigten Daten: Hover ungueltig, Analyse-Text neu
+static void data_changed(void){
+    lin_hover_species = lin_hover_node = lin_hover_lineage = -1;
+    if(an_window != NULL){
+        an_build();
+        InvalidateRect(an_window, NULL, FALSE);
+    }
+    if(lin_window != NULL) InvalidateRect(lin_window, NULL, FALSE);
+}
+
+// Regler losgelassen: Zielstufe uebernehmen. Standard stellt die Originale sofort wieder her; sonst rechnet ein Thread neu.
+static void level_commit(HWND hwnd){
+    evo_lineage* L = (evo_lineage*)app_lineage();
+    job_stop();
+    lin_msg = NULL;
+    if(L == NULL){ lin_slider = -1; return; }
+    int target = slider_level(L);
+    bool stale = L->orig_valid && L->rec_count > L->shown_recs;
+    if(target == L->level && !stale){ lin_slider = -1; InvalidateRect(hwnd, NULL, FALSE); return; }
+    if(target == EVO_LIN_LEVEL_DEFAULT){
+        evo_lineage_restore(L);
+        lin_slider = -1;
+        data_changed();
+        return;
+    }
+    lin_job = evo_lineage_job_create(L, target);
+    if(lin_job == NULL){
+        lin_msg = L"Kein Genom-Puffer vorhanden (nichts protokolliert oder Datei nicht schreibbar)";
+        lin_slider = -1;
+        InvalidateRect(hwnd, NULL, FALSE);
+        return;
+    }
+    lin_thread = CreateThread(NULL, 0, lin_thread_proc, lin_job, 0, NULL);
+    if(lin_thread == NULL){
+        evo_lineage_job_discard(lin_job);
+        lin_job = NULL;
+        lin_msg = L"Neuberechnung konnte nicht gestartet werden";
+        lin_slider = -1;
+        InvalidateRect(hwnd, NULL, FALSE);
+        return;
+    }
+    SetTimer(hwnd, 1, 100, NULL);
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static void job_poll(HWND hwnd){
+    if(lin_job == NULL) return;
+    if(!lin_job->done){ InvalidateRect(hwnd, NULL, FALSE); return; }
+    WaitForSingleObject(lin_thread, INFINITE);
+    CloseHandle(lin_thread);
+    lin_thread = NULL;
+    bool ok = evo_lineage_job_apply((evo_lineage*)app_lineage(), lin_job);
+    lin_job = NULL;
+    lin_slider = -1;
+    lin_msg = ok ? NULL : L"Neuberechnung fehlgeschlagen (Puffer nicht lesbar oder Speicher)";
+    SetTimer(hwnd, 1, 500, NULL);
+    data_changed();
+}
+
 static LRESULT CALLBACK lineage_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
     static int shown_rec = -1, shown_last = -1;
-    if(msg == WM_ERASEBKGND) return 1;
     if(msg == WM_GETMINMAXINFO){
         MINMAXINFO* m = (MINMAXINFO*)lp;
         m->ptMinTrackSize.x = 900;
@@ -603,6 +739,7 @@ static LRESULT CALLBACK lineage_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
     }
     if(msg == WM_SIZE){ InvalidateRect(hwnd, NULL, FALSE); return 0; }
     if(msg == WM_TIMER){
+        job_poll(hwnd);
         const evo_lineage* L = app_lineage();
         int rec = L ? L->rec_count : -1, last = L ? L->last_epoch : -1;
         if(rec != shown_rec || last != shown_last){
@@ -615,7 +752,12 @@ static LRESULT CALLBACK lineage_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
     }
     if(msg == WM_MOUSEMOVE){
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
-        if(lin_drag && (wp & MK_LBUTTON)){
+        if(lin_slider_drag){
+            RECT rs;
+            GetClientRect(hwnd, &rs);
+            int lv = slider_from_x(rs.right, x);
+            if(lv != lin_slider){ lin_slider = lv; InvalidateRect(hwnd, NULL, FALSE); }
+        } else if(lin_drag && (wp & MK_LBUTTON)){
             lin_xoff[lin_drag_species] -= x - lin_drag_x;
             lin_yoff[lin_drag_species] -= y - lin_drag_y;
             lin_follow[lin_drag_species] = false;
@@ -640,6 +782,13 @@ static LRESULT CALLBACK lineage_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         RECT rc;
         GetClientRect(hwnd, &rc);
         int y = (short)HIWORD(lp);
+        if(slider_hit(rc.right, (short)LOWORD(lp), y)){
+            lin_slider_drag = true;
+            lin_slider = slider_from_x(rc.right, (short)LOWORD(lp));
+            SetCapture(hwnd);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
         lin_drag = true;
         lin_drag_species = slot_at(y, rc.bottom) == 0 ? EVO_PREY : EVO_HUNTER;
         lin_drag_x = (short)LOWORD(lp); lin_drag_y = y;
@@ -647,6 +796,7 @@ static LRESULT CALLBACK lineage_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         return 0;
     }
     if(msg == WM_LBUTTONUP){
+        if(lin_slider_drag){ lin_slider_drag = false; ReleaseCapture(); level_commit(hwnd); return 0; }
         lin_drag = false;
         ReleaseCapture();
         return 0;
@@ -674,6 +824,8 @@ static LRESULT CALLBACK lineage_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
     if(msg == WM_KEYDOWN && wp == VK_ESCAPE){ DestroyWindow(hwnd); return 0; }
     if(msg == WM_DESTROY){
         KillTimer(hwnd, 1);
+        job_stop();
+        lin_slider = -1; lin_slider_drag = false; lin_msg = NULL;
         for(int s = 0; s < 2; s++) free_layout(&lin_lay[s]);
         lin_window = NULL;
         lin_hover_species = lin_hover_node = lin_hover_lineage = -1;

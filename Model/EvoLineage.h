@@ -21,6 +21,7 @@
 //    eines Knotens bleiben als Kanten gespeichert (dynamisch, ohne Obergrenze und ohne Mindestanteil). Linien sind Cluster-Zuordnungen:
 //    wer zwischen zwei Protokoll-Epochen geboren wird und stirbt, ist nicht erfasst.
 
+#include <stdio.h>
 #include "EvoCluster.h"
 
 #define EVO_LIN_LOOK    14        // Index von look[0..2] (Ecken, Zacken, Farbton) in trait[]
@@ -51,8 +52,25 @@ typedef struct evo_lin_species{
     int lineages, last_cap;
 } evo_lin_species;
 
+// Ein Eintrag im temporaeren Genom-Puffer: Genome aller Agenten einer Art zu einer Protokoll-Epoche.
+typedef struct evo_lin_snap{
+    int rec, epoch, species;
+    long long step;     // Welt-Schritt (Startwert des Clusterings)
+    int n;              // Agenten
+    long long off;      // Byte-Position im Puffer
+} evo_lin_snap;
+
 typedef struct evo_lineage{
-    evo_lin_species sp[2];
+    evo_lin_species sp[2];    // ANGEZEIGT: bei Standard-Empfindlichkeit = aufgezeichnet, sonst die Neuberechnung
+    evo_lin_species orig[2];  // die aufgezeichneten Originale, solange orig_valid (Neuberechnung aktiv)
+    bool orig_valid;
+    int level;                // Empfindlichkeit der angezeigten Neuberechnung (EVO_LIN_LEVEL_*)
+    int shown_recs, shown_last, view_gen;   // Umfang der Neuberechnung; view_gen zaehlt Wechsel (Cache)
+    FILE* buf;                // temporaerer Genom-Puffer (nur diese Sitzung, wird beim Beenden geloescht)
+    char buf_path[300];
+    int buf_error;            // Puffer konnte nicht geschrieben werden: neuere Epochen sind nicht neu berechenbar
+    evo_lin_snap* snap;
+    int nsnap, snap_cap;
     int rec_count;            // Protokoll-Epochen im Speicher (alle)
     int error;                // 0 = ok; 1 = Speicher voll/verweigert (Protokoll angehalten), 2 = Zuordnung der Agenten gescheitert
     int next_due;             // naechste Epoche, die protokolliert wird
@@ -118,6 +136,35 @@ typedef struct evo_lin_analysis{
     evo_lin_track* track;
     bool ok;           // false: Speicher reichte nicht
 } evo_lin_analysis;
+
+// ---- Empfindlichkeit: Neuberechnung der Cluster aus den gepufferten Genomen ----
+// Hoehere Empfindlichkeit = engere Klassifikation (mehr Cluster/Arten, differenzierter Baum), niedrigere = groeber
+// (weniger Cluster, kompakter). Stufe EVO_LIN_LEVEL_DEFAULT zeigt die aufgezeichneten Originale (exakt wie damals).
+// Wirkung: die Toleranz der Gap-Regel (Cluster-Anzahl K) wird mit evo_lineage_gap_mult(level) skaliert; die Linien
+// werden aus den gepufferten Eltern-Linien neu verknuepft (Zuordnung alt -> neu nach Mehrheit des Vorgaenger-Clusters).
+// Der Puffer enthaelt Epochen nur ab Start des Protokolls dieser Sitzung; Epochen ohne Eintrag (Pufferfehler) fehlen in der
+// Neuberechnung.
+#define EVO_LIN_LEVEL_MAX 8
+#define EVO_LIN_LEVEL_DEFAULT 4
+double evo_lineage_gap_mult(int level);
+int evo_lineage_shown_recs(const evo_lineage* L);
+int evo_lineage_shown_last(const evo_lineage* L);
+
+typedef struct evo_lin_job{
+    char path[300];
+    evo_lin_snap* snap;
+    int nsnap, level;
+    int recs, last_epoch;               // Umfang
+    volatile int progress, cancel, done;
+    bool ok;                            // done und vollstaendig
+    evo_lin_species out[2];
+} evo_lin_job;
+
+evo_lin_job* evo_lineage_job_create(const evo_lineage* L, int level);   // NULL: kein Puffer / Speicher
+void evo_lineage_job_run(evo_lin_job* j);        // rechnet (darf in einem Arbeits-Thread laufen; liest nur den Puffer)
+bool evo_lineage_job_apply(evo_lineage* L, evo_lin_job* j);   // im Hauptthread: Ergebnis uebernehmen (gibt j frei)
+void evo_lineage_job_discard(evo_lin_job* j);
+void evo_lineage_restore(evo_lineage* L);        // zurueck zu den Originalen (Stufe Standard)
 
 void evo_lineage_levels(const float* trait, signed char* q);   // Stufen wie beim Namen
 bool evo_lineage_analyze(const evo_lineage* L, int species, evo_lin_analysis* out);

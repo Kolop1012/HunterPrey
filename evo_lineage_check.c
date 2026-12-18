@@ -277,6 +277,48 @@ int main(void){
         printf("  Agenten mit zwei Eltern-Linien: %d, Geburten %d/%d\n", two, (int)w->st[0].births, (int)w->st[1].births);
         CHECK(two > 0, "sexuelle Kinder tragen die Linie des zweiten Elternteils");
         CHECK(tagged == alive, "alle Lebenden tragen eine Linie (auch Viertelwelten)");
+        // Empfindlichkeit: Neuberechnung aus dem Genom-Puffer
+        {
+            CHECK(R.buf != NULL && R.nsnap >= 3 && !R.buf_error, "Genom-Puffer geschrieben");
+            int orig_n[2] = {R.sp[0].n, R.sp[1].n};
+            int nodes_at[3] = {0, 0, 0};
+            int levels[3] = {0, EVO_LIN_LEVEL_DEFAULT, EVO_LIN_LEVEL_MAX};
+            for(int li = 0; li < 3; li++){
+                evo_lin_job* job = evo_lineage_job_create(&R, levels[li]);
+                CHECK(job != NULL, "Job");
+                if(!job) continue;
+                evo_lineage_job_run(job);
+                CHECK(job->ok && job->done, "Neuberechnung ok");
+                CHECK(evo_lineage_job_apply(&R, job), "Neuberechnung uebernommen");
+                nodes_at[li] = R.sp[0].n + R.sp[1].n;
+                CHECK(R.sp[0].n >= 1 && R.sp[1].n >= 1 && R.level == levels[li], "beide Arten neu berechnet");
+                for(int s2 = 0; s2 < 2; s2++){
+                    int sum = 0;
+                    for(int q = 0; q < R.sp[s2].n; q++) sum += R.sp[s2].node[q].size;
+                    int expect = 0;
+                    for(int q = 0; q < R.nsnap; q++) if(R.snap[q].species == s2) expect += R.snap[q].n;
+                    CHECK(sum == expect, "jeder Agent liegt in genau einem Cluster");
+                }
+            }
+            printf("  Knoten Stufe 0/4/8: %d/%d/%d\n", nodes_at[0], nodes_at[1], nodes_at[2]);
+            CHECK(nodes_at[0] <= nodes_at[2], "grober klassifiziert: nicht mehr Knoten als fein");
+            CHECK(nodes_at[1] == orig_n[0] + orig_n[1], "Standard-Stufe: Originale unveraendert");
+            for(int s2 = 0; s2 < 2; s2++) CHECK(R.orig[s2].n == orig_n[s2] || !R.orig_valid, "Originale bleiben erhalten");
+            evo_lineage_restore(&R);
+            CHECK(!R.orig_valid && R.sp[0].n == orig_n[0] && R.sp[1].n == orig_n[1] && R.level == EVO_LIN_LEVEL_DEFAULT,
+                  "Zurueck auf Standard stellt die Originale wieder her");
+            // Aufzeichnen waehrend einer Neuberechnung veraendert nur die Originale
+            evo_lin_job* job = evo_lineage_job_create(&R, EVO_LIN_LEVEL_MAX);
+            evo_lineage_job_run(job);
+            evo_lineage_job_apply(&R, job);
+            int shown = R.sp[0].n + R.sp[1].n;
+            for(int s = 0; s < 150; s++) evo_step(w);
+            evo_lineage_record(&R, w, 4);
+            CHECK(R.sp[0].n + R.sp[1].n == shown && R.orig[0].n + R.orig[1].n > orig_n[0] + orig_n[1], "neue Epoche landet in den Originalen");
+            CHECK(evo_lineage_shown_recs(&R) == 3 && R.rec_count == 4, "Anzeige nennt ihren Umfang");
+            evo_lineage_restore(&R);
+            CHECK(R.sp[0].n + R.sp[1].n > orig_n[0] + orig_n[1], "Wiederherstellung enthaelt die neue Epoche");
+        }
         evo_lineage_free(&R);
         evo_destroy(w);
     }

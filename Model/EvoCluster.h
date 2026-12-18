@@ -53,6 +53,12 @@ extern const char* evo_cl_trait_names[EVO_CL_TRAITS];   // deutsche Kurznamen
 
 void evo_cluster_compute(const evo_world* w, int species, evo_cluster_result* r);
 void evo_cluster_free(evo_cluster_result* r);
+// Clustering aus gespeicherten Zeilen (je Agent EVO_CL_TRAITS + EVO_CL_MARKERS Werte, siehe evo_cluster_row). gap_mult skaliert die
+// Toleranz der Gap-Regel: 1 = wie evo_cluster_compute, kleiner = mehr Cluster (feiner), groesser = weniger (groeber).
+// Ohne Welt: keine Paarungs-Akzeptanz, keine Viertel. Ergebnis: label/k/size/gen/sexual/trait_mean.
+void evo_cluster_row(const evo_agent* a, double* row);
+void evo_cluster_rows(const double* raw, int n, const double* gen, const unsigned char* sexual, long long step,
+                      int species, double gap_mult, evo_cluster_result* r);
 
 #define EVO_GENETICS_BINS 16
 #define EVO_GENETICS_ALL (-1)
