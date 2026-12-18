@@ -41,6 +41,7 @@ typedef struct evo_cluster_result{
     double sexual[EVO_CL_MAX];                    // Anteil sexueller Agenten
     int    quad[EVO_CL_MAX][4];                   // Mitglieder je Quadrant
     double trait_mean[EVO_CL_MAX][EVO_CL_TRAITS]; // Mittelwert je Merkmal
+    double trait_sd[EVO_CL_MAX][EVO_CL_TRAITS];   // Standardabweichung je Merkmal im Cluster (Streuung der Mitglieder)
     double trait_z[EVO_CL_MAX][EVO_CL_TRAITS];    // Abweichung vom Artmittel in Standardabweichungen
     double accept[EVO_CL_MAX][EVO_CL_MAX];        // Anteil zufaelliger Paare (A, B), die sich akzeptieren
     double dist[EVO_CL_MAX][EVO_CL_MAX];          // Abstand der Cluster-Zentren (standardisiert)

@@ -40,6 +40,7 @@ typedef struct evo_lin_node{
     float gen, sexual;        // mittlere Generation, Anteil sexueller Agenten
     float untagged;           // Anteil ohne bekannte Vorfahren-Linie (Zuwanderung, frisch, aelter als das Protokoll)
     float trait[EVO_CL_TRAITS];
+    float trait_sd[EVO_CL_TRAITS]; // Standardabweichung der Mitglieder je Merkmal (0, wenn nicht bekannt)
     unsigned key;             // 24 Bit, gerundete Gene (Beschriftung, nicht eindeutig)
     int   key_dup;            // wievielter Knoten dieser Epoche mit demselben Namen (0 = der erste)
     evo_lin_edge* edge;       // [nedges], absteigend nach Anteil; dynamisch, alle Vorfahren-Linien (kein Mindestanteil, keine Obergrenze)

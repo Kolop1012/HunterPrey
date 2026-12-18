@@ -6,6 +6,7 @@
 #include "Model/EvoCluster.h"
 
 static unsigned long long rs = 12345;
+static int bad_sd = 0;
 static double ur(void){ rs = rs * 6364136223846793005ULL + 1442695040888963407ULL; return ((rs >> 11) & ((1ULL << 53) - 1)) / 9007199254740992.0; }
 static double nr(void){ double u = ur() + 1e-12, v = ur(); return sqrt(-2.0 * log(u)) * cos(6.2831853 * v); }
 
@@ -50,7 +51,12 @@ static int run(int ngroups, const int* cnt, const double* spread, int outliers, 
         for(int c = 0; c < EVO_CL_MAX; c++) if(hist[c] > m) m = hist[c];
         purity += (double)m / cnt[g];
     }
-    if(verbose) printf("  mittlere Reinheit %.3f  Silhouette:", purity / ngroups); for(int q = 1; q <= EVO_CL_MAX; q++) printf(" %.2f", r.gap[q]); printf("\n");
+    if(verbose){ printf("  mittlere Reinheit %.3f  Silhouette:", purity / ngroups); for(int q = 1; q <= EVO_CL_MAX; q++) printf(" %.2f", r.gap[q]); printf("\n"); }
+    // Streuung je Cluster: endlich, >= 0 und bei echten Gauss-Gruppen > 0 (Grundlage von "Kern +- Sigma" im Stammbaum)
+    for(int c = 0; c < k; c++) for(int j = 0; j < EVO_CL_TRAITS; j++){
+        double sdv = r.trait_sd[c][j];
+        if(!(sdv >= 0.0) || !isfinite(sdv) || (r.size[c] > 20 && j == 0 && sdv <= 0.0)){ printf("  FEHLER: trait_sd[%d][%d]=%g\n", c, j, sdv); bad_sd = 1; }
+    }
     evo_cluster_free(&r);
     free(raw); free(gen); free(sx);
     return k;
@@ -76,6 +82,7 @@ int main(void){
     rs = 77;
     int k = run(1, one, sp1, 0, 0.0, 8, 6, 1, NULL);
     if(k > 2){ printf("FEHLER: Rauschen ergibt k=%d\n", k); fails++; }
+    if(bad_sd) fails++;
     printf(fails ? "EvoCluster Regression: FEHLER\n" : "EvoCluster Regression: OK\n");
     return fails ? 1 : 0;
 }

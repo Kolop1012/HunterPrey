@@ -140,8 +140,8 @@ static double clamp01(double v){ return isfinite(v) ? (v < 0.0 ? 0.0 : (v > 1.0 
 
 // Durchschnitts-Symbol: Mittelwert der Aussehens-Gene (Ecken, Zacken, Farbton), gleiche Form- und Farbregeln wie die
 // Agenten im Weltfenster (3..8 Ecken, ab Zacken > 0.08 ein Stern, sexuell = weisser Rand).
-static void draw_icon(HDC dc, int species, const evo_lin_node* nd, int cx, int cy, int r, double alpha){
-    double l0 = clamp01(nd->trait[EVO_LIN_LOOK]), l1 = clamp01(nd->trait[EVO_LIN_LOOK + 1]), l2 = clamp01(nd->trait[EVO_LIN_LOOK + 2]);
+static void draw_icon_look(HDC dc, int species, const evo_lin_node* nd, int cx, int cy, int r, double alpha, double l0, double l1, double l2){
+    l0 = clamp01(l0); l1 = clamp01(l1); l2 = clamp01(l2);
     int corners = 3 + (int)floor(l0 * 5.0 + 0.5);
     if(corners < 3) corners = 3;
     if(corners > 8) corners = 8;
@@ -170,6 +170,35 @@ static void draw_icon(HDC dc, int species, const evo_lin_node* nd, int cx, int c
     DeleteObject(pen);
 }
 
+static void draw_icon(HDC dc, int species, const evo_lin_node* nd, int cx, int cy, int r, double alpha){
+    draw_icon_look(dc, species, nd, cx, cy, r, alpha, nd->trait[EVO_LIN_LOOK], nd->trait[EVO_LIN_LOOK + 1], nd->trait[EVO_LIN_LOOK + 2]);
+}
+
+// Kern +- Standardabweichung: zwei blasse Geister (alle Aussehens-Gene und die Groesse um +1 / -1 Sigma verschoben)
+// hinter dem Mittelwert-Koerper. Enge Cluster sehen wie ein einzelner Koerper aus, vielfaeltige wie ein Buendel.
+static void draw_icon_spread(HDC dc, int species, const evo_lin_node* nd, int cx, int cy, int r, double alpha){
+    double rel = 0.0;
+    float m = nd->trait[0], s = nd->trait_sd[0];
+    if(isfinite(m) && isfinite(s) && m > 1e-9f) rel = s / m;
+    if(rel > 0.6) rel = 0.6;
+    const float* sd = nd->trait_sd;
+    bool any = rel > 0.0;
+    for(int j = 0; j < 3 && !any; j++) if(isfinite(sd[EVO_LIN_LOOK + j]) && sd[EVO_LIN_LOOK + j] > 0.02f) any = true;
+    if(any){
+        for(int sg = 1; sg >= -1; sg -= 2){
+            double lk[3];
+            for(int j = 0; j < 3; j++){
+                double d = isfinite(sd[EVO_LIN_LOOK + j]) ? sd[EVO_LIN_LOOK + j] : 0.0;
+                lk[j] = nd->trait[EVO_LIN_LOOK + j] + sg * d;
+            }
+            int gr = (int)lround(r * (1.0 + sg * rel));
+            if(gr < 2) gr = 2;
+            draw_icon_look(dc, species, nd, cx, cy, gr, alpha * 0.3, lk[0], lk[1], lk[2]);
+        }
+    }
+    draw_icon(dc, species, nd, cx, cy, r, alpha);
+}
+
 // Wichtigkeit eines Knotens: Mitgliederzahl relativ zur groessten Gruppe derselben Art in derselben Epoche (0..1).
 // Wichtige Arten: volle Deckkraft und etwas groesser; kleine Arten blass, kleiner und als Gruppe vieler Koerper gezeichnet.
 static double node_importance(const evo_lin_node* nd, const int* maxsize){
@@ -196,7 +225,7 @@ static double body_factor(const evo_lin_node* nd, float maxbody){
 static void draw_icon_group(HDC dc, int species, const evo_lin_node* nd, int cx, int cy, double imp, double alpha, double bodyf){
     int R = (int)(10.0 * node_scale(imp) * bodyf + 0.5);
     if(R < 3) R = 3;
-    if(imp >= 0.4){ draw_icon(dc, species, nd, cx, cy, R, alpha); return; }
+    if(imp >= 0.4){ draw_icon_spread(dc, species, nd, cx, cy, R, alpha); return; }
     // sehr kleine Arten: 2..10 kleine Koerper, die zusammen etwa den Platz eines grossen einnehmen
     int k = 2 + (int)((0.4 - imp) / 0.4 * 8.0 + 0.5);
     if(k > 10) k = 10;

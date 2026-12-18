@@ -120,7 +120,7 @@ static bool reserve_lineages(evo_lin_species* s, int need){
 }
 
 static void ingest_core(int* err, evo_lin_species* s, int epoch, int rec, int k, const int* size, const double* gen,
-                        const double* sexual, const double (*trait)[EVO_CL_TRAITS], int n, const int* label,
+                        const double* sexual, const double (*trait)[EVO_CL_TRAITS], const double (*trait_sd)[EVO_CL_TRAITS], int n, const int* label,
                         const int* tag, const int* tag2, int* new_tag){
     for(int i = 0; i < n; i++) new_tag[i] = -1;
     if(k <= 0 || n <= 0) return;
@@ -156,6 +156,7 @@ static void ingest_core(int* err, evo_lin_species* s, int epoch, int rec, int k,
         nd->gen = (float)gen[c];
         nd->sexual = (float)sexual[c];
         for(int j = 0; j < EVO_CL_TRAITS; j++) nd->trait[j] = (float)trait[c][j];
+        if(trait_sd) for(int j = 0; j < EVO_CL_TRAITS; j++) nd->trait_sd[j] = (float)trait_sd[c][j];
         nd->key = evo_lineage_key(nd->trait);
         for(int p = 0; p < c; p++) if(s->node[base + p].key == nd->key) nd->key_dup++;
         int members = start[c + 1] - start[c];
@@ -229,7 +230,7 @@ static void ingest_core(int* err, evo_lin_species* s, int epoch, int rec, int k,
 void evo_lineage_ingest(evo_lineage* L, int species, int epoch, int rec, int k, const int* size, const double* gen,
                         const double* sexual, const double (*trait)[EVO_CL_TRAITS], int n, const int* label,
                         const int* tag, const int* tag2, int* new_tag){
-    ingest_core(&L->error, &L->sp[species], epoch, rec, k, size, gen, sexual, trait, n, label, tag, tag2, new_tag);
+    ingest_core(&L->error, &L->sp[species], epoch, rec, k, size, gen, sexual, trait, NULL, n, label, tag, tag2, new_tag);
 }
 
 static bool buf_open(evo_lineage* L){
@@ -303,7 +304,7 @@ void evo_lineage_record(evo_lineage* L, evo_world* w, int epoch){
                 for(int i = 0; i < r.n; i++){ tag[i] = map[r.agent[i]]->lin; tag2[i] = map[r.agent[i]]->lin2; }
                 // Die Aufnahme gilt immer den aufgezeichneten Originalen (bei aktiver Neuberechnung liegen sie in orig)
                 ingest_core(&L->error, L->orig_valid ? &L->orig[sp] : &L->sp[sp], epoch, rec, r.k, r.size, r.gen, r.sexual,
-                            (const double (*)[EVO_CL_TRAITS])r.trait_mean, r.n, r.label, tag, tag2, nt);
+                            (const double (*)[EVO_CL_TRAITS])r.trait_mean, (const double (*)[EVO_CL_TRAITS])r.trait_sd, r.n, r.label, tag, tag2, nt);
                 evo_agent** ag = malloc(sizeof(evo_agent*) * (size_t)r.n);
                 if(ag){
                     for(int i = 0; i < r.n; i++) ag[i] = map[r.agent[i]];
@@ -505,7 +506,7 @@ void evo_lineage_job_run(evo_lin_job* j){
             evo_cluster_rows(raw, n, gen, sex, sn->step, sp, gm, &r);
             if(r.n > 0 && r.k > 0){
                 ingest_core(&err, &j->out[sp], sn->epoch, sn->rec, r.k, r.size, r.gen, r.sexual,
-                            (const double (*)[EVO_CL_TRAITS])r.trait_mean, n, r.label, tag, tag2, nt);
+                            (const double (*)[EVO_CL_TRAITS])r.trait_mean, (const double (*)[EVO_CL_TRAITS])r.trait_sd, n, r.label, tag, tag2, nt);
                 if(err) j->ok = false;
             } else j->ok = r.n == 0 || r.k > 0;
             evo_cluster_free(&r);

@@ -497,6 +497,13 @@ static void cluster_core(const double* raw, int n, const double* gen_v, const un
             r->trait_z[c][j] = sd[j] > 0.0 ? (r->trait_mean[c][j] - mean[j]) / sd[j] : 0.0;
         }
     }
+    // Streuung je Merkmal im Cluster (Population, zweiter Durchlauf wegen Rundungsfehlern)
+    for(int i = 0; i < n; i++){
+        int c = r->label[i];
+        for(int j = 0; j < EVO_CL_TRAITS; j++){ double dv = raw[(size_t)i * D + j] - r->trait_mean[c][j]; r->trait_sd[c][j] += dv * dv; }
+    }
+    for(int c = 0; c < k; c++)
+        for(int j = 0; j < EVO_CL_TRAITS; j++) r->trait_sd[c][j] = r->size[c] > 0 ? sqrt(r->trait_sd[c][j] / r->size[c]) : 0.0;
     // F_ST-Analogon: Varianzanteil zwischen den Clustern (Merkmale, Marker, alles)
     double tot_t = 0.0, tot_m = 0.0, bet_t = 0.0, bet_m = 0.0;
     for(int i = 0; i < n; i++)
