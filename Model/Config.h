@@ -287,6 +287,8 @@ typedef struct sim_config{
     bool   evo_mate_output;        // dritter Netz-Ausgang: Paarungs-Flanke von <= 0.1 auf >= 0.9
     bool   evo_migration_balance;  // Zuwanderung verschiebt Kernparameter zugunsten der unterlegenen Art
     bool   evo_genetic_mutation;   // Mutations- und Lern-Parameter (Gruppe "Mutation & Lernen im Leben") als vererbte Gene
+    bool   evo_gene_rates;         // jedes Gen hat eine eigene vererbte Mutationsrate (Faktor auf die Mutationsstaerke)
+    double evo_rate_mutation;      // Standardabweichung (normalverteilt) des Schritts, mit dem alle Gen-Raten mutieren
     bool   evo_invest_output;      // weiterer Netz-Ausgang "Investition": das Netz bestimmt den Energie-Anteil fuers Kind (statt Gen)
     int    evo_start_prey, evo_start_hunters;
     int    evo_min_prey, evo_min_hunters;   // darunter wandern Agenten zu (Kopien Lebender, sonst zufaellig)

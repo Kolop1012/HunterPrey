@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -22,6 +23,15 @@ static void trait_values(const evo_agent* a, double* row){
     row[EVO_GENES + 2] = a->born.L.memory;
 }
 
+const char* evo_genetics_trait_name(int trait){
+    static char names[EVO_RATE_COUNT][40];
+    if(trait < 0 || trait >= EVO_GENETICS_TRAITS) return "";
+    if(trait < EVO_CL_TRAITS) return evo_cl_trait_names[trait];
+    int k = trait - EVO_CL_TRAITS;
+    if(!names[k][0]) snprintf(names[k], sizeof(names[k]), "Rate %s", evo_cl_trait_names[k]);
+    return names[k];
+}
+
 void evo_genetics_snapshot_free(evo_genetics_snapshot* snapshot){
     free(snapshot);
 }
@@ -41,12 +51,13 @@ evo_genetics_status evo_genetics_snapshot_create(const evo_world* w, int species
         return EVO_GENETICS_INVALID;
 
     size_t capacity = (size_t)(cluster == EVO_GENETICS_ALL ? w->count : result->n);
-    if(capacity > SIZE_MAX / sizeof(double) / EVO_CL_TRAITS) return EVO_GENETICS_NO_MEMORY;
+    if(capacity > SIZE_MAX / sizeof(double) / EVO_GENETICS_TRAITS) return EVO_GENETICS_NO_MEMORY;
     evo_genetics_snapshot* s = calloc(1, sizeof(*s));
     if(!s) return EVO_GENETICS_NO_MEMORY;
-    double* values = capacity ? malloc(capacity * EVO_CL_TRAITS * sizeof(double)) : NULL;
+    double* values = capacity ? malloc(capacity * EVO_GENETICS_TRAITS * sizeof(double)) : NULL;
     if(capacity && !values){ free(s); return EVO_GENETICS_NO_MEMORY; }
     s->step = w->step;
+    s->trait_count = w->eff.evo_gene_rates ? EVO_GENETICS_TRAITS : EVO_CL_TRAITS;
 
     for(size_t i = 0; i < capacity; i++){
         int index = cluster == EVO_GENETICS_ALL ? (int)i : result->agent[i];
@@ -57,19 +68,21 @@ evo_genetics_status evo_genetics_snapshot_create(const evo_world* w, int species
         const evo_agent* a = &w->agents[index];
         if(!a->alive || (species != EVO_GENETICS_ALL && a->species != species)) continue;
         if(cluster != EVO_GENETICS_ALL && a->species != result->species) continue;
-        trait_values(a, values + s->count * EVO_CL_TRAITS);
+        double* row = values + s->count * EVO_GENETICS_TRAITS;
+        trait_values(a, row);
+        for(int k = 0; k < EVO_RATE_COUNT; k++) row[EVO_CL_TRAITS + k] = a->g.rate[k];
         s->count++;
     }
 
-    for(int j = 0; j < EVO_CL_TRAITS; j++){
+    for(int j = 0; j < s->trait_count; j++){
         evo_genetics_trait* t = &s->trait[j];
-        t->kind = j == 7 || j == EVO_GENES - 1 ? EVO_GENETICS_BOOLEAN :
+        t->kind = j >= EVO_CL_TRAITS ? EVO_GENETICS_CONTINUOUS : j == 7 || j == EVO_GENES - 1 ? EVO_GENETICS_BOOLEAN :
                   j == EVO_GENES - 2 || j >= EVO_GENES ? EVO_GENETICS_INTEGER :
                   EVO_GENETICS_CONTINUOUS;
         t->min = t->max = t->mean = NAN;
         long double mean = 0.0L;
         for(size_t i = 0; i < s->count; i++){
-            double v = values[i * EVO_CL_TRAITS + j];
+            double v = values[i * EVO_GENETICS_TRAITS + j];
             if(!isfinite(v)) continue;
             if(!t->count) t->min = t->max = v;
             if(v < t->min) t->min = v;
@@ -98,7 +111,7 @@ evo_genetics_status evo_genetics_snapshot_create(const evo_world* w, int species
             }
         }
         for(size_t i = 0; i < s->count; i++){
-            double v = values[i * EVO_CL_TRAITS + j];
+            double v = values[i * EVO_GENETICS_TRAITS + j];
             if(!isfinite(v)) continue;
             int b = 0;
             if(t->kind == EVO_GENETICS_BOOLEAN) b = v != 0.0;

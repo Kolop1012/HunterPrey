@@ -20,7 +20,8 @@ typedef struct dist_trait{
 
 typedef struct dist_species{
     int count, selected, scroll;
-    dist_trait traits[EVO_CL_TRAITS];
+    dist_trait traits[EVO_GENETICS_TRAITS];
+    int trait_n;
     HWND combo;
 } dist_species;
 
@@ -41,7 +42,8 @@ static bool snapshot(dist_window* d, const evo_world* w, const evo_cluster_resul
         if(status != EVO_GENETICS_OK) return false;
         d->shown[s] = true;
         d->species[s].count = snap->count;
-        for(int g = 0; g < EVO_CL_TRAITS; g++){
+        d->species[s].trait_n = snap->trait_count;
+        for(int g = 0; g < snap->trait_count; g++){
             dist_trait* dest = &d->species[s].traits[g];
             dest->min = snap->trait[g].min;
             dest->max = snap->trait[g].max;
@@ -69,7 +71,7 @@ static void rect(HDC dc, int l, int t, int r, int b, COLORREF color){
 }
 
 static void name_wide(int gene, wchar_t* text, size_t n){
-    const char* name = evo_cl_trait_names[gene];
+    const char* name = evo_genetics_trait_name(gene);
     size_t i = 0;
     while(name[i] && i + 1 < n){ text[i] = (unsigned char)name[i]; i++; }
     text[i] = 0;
@@ -92,7 +94,7 @@ static int visible_rows(const RECT* r){
 }
 
 static void clamp_scroll(dist_species* s, int visible){
-    int max = EVO_CL_TRAITS - visible;
+    int max = s->trait_n - visible;
     if(max < 0) max = 0;
     if(s->scroll < 0) s->scroll = 0;
     if(s->scroll > max) s->scroll = max;
@@ -136,7 +138,7 @@ static void draw_block(HDC dc, dist_window* d, int species, const RECT* r){
     int label_width = left_w * 36 / 100;
     if(label_width < 115) label_width = 115;
     int grid_x = x0 + label_width, grid_w = x1 - grid_x - 8;
-    for(int g = ds->scroll; g < EVO_CL_TRAITS; g++){
+    for(int g = ds->scroll; g < ds->trait_n; g++){
         int y = rows_top + (g - ds->scroll) * DIST_ROW;
         if(y >= rows_bottom) break;
         if(g == ds->selected) rect(dc, x0 + 4, y, x1 - 5, y + DIST_ROW - 1, DASH_BORDER);
@@ -178,11 +180,12 @@ static void draw_block(HDC dc, dist_window* d, int species, const RECT* r){
     const wchar_t* caption = L"Originalwerte (min .. max)";
     if(ds->selected == 7) caption = L"0 = asexuell  ·  1 = sexuell";
     else if(ds->selected == 30) caption = L"0 = Flaeche  ·  1 = Einzelzelle";
+    else if(ds->selected >= EVO_CL_TRAITS) caption = L"Rate = Faktor auf die Mutationsstaerke (1 = unveraendert)";
     put_text(dc, left, bottom + 23, font_small, DASH_TEXT_DIM, ALIGN_LEFT, caption);
 
     saved = SaveDC(dc);
     IntersectClipRect(dc, x2 + 4, rows_top, x3 - 4, rows_bottom);
-    for(int g = ds->scroll; g < EVO_CL_TRAITS; g++){
+    for(int g = ds->scroll; g < ds->trait_n; g++){
         int y = rows_top + (g - ds->scroll) * DIST_ROW;
         if(y >= rows_bottom) break;
         wchar_t name[80], value[100];
@@ -246,7 +249,7 @@ static LRESULT CALLBACK dist_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         int s = LOWORD(wp) - 300;
         if(s >= 0 && s < 2 && d->shown[s]){
             int gene = (int)SendMessageW(d->species[s].combo, CB_GETCURSEL, 0, 0);
-            if(gene >= 0 && gene < EVO_CL_TRAITS){
+            if(gene >= 0 && gene < d->species[s].trait_n){
                 d->species[s].selected = gene;
                 d->species[s].scroll = gene;
                 layout(hwnd, d);
@@ -275,7 +278,7 @@ static LRESULT CALLBACK dist_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         block_rect(d, s, client.right, client.bottom, &r);
         int gene = d->species[s].scroll + (y - r.top - 68) / DIST_ROW;
         if(y >= r.top + 68 && y < r.bottom && x >= r.left && x < r.left + (r.right - r.left) * 45 / 100
-           && gene >= 0 && gene < EVO_CL_TRAITS){
+           && gene >= 0 && gene < d->species[s].trait_n){
             d->species[s].selected = gene;
             SendMessageW(d->species[s].combo, CB_SETCURSEL, gene, 0);
             InvalidateRect(hwnd, NULL, FALSE);
@@ -319,7 +322,7 @@ void view_distribution_open(const evo_world* w, const evo_cluster_result* cluste
         }
         d->species[s].combo = combo;
         SendMessageW(combo, WM_SETFONT, (WPARAM)font_text, TRUE);
-        for(int g = 0; g < EVO_CL_TRAITS; g++){
+        for(int g = 0; g < d->species[s].trait_n; g++){
             wchar_t name[80];
             name_wide(g, name, 80);
             SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)name);

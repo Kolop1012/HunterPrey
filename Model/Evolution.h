@@ -53,9 +53,18 @@ typedef struct evo_genome{
     double hebb_clip;   // Hebb-Lernen haelt jedes Gewicht innerhalb +-hebb_clip
     int    inputs;      // Anzahl aktiver Netzeingaenge (5 Pflichtsinne bis EVO_INPUT)
     bool   grass_precision; // false: Mittel der bedeckten Zellen, true: einzelne Zelle unter der Mitte
+    // Eigene Mutationsrate je Gen (nur benutzt mit evo_gene_rates): Faktor auf die Mutationsstaerke dieses Gens.
+    // Index = Gen-Index wie in evo_genome_values, danach Encoder-Breite, Schichten, GRU (EVO_RATE_HIDDEN ...).
+    // Start 1 = unveraendert; vererbt wie ein Gen, mutiert normalverteilt mit evo_rate_mutation.
+    double rate[34];
 } evo_genome;
 
 #define EVO_GENES 31   // Anzahl Gen-Werte in der Statistik (siehe evo_gene_names)
+#define EVO_RATE_HIDDEN EVO_GENES
+#define EVO_RATE_LAYERS (EVO_GENES + 1)
+#define EVO_RATE_MEMORY (EVO_GENES + 2)
+#define EVO_RATE_COUNT (EVO_GENES + 3)
+_Static_assert(sizeof(((evo_genome*)0)->rate) / sizeof(double) == EVO_RATE_COUNT, "rate[] passt nicht zu EVO_RATE_COUNT");
 extern const char* evo_gene_names[EVO_GENES];
 void evo_genome_values(const evo_genome* g, double* v);      // die EVO_GENES Gen-Werte in der Reihenfolge von evo_gene_names
 bool evo_mates_accept(const evo_genome* a, const evo_genome* b);   // wuerden sich beide als Partner akzeptieren?
@@ -105,7 +114,7 @@ typedef struct evo_grass_cfg{
 // Welt-Drift durch Zuwanderung (evo_world_drift / evo_world_drift_all, Tabelle drift_table in Evolution.c):
 // die ersten EVO_DRIFT_BASIC Werte driften mit evo_world_drift, alle EVO_DRIFT_COUNT mit evo_world_drift_all.
 #define EVO_DRIFT_BASIC 17
-#define EVO_DRIFT_COUNT 81
+#define EVO_DRIFT_COUNT 82
 const char* evo_drift_name(int k);   // Registry-Schluessel des k-ten Drift-Werts
 
 // Stagnation: veraendert sich die Population noch? Ereignisse je Art, siehe update_stagnation().

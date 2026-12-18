@@ -605,6 +605,25 @@ Formmutation, Rauschen auf neue Neuronen, Hebb-Mutationsschritt und Hebb-Gewicht
 - Ohne den Schalter werden fuer diese Gene keine Zufallszahlen gezogen: Laeufe sind genau wie vorher.
 - Erscheinen in der Statistik (Gen-Mittel), im Log und in der Cluster-Analyse.
 
+## Eigene Mutationsrate je Gen
+
+Schalter `evo_gene_rates` (aus = Verhalten wie vorher, keine zusaetzlichen Zufallszahlen) und Faktor
+`evo_rate_mutation` (Gruppe "Mutation & Lernen im Leben", beide LIVE). Jeder Agent traegt `rate[34]`: eine Rate je
+Gen (Reihenfolge von `evo_genome_values`, inkl. Eingangszahl und Gras-Genauigkeit) plus je eine fuer Breite,
+Schichten und GRU-Groesse der Netzform. Start 1.
+- Rate = Multiplikator auf die Mutations*staerke* des Gens: stetige Gene Schritt `mutation x Rate`; fuer die
+  Wahrscheinlichkeit bei sexuell, Gras-Genauigkeit und Eingangszahl `mutation x Rate`; je Formdimension
+  `Formmutation/3 x Rate` (unabhaengig, mind. Breite/GRU/Schichten 1).
+- Die Raten selbst mutieren additiv normalverteilt: `Rate' = Rate + evo_rate_mutation x N(0,1)`, begrenzt auf
+  0.01..20. Raten haben keine eigene Rate (kein Aufschaukeln). Zum Mutieren dienen die Raten des Elternteils.
+- Kreuzung: jede Rate von einem zufaelligen Elternteil; Teilung kopiert. Zuwanderer: Raten der Quelle (frisch: 1),
+  dann dieselbe Mutation; Netzform nutzt die Breiten-/Schicht-/GRU-Rate.
+- Raten erscheinen in "Genetic Distribution" (Auswahl, Verteilung, Durchschnittsgenom, Cluster-Filter) als Zeilen
+  "Rate <Gen>", nur bei eingeschaltetem Schalter; die Cluster-Analyse selbst nutzt sie nicht.
+- Live einschalten: Agenten, die vorher geboren wurden, haben Rate 1 (Start/Kopie) und mutieren sie ab ihrer ersten
+  Geburt; Ausschalten laesst die Raten unveraendert erhalten, nur wirkungslos.
+- Test: `evo_rates_check.c` (`gcc -O2 -fopenmp evo_rates_check.c Model/NeuralLogic.c Model/Config.c -o evo_rates_check.exe -lm`).
+
 Tooltip im Startfenster (Evolutions-Modus): jeder Parameter hat eine Zeile "Genetisch: ..." (`cfg_param_genetics()`
 in Config.c): JA = Startwert eines Gens bzw. des vererbten Netzes, "mit Mutation & Lernen als Gene" = nur mit dem
 Schalter, "Grundwert fest" = ein Gen skaliert ihn je Agent, sonst "nein - gilt fest fuer alle Agenten".

@@ -75,11 +75,18 @@ typedef struct evo_genetics_trait {
     evo_genetics_bin bin[EVO_GENETICS_BINS];
 } evo_genetics_trait;
 
+// Verteilungsmerkmale: die EVO_CL_TRAITS Gene/Formen, danach die geerbten Mutationsraten (Index
+// EVO_CL_TRAITS + k = rate[k], gleiche Namen/Reihenfolge wie evo_cl_trait_names). Die Cluster-Analyse
+// selbst nutzt die Raten nicht.
+#define EVO_GENETICS_TRAITS (EVO_CL_TRAITS + EVO_RATE_COUNT)
+
 typedef struct evo_genetics_snapshot {
     long long step;
     size_t count;           // ausgewaehlte lebende Agenten
-    evo_genetics_trait trait[EVO_CL_TRAITS];
+    int trait_count;        // EVO_GENETICS_TRAITS mit evo_gene_rates, sonst EVO_CL_TRAITS
+    evo_genetics_trait trait[EVO_GENETICS_TRAITS];
 } evo_genetics_snapshot;
+extern const char* evo_genetics_trait_name(int trait);   // auch fuer Raten ("Rate ...")
 
 typedef enum {
     EVO_GENETICS_OK, EVO_GENETICS_INVALID, EVO_GENETICS_NO_MEMORY

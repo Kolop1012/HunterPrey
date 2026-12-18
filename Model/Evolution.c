@@ -101,7 +101,7 @@ static const drift_entry drift_table[] = {
     {"evo_hunger_aging", -1, false}, {"evo_action_noise", -1, false},
     {"evo_weight_mutations", -1, true}, {"evo_weight_sigma", -1, true}, {"evo_struct_mutations", -1, true},
     {"evo_arch_mutation", -1, true}, {"evo_arch_step", -1, true}, {"evo_arch_noise", -1, true},
-    {"evo_hebb_mut", -1, true}, {"evo_hebb_clip", -1, true},
+    {"evo_hebb_mut", -1, true}, {"evo_hebb_clip", -1, true}, {"evo_rate_mutation", -1, false},
 };
 _Static_assert(sizeof(drift_table) / sizeof(drift_table[0]) == EVO_DRIFT_COUNT, "EVO_DRIFT_COUNT passt nicht zu drift_table");
 
@@ -515,41 +515,67 @@ static evo_genome default_genome(const evo_world* w, int species, uint64_t* rng)
     g.hebb_clip = c->evo_hebb_clip;
     g.inputs = EVO_CORE_INPUT;
     g.grass_precision = false;
+    for(int k = 0; k < EVO_RATE_COUNT; k++) g.rate[k] = 1.0;
     clamp_meta_genes(&g);
     return g;
+}
+
+#define EVO_RATE_MIN 0.01
+#define EVO_RATE_MAX 20.0
+
+static void clamp_rates(evo_genome* g){
+    for(int k = 0; k < EVO_RATE_COUNT; k++) g->rate[k] = clampd(g->rate[k], EVO_RATE_MIN, EVO_RATE_MAX);
+}
+
+// Jede Rate macht einen eigenen normalverteilten Schritt (additiv, Standardabweichung rate_mut). Die Raten haben
+// keine eigene Rate: kein rekursives Wachstum.
+static void mutate_rates(evo_genome* g, double rate_mut, uint64_t* rng){
+    for(int k = 0; k < EVO_RATE_COUNT; k++) g->rate[k] += rate_mut * grand(rng);
+    clamp_rates(g);
+}
+
+// Mutationsstaerke je Gen: sigma, mit Gen-Raten sigma x Rate des Gens.
+static void strengths(const evo_genome* g, double sigma, double rate_mut, double* s){
+    for(int k = 0; k < EVO_RATE_COUNT; k++) s[k] = rate_mut >= 0.0 ? sigma * g->rate[k] : sigma;
 }
 
 // Mutation: Groessen mit Faktor (log-normal), Anteile additiv, Schalter kippt mit Wahrscheinlichkeit = Mutationsstaerke.
 // meta: auch die Mutations- und Lern-Gene (nur mit evo_genetic_mutation; sonst keine Zufallszahlen dafuer, damit
 // Laeufe ohne den Schalter genau wie vorher ablaufen)
-static void mutate_genome(evo_genome* g, double sigma, uint64_t* rng, bool meta){
-    g->size *= exp(sigma * grand(rng));
-    g->sight *= exp(sigma * grand(rng));
-    g->fertility *= exp(sigma * grand(rng));
-    g->mutation *= exp(sigma * grand(rng));
-    g->muscle += sigma * grand(rng);
-    g->threshold += sigma * grand(rng);
-    g->invest += sigma * grand(rng);
-    if(urand(rng) < sigma) g->inputs += urand(rng) < 0.5 ? -1 : 1;
-    if(urand(rng) < sigma) g->sexual = !g->sexual;
-    if(urand(rng) < sigma) g->grass_precision = !g->grass_precision;
-    g->wiring += sigma * grand(rng);
-    for(int k = 0; k < 4; k++) g->hebb[k] += sigma * grand(rng);
-    for(int k = 0; k < 3; k++){ g->look[k] += sigma * grand(rng); g->pref[k] += sigma * grand(rng); }
-    g->tolerance += sigma * grand(rng);
+// rate_mut >= 0: eigene Mutationsrate je Gen (s[k] = sigma x Rate), danach mutieren die Raten; < 0: wie bisher.
+static void mutate_genome_r(evo_genome* g, double sigma, uint64_t* rng, bool meta, double rate_mut){
+    double s[EVO_RATE_COUNT];
+    strengths(g, sigma, rate_mut, s);
+    g->size *= exp(s[0] * grand(rng));
+    g->sight *= exp(s[2] * grand(rng));
+    g->fertility *= exp(s[5] * grand(rng));
+    g->mutation *= exp(s[6] * grand(rng));
+    g->muscle += s[1] * grand(rng);
+    g->threshold += s[3] * grand(rng);
+    g->invest += s[4] * grand(rng);
+    if(urand(rng) < s[29]) g->inputs += urand(rng) < 0.5 ? -1 : 1;
+    if(urand(rng) < s[7]) g->sexual = !g->sexual;
+    if(urand(rng) < s[30]) g->grass_precision = !g->grass_precision;
+    g->wiring += s[8] * grand(rng);
+    for(int k = 0; k < 4; k++) g->hebb[k] += s[10 + k] * grand(rng);
+    for(int k = 0; k < 3; k++){ g->look[k] += s[14 + k] * grand(rng); g->pref[k] += s[17 + k] * grand(rng); }
+    g->tolerance += s[20] * grand(rng);
     if(meta){
-        g->mut_weights *= exp(sigma * grand(rng));
-        g->mut_sigma *= exp(sigma * grand(rng));
-        g->mut_struct *= exp(sigma * grand(rng));
-        g->arch_prob *= exp(sigma * grand(rng));
-        g->arch_step *= exp(sigma * grand(rng));
-        g->arch_noise *= exp(sigma * grand(rng));
-        g->hebb_mut *= exp(sigma * grand(rng));
-        g->hebb_clip *= exp(sigma * grand(rng));
+        g->mut_weights *= exp(s[21] * grand(rng));
+        g->mut_sigma *= exp(s[22] * grand(rng));
+        g->mut_struct *= exp(s[23] * grand(rng));
+        g->arch_prob *= exp(s[24] * grand(rng));
+        g->arch_step *= exp(s[25] * grand(rng));
+        g->arch_noise *= exp(s[26] * grand(rng));
+        g->hebb_mut *= exp(s[27] * grand(rng));
+        g->hebb_clip *= exp(s[28] * grand(rng));
     }
+    if(rate_mut >= 0.0) mutate_rates(g, rate_mut, rng);
     clamp_genome(g);
 }
+static void mutate_genome(evo_genome* g, double sigma, uint64_t* rng, bool meta){ mutate_genome_r(g, sigma, rng, meta, -1.0); }
 
+// Hebb-Staerke: Mutationsstaerke sigma (mit Gen-Raten sigma x Rate des Gens, Index 9)
 static void mutate_hebb_rate(evo_genome* g, double sigma, double step, uint64_t* rng){
     g->hebb_rate += step * (sigma / 0.05) * grand(rng);
     clamp_genome(g);
@@ -568,34 +594,41 @@ static int immigrant_count(int center, double sigma, int minimum, int maximum, u
 }
 
 // Zuwanderer: jedes stetige Gen unabhaengig normalverteilt um den Ausgangswert.
-static void mutate_immigrant(evo_genome* g, double sigma, double hebb_step, uint64_t* rng, bool meta){
-    g->size += sigma * fmax(fabs(g->size), 0.2) * grand(rng);
-    g->sight += sigma * fmax(fabs(g->sight), 0.1) * grand(rng);
-    g->fertility += sigma * fmax(fabs(g->fertility), 10.0) * grand(rng);
-    g->mutation += sigma * fmax(fabs(g->mutation), 1e-4) * grand(rng);
-    g->muscle += sigma * grand(rng);
-    g->threshold += sigma * grand(rng);
-    g->invest += sigma * grand(rng);
-    g->wiring += sigma * grand(rng);
-    g->hebb_rate += sigma * (fmax(hebb_step, 1e-5) / 0.05) * grand(rng);
-    for(int k = 0; k < 4; k++) g->hebb[k] += sigma * grand(rng);
-    for(int k = 0; k < 3; k++){ g->look[k] += sigma * grand(rng); g->pref[k] += sigma * grand(rng); }
-    g->tolerance += sigma * grand(rng);
+// rate_mut >= 0: eigene Mutationsrate je Gen (Streuung sigma x Rate des Gens), danach mutieren die Raten.
+static void mutate_immigrant_r(evo_genome* g, double sigma, double hebb_step, uint64_t* rng, bool meta, double rate_mut){
+    double s[EVO_RATE_COUNT];
+    strengths(g, sigma, rate_mut, s);
+    g->size += s[0] * fmax(fabs(g->size), 0.2) * grand(rng);
+    g->sight += s[2] * fmax(fabs(g->sight), 0.1) * grand(rng);
+    g->fertility += s[5] * fmax(fabs(g->fertility), 10.0) * grand(rng);
+    g->mutation += s[6] * fmax(fabs(g->mutation), 1e-4) * grand(rng);
+    g->muscle += s[1] * grand(rng);
+    g->threshold += s[3] * grand(rng);
+    g->invest += s[4] * grand(rng);
+    g->wiring += s[8] * grand(rng);
+    g->hebb_rate += s[9] * (fmax(hebb_step, 1e-5) / 0.05) * grand(rng);
+    for(int k = 0; k < 4; k++) g->hebb[k] += s[10 + k] * grand(rng);
+    for(int k = 0; k < 3; k++){ g->look[k] += s[14 + k] * grand(rng); g->pref[k] += s[17 + k] * grand(rng); }
+    g->tolerance += s[20] * grand(rng);
     if(meta){
-        g->mut_weights += sigma * fmax(fabs(g->mut_weights), 0.1) * grand(rng);
-        g->mut_sigma += sigma * fmax(fabs(g->mut_sigma), 1e-3) * grand(rng);
-        g->mut_struct += sigma * fmax(fabs(g->mut_struct), 0.1) * grand(rng);
-        g->arch_prob += sigma * fmax(fabs(g->arch_prob), 1e-4) * grand(rng);
-        g->arch_step += sigma * fmax(fabs(g->arch_step), 1.0) * grand(rng);
-        g->arch_noise += sigma * fmax(fabs(g->arch_noise), 1e-3) * grand(rng);
-        g->hebb_mut += sigma * fmax(fabs(g->hebb_mut), 1e-5) * grand(rng);
-        g->hebb_clip += sigma * fmax(fabs(g->hebb_clip), 0.01) * grand(rng);
+        g->mut_weights += s[21] * fmax(fabs(g->mut_weights), 0.1) * grand(rng);
+        g->mut_sigma += s[22] * fmax(fabs(g->mut_sigma), 1e-3) * grand(rng);
+        g->mut_struct += s[23] * fmax(fabs(g->mut_struct), 0.1) * grand(rng);
+        g->arch_prob += s[24] * fmax(fabs(g->arch_prob), 1e-4) * grand(rng);
+        g->arch_step += s[25] * fmax(fabs(g->arch_step), 1.0) * grand(rng);
+        g->arch_noise += s[26] * fmax(fabs(g->arch_noise), 1e-3) * grand(rng);
+        g->hebb_mut += s[27] * fmax(fabs(g->hebb_mut), 1e-5) * grand(rng);
+        g->hebb_clip += s[28] * fmax(fabs(g->hebb_clip), 0.01) * grand(rng);
     }
-    g->inputs = immigrant_count(g->inputs, sigma, EVO_CORE_INPUT, EVO_INPUT, rng);
-    double sex_flip = sigma > 0.0 ? clampd(sigma, 0.01, 0.5) : 0.0;
+    g->inputs = immigrant_count(g->inputs, s[29], EVO_CORE_INPUT, EVO_INPUT, rng);
+    double sex_flip = s[7] > 0.0 ? clampd(s[7], 0.01, 0.5) : 0.0;
     if(urand(rng) < sex_flip) g->sexual = !g->sexual;
-    if(urand(rng) < sigma) g->grass_precision = !g->grass_precision;
+    if(urand(rng) < s[30]) g->grass_precision = !g->grass_precision;
+    if(rate_mut >= 0.0) mutate_rates(g, rate_mut, rng);
     clamp_genome(g);
+}
+static void mutate_immigrant(evo_genome* g, double sigma, double hebb_step, uint64_t* rng, bool meta){
+    mutate_immigrant_r(g, sigma, hebb_step, rng, meta, -1.0);
 }
 
 static long long immigrant_param_count(int input, int hidden, int layers, int memory, int output){
@@ -605,12 +638,13 @@ static long long immigrant_param_count(int input, int hidden, int layers, int me
 }
 
 // Hoechstens eine Verdopplung grosser Netze je Zuwanderung; kleine Netze duerfen auf 4096 Parameter wachsen.
-static void immigrant_shape(nn_layout* shape, int* inputs, double sigma, uint64_t* rng){
+// dim_sigma (optional, 3 Werte): eigene Streuung fuer Encoder-Breite, Schichten, GRU (Gen-Raten)
+static void immigrant_shape_r(nn_layout* shape, int* inputs, double sigma, const double* dim_sigma, uint64_t* rng){
     int want[4] = {
         *inputs,
-        immigrant_count(shape->hidden, sigma, 1, INT_MAX, rng),
-        immigrant_count(shape->layers, sigma, 1, INT_MAX, rng),
-        immigrant_count(shape->memory, sigma, 1, INT_MAX, rng)
+        immigrant_count(shape->hidden, dim_sigma ? dim_sigma[0] : sigma, 1, INT_MAX, rng),
+        immigrant_count(shape->layers, dim_sigma ? dim_sigma[1] : sigma, 1, INT_MAX, rng),
+        immigrant_count(shape->memory, dim_sigma ? dim_sigma[2] : sigma, 1, INT_MAX, rng)
     };
     int values[4] = {shape->input, shape->hidden, shape->layers, shape->memory};
     long long base = immigrant_param_count(values[0], values[1], values[2], values[3], shape->output);
@@ -632,6 +666,9 @@ static void immigrant_shape(nn_layout* shape, int* inputs, double sigma, uint64_
     }
     *inputs = shape->input = values[0];
     shape->hidden = values[1]; shape->layers = values[2]; shape->memory = values[3];
+}
+static void immigrant_shape(nn_layout* shape, int* inputs, double sigma, uint64_t* rng){
+    immigrant_shape_r(shape, inputs, sigma, NULL, rng);
 }
 
 static int poisson(double lambda, uint64_t* rng){
@@ -707,6 +744,27 @@ static void noise_arch_growth(evo_world* w, neural_net* net, const evo_genome* g
 
 // Formmutation (+-Neuronen oder Schicht). nn_reshape zieht Zufall aus rand(), daher nur seriell.
 static void mutate_arch_evo(evo_world* w, neural_net* net, const evo_genome* g){
+    if(w->eff.evo_gene_rates){
+        // Eigene Rate je Dimension: Breite, Schichten, GRU wuerfeln unabhaengig (Wahrscheinlichkeit = Formmutation/3 x Rate)
+        double base = gm_arch_prob(w, g) / 3.0;
+        int H = net->L.hidden, LY = net->L.layers, M = net->L.memory, step = gm_arch_step(w, g);
+        int H0 = H, M0 = M, LY0 = LY;
+        if(urand(&w->rng) < clampd(base * g->rate[EVO_RATE_HIDDEN], 0.0, 1.0)){
+            H += urand(&w->rng) < 0.5 ? step : -step;
+            if(H < 1) H = 1;
+        }
+        if(urand(&w->rng) < clampd(base * g->rate[EVO_RATE_LAYERS], 0.0, 1.0)){
+            LY += urand(&w->rng) < 0.5 ? 1 : -1;
+            if(LY < 1) LY = 1;
+        }
+        if(urand(&w->rng) < clampd(base * g->rate[EVO_RATE_MEMORY], 0.0, 1.0)){
+            M += urand(&w->rng) < 0.5 ? step : -step;
+            if(M < 1) M = 1;
+        }
+        if(H != H0 || M != M0 || LY != LY0) nn_reshape(net, NULL, H, LY, M);
+        noise_arch_growth(w, net, g, H0, M0);
+        return;
+    }
     if(urand(&w->rng) < gm_arch_prob(w, g)){
         int H = net->L.hidden, LY = net->L.layers, M = net->L.memory;
         int kind = (int)(urand(&w->rng) * 3.0);
@@ -1698,14 +1756,25 @@ static void plan_birth(const evo_world* w, birth_job* j){
             if(urand(rng) < 0.5) g.hebb_mut = b->g.hebb_mut;
             if(urand(rng) < 0.5) g.hebb_clip = b->g.hebb_clip;
         }
+        if(w->eff.evo_gene_rates){
+            // eigene Raten: wie die Gene, je Rate zufaellig von einem Elternteil
+            for(int k = 0; k < EVO_RATE_COUNT; k++) g.rate[k] = urand(rng) < 0.5 ? a->g.rate[k] : b->g.rate[k];
+        } else {
+            memcpy(g.rate, a->g.rate, sizeof(g.rate));
+        }
         sigma = 0.5 * (a->g.mutation + b->g.mutation);
         // Netze: das geerbte, nicht das im Leben Gelernte. Gleiche Form: jedes Gewicht (und damit jede Verbindung)
         // zufaellig von einem Elternteil.
         first = urand(rng) < 0.5 ? ia : ib;
         second = first == ia ? ib : ia;
     }
-    mutate_genome(&g, sigma, rng, w->eff.evo_genetic_mutation);
-    mutate_hebb_rate(&g, sigma, gm_hebb_mut(w, &g), rng);
+    double rate_mut = w->eff.evo_gene_rates ? w->eff.evo_rate_mutation : -1.0;
+    mutate_genome_r(&g, sigma, rng, w->eff.evo_genetic_mutation, rate_mut);
+    {
+        // Hebb-Staerke mit der Rate des Gens (Index 9) der Eltern: g.rate wurde oben schon mutiert, daher die des Elternteils
+        double hs = rate_mut >= 0.0 ? sigma * a->g.rate[9] : sigma;
+        mutate_hebb_rate(&g, hs, gm_hebb_mut(w, &g), rng);
+    }
     // Lebensfaehigkeit: bekommt das Kind weniger als evo_min_birth_energy seiner Kapazitaet, findet keine Geburt
     // statt (die Eltern zahlen nichts). Sonst gewinnen winzige Kinder im Sekundentakt.
     double inv_a = invest_of(w, a), inv_b = b != NULL ? invest_of(w, b) : 0.0;
@@ -2027,8 +2096,11 @@ static void immigrate(evo_world* w){
                 shape.output = evo_output_count(&w->eff);
             }
             double source_sigma = g.mutation;
-            mutate_immigrant(&g, source_sigma, gm_hebb_mut(w, &g), &w->rng, w->eff.evo_genetic_mutation);
-            immigrant_shape(&shape, &g.inputs, source_sigma, &w->rng);
+            double dim_sigma[3];
+            double rate_mut = w->eff.evo_gene_rates ? w->eff.evo_rate_mutation : -1.0;
+            mutate_immigrant_r(&g, source_sigma, gm_hebb_mut(w, &g), &w->rng, w->eff.evo_genetic_mutation, rate_mut);
+            for(int k = 0; k < 3; k++) dim_sigma[k] = rate_mut >= 0.0 ? source_sigma * g.rate[EVO_RATE_HIDDEN + k] : source_sigma;
+            immigrant_shape_r(&shape, &g.inputs, source_sigma, dim_sigma, &w->rng);
             if(pick >= 0){
                 copy_brain(&brain, &w->agents[pick].born);
                 mutate_brain_evo(w, &brain, &g, g.mutation, &shape);
