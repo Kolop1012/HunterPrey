@@ -141,7 +141,7 @@ static double clamp01(double v){ return isfinite(v) ? (v < 0.0 ? 0.0 : (v > 1.0 
 
 // Durchschnitts-Symbol: Mittelwert der Aussehens-Gene (Ecken, Zacken, Farbton), gleiche Form- und Farbregeln wie die
 // Agenten im Weltfenster (3..8 Ecken, ab Zacken > 0.08 ein Stern, sexuell = weisser Rand).
-static void draw_icon(HDC dc, int species, const evo_lin_node* nd, int cx, int cy, int r, bool lit){
+static void draw_icon(HDC dc, int species, const evo_lin_node* nd, int cx, int cy, int r, double alpha){
     double l0 = clamp01(nd->trait[EVO_LIN_LOOK]), l1 = clamp01(nd->trait[EVO_LIN_LOOK + 1]), l2 = clamp01(nd->trait[EVO_LIN_LOOK + 2]);
     int corners = 3 + (int)floor(l0 * 5.0 + 0.5);
     if(corners < 3) corners = 3;
@@ -160,7 +160,7 @@ static void draw_icon(HDC dc, int species, const evo_lin_node* nd, int cx, int c
     }
     COLORREF fill = view_look_color(species, l2);
     COLORREF line = nd->sexual >= 0.5f ? RGB(255, 255, 255) : RGB(20, 20, 20);
-    if(!lit){ fill = dim(fill); line = dim(line); }
+    if(alpha < 1.0){ fill = blend_color(DASH_PANEL, fill, alpha); line = blend_color(DASH_PANEL, line, alpha); }
     HBRUSH br = CreateSolidBrush(fill);
     HPEN pen = CreatePen(PS_SOLID, 1, line);
     HGDIOBJ ob = SelectObject(dc, br), op = SelectObject(dc, pen);
@@ -171,6 +171,28 @@ static void draw_icon(HDC dc, int species, const evo_lin_node* nd, int cx, int c
     DeleteObject(pen);
 }
 
+// Wichtigkeit eines Knotens: Mitgliederzahl relativ zur groessten Gruppe derselben Art in derselben Epoche (0..1).
+// Wichtige Arten: volle Deckkraft und etwas groesser; kleine Arten blass, kleiner und als Gruppe vieler Koerper gezeichnet.
+static double node_importance(const evo_lin_node* nd, const int* maxsize){
+    int m = maxsize[nd->rec];
+    if(m <= 0 || nd->size <= 0) return 0.0;
+    return sqrt((double)nd->size / (double)m);
+}
+
+static void draw_icon_group(HDC dc, int species, const evo_lin_node* nd, int cx, int cy, double imp, double alpha){
+    int R = 8 + (int)(4.0 * imp + 0.5);
+    if(imp >= 0.4){ draw_icon(dc, species, nd, cx, cy, R, alpha); return; }
+    // sehr kleine Arten: 2..10 kleine Koerper, die zusammen etwa den Platz eines grossen einnehmen
+    int k = 2 + (int)((0.4 - imp) / 0.4 * 8.0 + 0.5);
+    if(k > 10) k = 10;
+    int br = (int)(R * 0.75 / sqrt((double)k) + 0.5);
+    if(br < 2) br = 2;
+    for(int j = 0; j < k; j++){
+        double d = (R - br) * sqrt((j + 0.5) / k), a = j * 2.3999632;
+        draw_icon(dc, species, nd, cx + (int)lround(cos(a) * d), cy + (int)lround(sin(a) * d), br, alpha);
+    }
+}
+
 static void draw_disc(HDC dc, int cx, int cy, int r, COLORREF fill, COLORREF line){
     HBRUSH br = CreateSolidBrush(fill);
     HPEN pen = CreatePen(PS_SOLID, 1, line);
@@ -224,7 +246,13 @@ static void draw_species(HDC dc, const evo_lineage* L, int species, int slot, in
                  L"Noch keine Daten: das Protokoll fuellt sich nach jeder Epoche (Einstellung \"Abstammung protokollieren\").");
         return;
     }
-    int saved = SaveDC(dc);
+    int* maxsize = calloc((size_t)(evo_lineage_shown_recs(L) + 1), sizeof(int));
+    if(maxsize == NULL) return;
+    for(int i = 0; i < sp->n; i++){
+        int rc = sp->node[i].rec;
+        if(rc >= 0 && rc <= evo_lineage_shown_recs(L) && sp->node[i].size > maxsize[rc]) maxsize[rc] = sp->node[i].size;
+    }
+    int saved = SaveDC(dc);
     IntersectClipRect(dc, plot.left, plot.top - 16, plot.right, plot.bottom);
     // Epochen-Achse
     int step = 1;
@@ -273,13 +301,18 @@ static void draw_species(HDC dc, const evo_lineage* L, int species, int slot, in
         evo_lin_kind kind = evo_lineage_kind(sp, i);
         COLORREF ring = kind == EVO_LIN_MERGE ? RGB(255, 255, 255) : (kind == EVO_LIN_FOUNDER ? DASH_RECORD : col);
         if(icons){
-            draw_disc(dc, x, y, 13, blend_color(DASH_PANEL, col, lit ? 0.35 : 0.12), lit ? ring : dim(ring));
-            draw_icon(dc, species, nd, x, y, 9, lit);
+            double imp = node_importance(nd, maxsize);
+            double alpha = (0.3 + 0.7 * imp) * (lit ? 1.0 : 0.3);
+            int rb = 10 + (int)(3.0 * imp + 0.5);
+            draw_disc(dc, x, y, rb, blend_color(DASH_PANEL, col, (lit ? 0.35 : 0.12) * (0.4 + 0.6 * imp)), blend_color(DASH_PANEL, ring, alpha));
+            draw_icon_group(dc, species, nd, x, y, imp, alpha);
         } else {
             int r = node_radius(nd);
-            draw_disc(dc, x, y, r, lit ? col : dim(col), lit ? ring : dim(ring));
+            double imp = node_importance(nd, maxsize);
+            COLORREF fc = blend_color(DASH_PANEL, col, (0.3 + 0.7 * imp) * (lit ? 1.0 : 0.3));
+            draw_disc(dc, x, y, r, fc, lit ? blend_color(DASH_PANEL, ring, 0.3 + 0.7 * imp) : dim(ring));
         }
-        if(i == lin_hover_node && lin_hover_species == species) draw_disc(dc, x, y, 16, DASH_PANEL, RGB(255, 255, 255)), icons ? draw_icon(dc, species, nd, x, y, 11, true) : draw_disc(dc, x, y, node_radius(nd), col, RGB(255, 255, 255));
+        if(i == lin_hover_node && lin_hover_species == species) draw_disc(dc, x, y, 16, DASH_PANEL, RGB(255, 255, 255)), icons ? draw_icon(dc, species, nd, x, y, 11, 1.0) : draw_disc(dc, x, y, node_radius(nd), col, RGB(255, 255, 255));
     }
     // Linienende: Name rechts vom letzten Knoten, Kreuz bei ausgestorbenen
     for(int l = 0; l < sp->lineages; l++){
@@ -302,6 +335,7 @@ static void draw_species(HDC dc, const evo_lineage* L, int species, int slot, in
         put_text(dc, x + (dead ? 28 : 18), y - 7, font_small, lit ? DASH_TEXT_DIM : dim(DASH_TEXT_DIM), ALIGN_LEFT, wn);
     }
     RestoreDC(dc, saved);
+    free(maxsize);
 }
 
 static const wchar_t* kind_text(evo_lin_kind k){
