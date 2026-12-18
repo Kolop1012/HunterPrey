@@ -67,6 +67,7 @@ typedef struct arena_resize{
 } arena_resize;
 
 #define ARENA_RESIZE_INIT {ARENA_SIZE, ARENA_SIZE, 0, 0, 0, false}
+#define ARENA_RENDER_MAX 4096
 void arena_resize_fit(arena_resize* r, int width, int height, int panel_width);
 bool arena_resize_hit(const arena_resize* r, int x, int y);
 bool arena_resize_begin(arena_resize* r, int x, int y);

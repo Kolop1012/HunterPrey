@@ -22,9 +22,11 @@ static bool evo_paused = false;
 static bool evo_dirty = true;
 static unsigned* grass_pixels = NULL;
 static int grass_pixels_n = 0;
+static int grass_failed_n = 0;
 static arena_resize evo_arena = ARENA_RESIZE_INIT;
 static int evo_panel_scroll = 0;
 static int evo_panel_bottom = 0;
+static void rs_release(void);
 
 #define EVO_PANEL_WIDTH 780
 #define EVO_PANEL_X (WINDOW_PADDING + evo_arena.size + 40)
@@ -42,8 +44,7 @@ static int view_drag_x, view_drag_y;
 static double view_drag_cx, view_drag_cy;
 
 static double view_span(void){ return view_world / view_zoom; }
-static double view_scale(void){ return (double)ARENA_SIZE / view_span(); }
-static double view_screen_scale(void){ return (double)evo_arena.size / view_span(); }
+static double view_scale(void){ return (double)evo_arena.size / view_span(); }
 static void view_clamp(void){
     double half = 0.5 * view_span();
     if(view_cx < half) view_cx = half;
@@ -57,7 +58,7 @@ static bool in_arena(int x, int y){
     return x >= WINDOW_PADDING && x < WINDOW_PADDING + evo_arena.size && y >= WINDOW_PADDING && y < WINDOW_PADDING + evo_arena.size;
 }
 static int evo_pick(const evo_world* w, int mx, int my){
-    double s = view_screen_scale();
+    double s = view_scale();
     double wx = view_x0() + (mx - WINDOW_PADDING) / s, wy = view_y0() + (my - WINDOW_PADDING) / s;
     int best = -1;
     double bd = 1e30;
@@ -139,6 +140,11 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         printf("  Fenster geschlossen, die Evolution laeuft ohne Anzeige weiter (Konsole: Strg+C beendet)\n");
         return 0;
     }
+    if(msg == WM_DESTROY){
+        rs_release();
+        if(evo_window == hwnd) evo_window = NULL;
+        return 0;
+    }
     if(msg == WM_ERASEBKGND) return 1;
     if(msg == WM_GETMINMAXINFO){
         arena_resize_min_track(hwnd, (MINMAXINFO*)lparam, EVO_PANEL_WIDTH);
@@ -205,7 +211,7 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         // erst ab 4 px Bewegung ist es Ziehen (sonst Klick); Ziehen nur, wenn hineingezoomt
         if(!view_drag && view_zoom > 1.0 && abs(mx - view_drag_x) + abs(my - view_drag_y) > 4) view_drag = true;
         if(!view_drag) return 0;
-        double s = view_screen_scale();
+        double s = view_scale();
         view_cx = view_drag_cx - ((short)LOWORD(lparam) - view_drag_x) / s;
         view_cy = view_drag_cy - ((short)HIWORD(lparam) - view_drag_y) / s;
         view_clamp();
@@ -244,12 +250,12 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
             return 0;
         }
         // Weltpunkt unter dem Mauszeiger bleibt beim Zoomen an seiner Stelle
-        double s = view_screen_scale();
+        double s = view_scale();
         double wx = view_x0() + (pt.x - WINDOW_PADDING) / s, wy = view_y0() + (pt.y - WINDOW_PADDING) / s;
         int notches = GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA;
         double z = view_zoom * pow(1.25, notches);
         view_zoom = z < 1.0 ? 1.0 : (z > 32.0 ? 32.0 : z);
-        s = view_screen_scale();
+        s = view_scale();
         view_cx = wx - (pt.x - WINDOW_PADDING) / s + 0.5 * view_span();
         view_cy = wy - (pt.y - WINDOW_PADDING) / s + 0.5 * view_span();
         view_clamp();
@@ -318,56 +324,85 @@ static COLORREF look_color(int species, double t){
 }
 
 // ===== Welt als Pixelbild =====
-// Gras und Agenten werden selbst in einen 32-Bit-Puffer (ARENA_SIZE x ARENA_SIZE) gerastert und mit einem einzigen
+// Gras und Agenten werden in einen 32-Bit-Puffer in Anzeigegroesse gerastert und mit einem einzigen
 // BitBlt ins Fenster gebracht. GDI zahlt je Polygon einen festen Preis (Pinsel, Stift, Aufruf); bei 100 000 Agenten
 // waren das mehrere hundert ms je Bild. Hier: Gras je Pixelzeile parallel, Agenten in waagrechten Streifen parallel
 // (jeder Thread schreibt nur in seine Streifen, ein Agent ueber zwei Streifen wird in beiden geclippt gezeichnet).
 
-#define RS_STRIPS 50                       // ARENA_SIZE / RS_STRIPS Zeilen je Streifen
+#define RS_STRIPS 50
 static uint32_t* rs_pix = NULL;            // Pixel des Weltbilds (0x00RRGGBB), gehoert zur DIB-Section rs_bmp
 static HBITMAP rs_bmp = NULL;
 static HDC rs_dc = NULL;
+static int rs_size = ARENA_SIZE;
+static int* rs_cells = NULL;
+static int rs_failed_size = 0;
 
 static uint32_t px_rgb(COLORREF c){ return (uint32_t)(GetBValue(c) | (GetGValue(c) << 8) | (GetRValue(c) << 16)); }
 
 static bool rs_ensure(HDC like){
-    if(rs_bmp != NULL) return true;
+    int size = evo_arena.size;
+    if(rs_bmp != NULL && rs_size == size) return true;
     BITMAPINFO bi;
     memset(&bi, 0, sizeof(bi));
     bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
-    bi.bmiHeader.biWidth = ARENA_SIZE;
-    bi.bmiHeader.biHeight = -ARENA_SIZE;   // von oben nach unten
+    bi.bmiHeader.biWidth = size;
+    bi.bmiHeader.biHeight = -size;   // von oben nach unten
     bi.bmiHeader.biPlanes = 1;
     bi.bmiHeader.biBitCount = 32;
     bi.bmiHeader.biCompression = BI_RGB;
     void* bits = NULL;
-    rs_bmp = CreateDIBSection(like, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
-    if(rs_bmp == NULL) return false;
+    HBITMAP bitmap = CreateDIBSection(like, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    HDC dc = CreateCompatibleDC(like);
+    int* cells = malloc(2 * sizeof(*cells) * (size_t)size);
+    HGDIOBJ selected = (dc && bitmap) ? SelectObject(dc, bitmap) : NULL;
+    if(!bitmap || !bits || !dc || !cells || !selected || selected == HGDI_ERROR){
+        if(dc) DeleteDC(dc);
+        if(bitmap) DeleteObject(bitmap);
+        free(cells);
+        if(rs_failed_size != size) fprintf(stderr, "Weltbild %d x %d konnte nicht angelegt werden\n", size, size);
+        rs_failed_size = size;
+        return false;
+    }
+    GdiFlush();
+    if(rs_dc) DeleteDC(rs_dc);
+    if(rs_bmp) DeleteObject(rs_bmp);
+    free(rs_cells);
+    rs_bmp = bitmap;
     rs_pix = bits;
-    rs_dc = CreateCompatibleDC(like);
-    SelectObject(rs_dc, rs_bmp);
+    rs_dc = dc;
+    rs_cells = cells;
+    rs_size = size;
+    rs_failed_size = 0;
     return true;
 }
 
 // Gras: Farbe je sichtbarer Zelle einmal, dann je Pixel nachschlagen (scharfe Bloecke wie vorher).
-static void rs_grass(const evo_world* w){
+static bool rs_grass(const evo_world* w){
     int G = w->grid;
     if(grass_pixels_n != G * G){
+        unsigned* pixels = malloc(sizeof(*pixels) * (size_t)G * (size_t)G);
+        if(!pixels){
+            if(grass_failed_n != G) fprintf(stderr, "Grasbild fuer Raster %d x %d konnte nicht angelegt werden\n", G, G);
+            grass_failed_n = G;
+            return false;
+        }
         free(grass_pixels);
-        grass_pixels = malloc(sizeof(unsigned) * (size_t)G * (size_t)G);
+        grass_pixels = pixels;
         grass_pixels_n = G * G;
+        grass_failed_n = 0;
     }
     double gm = evo_grass_reference(w);
     COLORREF barren = RGB(214, 200, 170), fertile_empty = RGB(196, 206, 150), full = RGB(40, 140, 50);
     double cell = w->cfg.border_length / G, s = view_scale(), x0 = view_x0(), y0 = view_y0();
-    static int col_cell[ARENA_SIZE], row_cell[ARENA_SIZE];
-    for(int p = 0; p < ARENA_SIZE; p++){
+    int* col_cell = rs_cells;
+    int* row_cell = rs_cells + rs_size;
+    for(int p = 0; p < rs_size; p++){
         int cx = (int)floor((x0 + (p + 0.5) / s) / cell), cy = (int)floor((y0 + (p + 0.5) / s) / cell);
         col_cell[p] = cx >= 0 && cx < G ? cx : -1;
         row_cell[p] = cy >= 0 && cy < G ? cy : -1;
     }
     int c0 = G, c1 = -1, r0 = G, r1 = -1;
-    for(int p = 0; p < ARENA_SIZE; p++){
+    for(int p = 0; p < rs_size; p++){
         if(col_cell[p] >= 0){ if(col_cell[p] < c0) c0 = col_cell[p]; if(col_cell[p] > c1) c1 = col_cell[p]; }
         if(row_cell[p] >= 0){ if(row_cell[p] < r0) r0 = row_cell[p]; if(row_cell[p] > r1) r1 = row_cell[p]; }
     }
@@ -394,13 +429,14 @@ static void rs_grass(const evo_world* w){
     }
     uint32_t bg = px_rgb(RGB(232, 244, 228));
     #pragma omp parallel for schedule(static)
-    for(int y = 0; y < ARENA_SIZE; y++){
-        uint32_t* row = rs_pix + (size_t)y * ARENA_SIZE;
+    for(int y = 0; y < rs_size; y++){
+        uint32_t* row = rs_pix + (size_t)y * rs_size;
         int cy = row_cell[y];
-        if(cy < 0){ for(int x = 0; x < ARENA_SIZE; x++) row[x] = bg; continue; }
+        if(cy < 0){ for(int x = 0; x < rs_size; x++) row[x] = bg; continue; }
         const unsigned* src = grass_pixels + (size_t)cy * G;
-        for(int x = 0; x < ARENA_SIZE; x++) row[x] = col_cell[x] >= 0 ? src[col_cell[x]] : bg;
+        for(int x = 0; x < rs_size; x++) row[x] = col_cell[x] >= 0 ? src[col_cell[x]] : bg;
     }
+    return true;
 }
 
 // Was ein Agent zum Zeichnen braucht (vorab parallel aus der Welt gelesen).
@@ -416,8 +452,27 @@ static int* rs_bucket = NULL;   // Agenten je Streifen: rs_bstart[s] .. rs_bstar
 static int rs_bucket_cap = 0;
 static int rs_bstart[RS_STRIPS + 1];
 
+static void rs_release(void){
+    GdiFlush();
+    if(rs_dc) DeleteDC(rs_dc);
+    if(rs_bmp) DeleteObject(rs_bmp);
+    free(rs_cells);
+    free(rs_ag);
+    free(rs_bucket);
+    free(grass_pixels);
+    rs_dc = NULL;
+    rs_bmp = NULL;
+    rs_pix = NULL;
+    rs_cells = NULL;
+    rs_ag = NULL;
+    rs_bucket = NULL;
+    grass_pixels = NULL;
+    rs_size = ARENA_SIZE;
+    rs_failed_size = rs_ag_cap = rs_bucket_cap = grass_pixels_n = grass_failed_n = 0;
+}
+
 static inline void rs_put(int x, int y, int ylo, int yhi, uint32_t c){
-    if(x >= 0 && x < ARENA_SIZE && y >= ylo && y < yhi) rs_pix[(size_t)y * ARENA_SIZE + x] = c;
+    if(x >= 0 && x < rs_size && y >= ylo && y < yhi && y >= 0 && y < rs_size) rs_pix[(size_t)y * rs_size + x] = c;
 }
 
 // Linie (1 px, DDA) nur innerhalb der Zeilen [ylo, yhi)
@@ -437,11 +492,11 @@ static void rs_draw_agent(const rs_agent* a, int ylo, int yhi){
         int cx = (int)floorf(a->x), cy = (int)floorf(a->y);
         float nx = cx + 0.5f - a->x, ny = cy + 0.5f - a->y;
         if(nx * nx + ny * ny > a->r * a->r){
-            float dx = fmaxf(0.0f, fmaxf(-a->x, a->x - ARENA_SIZE));
-            float dy = fmaxf(0.0f, fmaxf(-a->y, a->y - ARENA_SIZE));
+            float dx = fmaxf(0.0f, fmaxf(-a->x, a->x - rs_size));
+            float dy = fmaxf(0.0f, fmaxf(-a->y, a->y - rs_size));
             if(dx * dx + dy * dy > a->r * a->r) return;
-            if(cx < 0) cx = 0; else if(cx >= ARENA_SIZE) cx = ARENA_SIZE - 1;
-            if(cy < 0) cy = 0; else if(cy >= ARENA_SIZE) cy = ARENA_SIZE - 1;
+            if(cx < 0) cx = 0; else if(cx >= rs_size) cx = rs_size - 1;
+            if(cy < 0) cy = 0; else if(cy >= rs_size) cy = rs_size - 1;
             rs_put(cx, cy, ylo, yhi, a->fill);
             return;
         }
@@ -475,11 +530,11 @@ static void rs_draw_agent(const rs_agent* a, int ylo, int yhi){
             if((ya <= sy && yb > sy) || (yb <= sy && ya > sy)) xs[m++] = px[k] + (sy - ya) / (yb - ya) * (px[j] - px[k]);
         }
         for(int u = 1; u < m; u++){ float v = xs[u]; int q = u - 1; while(q >= 0 && xs[q] > v){ xs[q + 1] = xs[q]; q--; } xs[q + 1] = v; }
-        uint32_t* row = rs_pix + (size_t)y * ARENA_SIZE;
+        uint32_t* row = rs_pix + (size_t)y * rs_size;
         for(int u = 0; u + 1 < m; u += 2){
             int xa = (int)ceilf(xs[u] - 0.5f), xb = (int)floorf(xs[u + 1] - 0.5f);
             if(xa < 0) xa = 0;
-            if(xb > ARENA_SIZE - 1) xb = ARENA_SIZE - 1;
+            if(xb > rs_size - 1) xb = rs_size - 1;
             for(int x = xa; x <= xb; x++) row[x] = a->fill;
         }
     }
@@ -520,7 +575,7 @@ static void rs_agents(const evo_world* w){
         d->heading = (float)((a->vel[0] != 0.0 || a->vel[1] != 0.0) ? atan2(a->vel[1], a->vel[0]) : -1.5707963);
     }
     // in Streifen einsortieren (seriell, Reihenfolge = Index, damit Ueberdeckungen stabil sind)
-    const int H = ARENA_SIZE / RS_STRIPS;
+    const int H = (rs_size + RS_STRIPS - 1) / RS_STRIPS;
     memset(rs_bstart, 0, sizeof(rs_bstart));
     int total = 0;
     for(int i = 0; i < n; i++){
@@ -550,18 +605,19 @@ static void rs_agents(const evo_world* w){
     }
     #pragma omp parallel for schedule(dynamic, 1)
     for(int st = 0; st < RS_STRIPS; st++){
-        for(int q = rs_bstart[st]; q < rs_bstart[st + 1]; q++) rs_draw_agent(&rs_ag[rs_bucket[q]], st * H, (st + 1) * H);
+        int lo = st * H, hi = (st + 1) * H;
+        if(hi > rs_size) hi = rs_size;
+        for(int q = rs_bstart[st]; q < rs_bstart[st + 1]; q++) rs_draw_agent(&rs_ag[rs_bucket[q]], lo, hi);
     }
 }
 
 // Gelber Ring um Agenten mit offener Gehirn-Ansicht (wenige, daher GDI)
 static void draw_brain_rings(HDC dc, const evo_world* w){
-    double scale = (double)evo_arena.size / ARENA_SIZE;
     for(int i = 0; i < w->count && rs_ag != NULL && i < rs_ag_cap; i++){
         const evo_agent* a = &w->agents[i];
         if(!a->alive || rs_ag[i].r < 0.0f || !view_brain_tracks(a->id)) continue;
-        int x = WINDOW_PADDING + (int)lround(rs_ag[i].x * scale), y = WINDOW_PADDING + (int)lround(rs_ag[i].y * scale);
-        int rr = (int)lround(rs_ag[i].r * scale) + 5;
+        int x = WINDOW_PADDING + (int)lround(rs_ag[i].x), y = WINDOW_PADDING + (int)lround(rs_ag[i].y);
+        int rr = (int)lround(rs_ag[i].r) + 5;
         HPEN ring = CreatePen(PS_SOLID, 2, RGB(255, 200, 0));
         HGDIOBJ orn = SelectObject(dc, ring), obr = SelectObject(dc, GetStockObject(NULL_BRUSH));
         Ellipse(dc, x - rr, y - rr, x + rr + 1, y + rr + 1);
@@ -731,13 +787,13 @@ static void draw_world(const evo_world* w, int epoch){
     DeleteObject(bg);
     SetBkMode(dc, TRANSPARENT);
     if(rs_ensure(hdc)){
-        rs_grass(w);
-        rs_agents(w);
         GdiFlush();
-        SetStretchBltMode(dc, COLORONCOLOR);
-        StretchBlt(dc, WINDOW_PADDING, WINDOW_PADDING, evo_arena.size, evo_arena.size,
-                   rs_dc, 0, 0, ARENA_SIZE, ARENA_SIZE, SRCCOPY);
-        draw_brain_rings(dc, w);
+        if(rs_grass(w)){
+            rs_agents(w);
+            GdiFlush();
+            BitBlt(dc, WINDOW_PADDING, WINDOW_PADDING, evo_arena.size, evo_arena.size, rs_dc, 0, 0, SRCCOPY);
+            draw_brain_rings(dc, w);
+        }
     }
     HPEN border = CreatePen(PS_SOLID, 3, RGB(0, 0, 0));
     HGDIOBJ op = SelectObject(dc, border), ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
@@ -747,7 +803,7 @@ static void draw_world(const evo_world* w, int epoch){
     DeleteObject(border);
     if(w->cfg.evo_quadrants || w->is_composite){
         // Quadrantengrenzen (in Weltkoordinaten, folgen Zoom und Ausschnitt)
-        double s = view_screen_scale(), half = 0.5 * w->cfg.border_length;
+        double s = view_scale(), half = 0.5 * w->cfg.border_length;
         int mx = WINDOW_PADDING + (int)lround((half - view_x0()) * s);
         int my = WINDOW_PADDING + (int)lround((half - view_y0()) * s);
         HPEN qp = CreatePen(PS_DOT, 1, RGB(60, 60, 60));

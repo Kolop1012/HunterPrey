@@ -77,6 +77,7 @@ void arena_resize_fit(arena_resize* r, int width, int height, int panel_width){
     int max_width = width - WINDOW_PADDING - panel_width;
     int max_height = height - WINDOW_PADDING - 12;
     int limit = max_width < max_height ? max_width : max_height;
+    if(limit > ARENA_RENDER_MAX) limit = ARENA_RENDER_MAX;
     if(limit < 1) limit = 1;
     int minimum = limit < 180 ? limit : 180;
     r->size = r->preferred < minimum ? minimum : r->preferred;

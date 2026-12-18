@@ -82,27 +82,35 @@ static int world_to_screen(const arena* a, double value){
 static HBITMAP terrain_bitmap = NULL;
 static int terrain_drawn_version = -1;
 static const arena* terrain_drawn_arena = NULL;
+static int terrain_drawn_size = 0;
+static int terrain_failed_size = 0;
 
 static void draw_terrain(HDC hdc, const arena* a){
     if(a->hill_count == 0 && a->cave_count == 0) return;
-    if(terrain_bitmap == NULL || terrain_drawn_version != a->terrain_version || terrain_drawn_arena != a){
-        if(terrain_bitmap != NULL) DeleteObject(terrain_bitmap);
-        terrain_bitmap = NULL;
+    if(terrain_bitmap == NULL || terrain_drawn_version != a->terrain_version || terrain_drawn_arena != a
+       || terrain_drawn_size != arena_view.size){
+        int size = arena_view.size;
         BITMAPINFO bi;
         memset(&bi, 0, sizeof(bi));
         bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bi.bmiHeader.biWidth = ARENA_SIZE;
-        bi.bmiHeader.biHeight = -ARENA_SIZE;
+        bi.bmiHeader.biWidth = size;
+        bi.bmiHeader.biHeight = -size;
         bi.bmiHeader.biPlanes = 1;
         bi.bmiHeader.biBitCount = 32;
         bi.bmiHeader.biCompression = BI_RGB;
         void* bits = NULL;
-        terrain_bitmap = CreateDIBSection(hdc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
-        if(terrain_bitmap == NULL || bits == NULL) return;
+        HBITMAP bitmap = CreateDIBSection(hdc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+        if(bitmap == NULL || bits == NULL){
+            if(bitmap) DeleteObject(bitmap);
+            if(terrain_failed_size != size) fprintf(stderr, "Gelaendebild %d x %d konnte nicht angelegt werden\n", size, size);
+            terrain_failed_size = size;
+            return;
+        }
         uint32_t* px = (uint32_t*)bits;
-        double scale = a->cfg.border_length / (double)ARENA_SIZE;
-        for(int y = 0; y < ARENA_SIZE; y++){
-            for(int x = 0; x < ARENA_SIZE; x++){
+        double scale = a->cfg.border_length / (double)size;
+        #pragma omp parallel for schedule(static)
+        for(int y = 0; y < size; y++){
+            for(int x = 0; x < size; x++){
                 double wx = ((double)x + 0.5) * scale;
                 double wy = ((double)y + 0.5) * scale;
                 int r, g, b;
@@ -112,17 +120,23 @@ static void draw_terrain(HDC hdc, const arena* a){
                     int grey = 225 - (int)(125.0 * sim_height(a, wx, wy, NULL, NULL));
                     r = g = b = grey;
                 }
-                px[y * ARENA_SIZE + x] = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+                px[(size_t)y * size + x] = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
             }
         }
+        if(terrain_bitmap) DeleteObject(terrain_bitmap);
+        terrain_bitmap = bitmap;
+        terrain_drawn_size = size;
+        terrain_failed_size = 0;
         terrain_drawn_version = a->terrain_version;
         terrain_drawn_arena = a;
     }
     HDC mem = CreateCompatibleDC(hdc);
+    if(mem == NULL){
+        fprintf(stderr, "Gelaende-Zeichenflaeche konnte nicht angelegt werden\n");
+        return;
+    }
     HGDIOBJ old = SelectObject(mem, terrain_bitmap);
-    SetStretchBltMode(hdc, COLORONCOLOR);
-    StretchBlt(hdc, WINDOW_PADDING, WINDOW_PADDING, arena_view.size, arena_view.size,
-               mem, 0, 0, ARENA_SIZE, ARENA_SIZE, SRCCOPY);
+    BitBlt(hdc, WINDOW_PADDING, WINDOW_PADDING, arena_view.size, arena_view.size, mem, 0, 0, SRCCOPY);
     SelectObject(mem, old);
     DeleteDC(mem);
 }
@@ -366,6 +380,15 @@ static void draw_arena(arena* a, int epoch, int step){
 
 static LRESULT CALLBACK arena_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam){
     if(msg == WM_CLOSE || msg == WM_DESTROY){
+        if(msg == WM_DESTROY){
+            if(terrain_bitmap) DeleteObject(terrain_bitmap);
+            terrain_bitmap = NULL;
+            terrain_drawn_arena = NULL;
+            terrain_drawn_size = 0;
+            terrain_drawn_version = -1;
+            terrain_failed_size = 0;
+            if(render_window == hwnd) render_window = NULL;
+        }
         app.render_running = false;
         ShowWindow(hwnd, SW_HIDE);
         PostQuitMessage(0);
