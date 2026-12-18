@@ -9,6 +9,7 @@
 #include "../Model/Evolution.h"
 #include "../Model/EvoCluster.h"
 #include "View.h"
+#include "../Control/App.h"
 
 // Fenster der genetischen Cluster-Analyse (Evolutions-Modus). Oeffnet sich bei jeder Pause (oder mit G) und
 // rechnet beide Arten neu (evo_cluster_compute in Model/EvoCluster.c). Je Art eine Zeile:
@@ -279,7 +280,7 @@ static void paint(HDC hdc, int W, int H){
     SetBkMode(dc, TRANSPARENT);
     wchar_t t[512];
     swprintf(t, 512, L"Genetische Cluster  ·  Step %lld  ·  Merkmale = Gene + Netz-Form, Marker = geerbte Gewichte (Zufallsprojektion)"
-        L"  ·  PCA, dann k-means mit K nach der Gap-Statistik  ·  Maus ueber einer Zeile hebt den Cluster hervor", cl_step);
+        L"  ·  PCA, dann k-means mit K nach der Gap-Statistik  ·  Rechtsklick auf Clusterzeile: Verteilungen", cl_step);
     put_text(dc, 20, 12, font_small, DASH_TEXT_DIM, ALIGN_LEFT, t);
     draw_species(dc, EVO_PREY, CL_TOP);
     draw_species(dc, EVO_HUNTER, CL_TOP + CL_BLOCK);
@@ -319,6 +320,25 @@ static LRESULT CALLBACK cluster_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM 
     }
     if(msg == WM_MOUSEMOVE){
         hover_at((short)LOWORD(lparam), (short)HIWORD(lparam));
+        return 0;
+    }
+    if(msg == WM_RBUTTONUP){
+        int x = (short)LOWORD(lparam), y = (short)HIWORD(lparam);
+        hover_at(x, y);
+        int species = cl_hover_species, cluster = cl_hover_cluster;
+        if(species < 0 || cluster < 0) return 0;
+        HMENU menu = CreatePopupMenu();
+        if(!menu) return 0;
+        bool available = view_evo_is_paused() && app.evo && app.evo->step == cl_step;
+        AppendMenuW(menu, MF_STRING | (available ? MF_ENABLED : MF_GRAYED), 1, L"Show genetic distributions");
+        POINT pt = {x, y};
+        ClientToScreen(hwnd, &pt);
+        int choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, NULL);
+        DestroyMenu(menu);
+        if(choice == 1 && view_evo_is_paused() && app.evo && app.evo->step == cl_step){
+            app_prepare_evo_view();
+            view_distribution_open(app.evo, &cl_res[species], cluster, hwnd);
+        }
         return 0;
     }
     if(msg == WM_KEYDOWN){

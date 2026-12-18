@@ -15,6 +15,7 @@
 //    Verteilung auf die Quadranten. Kein GUI-Code hier.
 
 #include <stdbool.h>
+#include <stddef.h>
 #include "Evolution.h"
 
 #define EVO_CL_MAX     8
@@ -52,5 +53,48 @@ extern const char* evo_cl_trait_names[EVO_CL_TRAITS];   // deutsche Kurznamen
 
 void evo_cluster_compute(const evo_world* w, int species, evo_cluster_result* r);
 void evo_cluster_free(evo_cluster_result* r);
+
+#define EVO_GENETICS_BINS 16
+#define EVO_GENETICS_ALL (-1)
+
+typedef enum {
+    EVO_GENETICS_CONTINUOUS, EVO_GENETICS_INTEGER, EVO_GENETICS_BOOLEAN
+} evo_genetics_kind;
+
+typedef struct evo_genetics_bin {
+    double lower, upper;
+    size_t count;
+    double frequency;       // Anteil an den gueltigen Werten dieses Merkmals
+} evo_genetics_bin;
+
+typedef struct evo_genetics_trait {
+    evo_genetics_kind kind;
+    size_t count;           // endliche Werte; bei count == 0 sind min/max/mean NAN
+    double min, max, mean;
+    int bins;
+    evo_genetics_bin bin[EVO_GENETICS_BINS];
+} evo_genetics_trait;
+
+typedef struct evo_genetics_snapshot {
+    long long step;
+    size_t count;           // ausgewaehlte lebende Agenten
+    evo_genetics_trait trait[EVO_CL_TRAITS];
+} evo_genetics_snapshot;
+
+typedef enum {
+    EVO_GENETICS_OK, EVO_GENETICS_INVALID, EVO_GENETICS_NO_MEMORY
+} evo_genetics_status;
+
+// species: EVO_GENETICS_ALL oder EVO_HUNTER/EVO_PREY; cluster: EVO_GENETICS_ALL
+// oder ein Label aus result. Bei Cluster-Auswahl muss result zur selben, seit der
+// Berechnung unveraenderten Welt gehoeren (bei Verbundwelten: vorbereitete Ansicht).
+// Die Welt darf waehrend des Aufrufs nicht veraendert werden.
+// Kontinuierliche Intervalle sind [lower, upper), das letzte rechts geschlossen;
+// Integer-Intervalle sind beidseitig geschlossen. Bool hat immer die Klassen 0 und 1.
+// Leere Merkmale haben keine Bins (ausser Bool); konstante Werte genau einen Bin.
+// Ergebnis enthaelt keine Agentenzeiger; bei Fehler ist *out NULL.
+evo_genetics_status evo_genetics_snapshot_create(const evo_world* w, int species,
+    const evo_cluster_result* result, int cluster, evo_genetics_snapshot** out);
+void evo_genetics_snapshot_free(evo_genetics_snapshot* snapshot);
 
 #endif

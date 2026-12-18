@@ -295,6 +295,7 @@ static void draw_card(HDC hdc, int left, int top, int width, int height, const w
 
 // ===== Knopf "Live-Cluster" (Evolutions-Modus) =====
 static RECT live_cluster_rect = {0, 0, 0, 0};
+static RECT distribution_rect = {0, 0, 0, 0};
 
 static void draw_live_cluster_button(HDC hdc, int left, int top){
     const wchar_t* label = app.evo_live_cluster ? L"\u25CF Live-Cluster: an" : L"\u25CB Live-Cluster: aus";
@@ -358,6 +359,18 @@ static void paint_evo_dashboard(HDC hdc, int width, int height){
     const evo_world* w = app.evo;
     put_text(hdc, margin, 12, font_title, DASH_TEXT, ALIGN_LEFT, L"HunterPrey Evolution");
     draw_live_cluster_button(hdc, margin + text_width(hdc, font_title, L"HunterPrey Evolution") + 24, 12);
+    {
+        bool paused = view_evo_is_paused();
+        const wchar_t* label = L"Genetic Distribution";
+        int bw = text_width(hdc, font_text, label) + 28;
+        distribution_rect = (RECT){margin, 68, margin + bw, 94};
+        COLORREF color = paused ? DASH_STEPS : DASH_TEXT_DIM;
+        fill_round_rect(hdc, margin, 68, margin + bw, 94, 12,
+                        blend_color(color, DASH_PANEL, paused ? 0.25 : 0.08), DASH_BORDER);
+        put_text(hdc, margin + bw / 2, 72, font_text, color, ALIGN_CENTER, label);
+        put_text(hdc, margin + bw + 12, 72, font_small, DASH_TEXT_DIM, ALIGN_LEFT,
+                 paused ? L"Momentaufnahme der lebenden Population" : L"Nur in Pause verfuegbar");
+    }
     if(w->is_composite)
         swprintf(text, 256, L"Step %lld  \u00b7  Phasen Q1-4: %hs / %hs / %hs / %hs  \u00b7  %d Preys, %d Hunter",
                  w->step, evo_phase_name(w->quarter_worlds[0]->phase), evo_phase_name(w->quarter_worlds[1]->phase),
@@ -383,7 +396,7 @@ static void paint_evo_dashboard(HDC hdc, int width, int height){
         {L"Sekunden / Epoche", METRIC_SECONDS, DASH_SECONDS},
     };
     const int card_count = (int)(sizeof(cards) / sizeof(cards[0]));
-    int card_top = 72, card_height = 62;
+    int card_top = 102, card_height = 62;
     for(int c = 0; c < card_count; c++){
         int card_left = margin + (int)((long long)(width - 2 * margin + gap) * c / card_count);
         int card_right = margin + (int)((long long)(width - 2 * margin + gap) * (c + 1) / card_count) - gap;
@@ -692,6 +705,14 @@ static LRESULT CALLBACK dashboard_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
             printf("  [Live-Cluster] %s\n", app.evo_live_cluster ? "an: Cluster-Analyse nach jeder Epoche" : "aus");
             dashboard_dirty = true;
             InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        if(app.evo != NULL && mx >= distribution_rect.left && mx <= distribution_rect.right &&
+           my >= distribution_rect.top && my <= distribution_rect.bottom){
+            if(view_evo_is_paused()){
+                app_prepare_evo_view();
+                view_distribution_open(app.evo, NULL, -1, hwnd);
+            }
             return 0;
         }
         RECT client;

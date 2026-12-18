@@ -2,7 +2,7 @@
 
 Build (MSYS2 gcc, Windows only):
 
-    gcc -O3 -march=native -fopenmp Control/main.c Control/App.c Model/Simulation.c Model/Training.c Model/NeuralLogic.c Model/Config.c Model/Persistence.c Model/Population.c Model/Evolution.c Model/EvoCluster.c View/View.c View/ViewArena.c View/ViewDashboard.c View/ViewConfig.c View/ViewEvo.c View/ViewBrain.c View/ViewCluster.c -o SIMPLY_RL.exe -lgdi32
+    gcc -O3 -march=native -fopenmp Control/main.c Control/App.c Model/Simulation.c Model/Training.c Model/NeuralLogic.c Model/Config.c Model/Persistence.c Model/Population.c Model/Evolution.c Model/EvoCluster.c View/View.c View/ViewArena.c View/ViewDashboard.c View/ViewConfig.c View/ViewEvo.c View/ViewBrain.c View/ViewCluster.c View/ViewDistribution.c -o SIMPLY_RL.exe -lgdi32
 
 `-march=native` ties the exe to this CPU family; use `-mavx2 -mfma` or drop it for a portable build. Do not compile `RL.c` (old single-file version, kept only as reference, no longer matches the headers).
 

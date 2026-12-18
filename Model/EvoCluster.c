@@ -15,6 +15,109 @@ const char* evo_cl_trait_names[EVO_CL_TRAITS] = {
 #define D_ALL (EVO_CL_TRAITS + EVO_CL_MARKERS)
 #define PC_MAX 10
 
+static void trait_values(const evo_agent* a, double* row){
+    evo_genome_values(&a->g, row);
+    row[EVO_GENES] = a->born.L.hidden;
+    row[EVO_GENES + 1] = a->born.L.layers;
+    row[EVO_GENES + 2] = a->born.L.memory;
+}
+
+void evo_genetics_snapshot_free(evo_genetics_snapshot* snapshot){
+    free(snapshot);
+}
+
+evo_genetics_status evo_genetics_snapshot_create(const evo_world* w, int species,
+    const evo_cluster_result* result, int cluster, evo_genetics_snapshot** out){
+    if(!out) return EVO_GENETICS_INVALID;
+    *out = NULL;
+    if(!w || w->count < 0 || (w->count && !w->agents) ||
+       (species != EVO_GENETICS_ALL && species != EVO_HUNTER && species != EVO_PREY) ||
+       cluster < EVO_GENETICS_ALL) return EVO_GENETICS_INVALID;
+    if(cluster != EVO_GENETICS_ALL &&
+       (!result || result->n < 0 || result->k <= cluster || cluster >= EVO_CL_MAX ||
+        (result->n && (!result->agent || !result->label)) ||
+        (result->species != EVO_HUNTER && result->species != EVO_PREY) ||
+        (species != EVO_GENETICS_ALL && species != result->species)))
+        return EVO_GENETICS_INVALID;
+
+    size_t capacity = (size_t)(cluster == EVO_GENETICS_ALL ? w->count : result->n);
+    if(capacity > SIZE_MAX / sizeof(double) / EVO_CL_TRAITS) return EVO_GENETICS_NO_MEMORY;
+    evo_genetics_snapshot* s = calloc(1, sizeof(*s));
+    if(!s) return EVO_GENETICS_NO_MEMORY;
+    double* values = capacity ? malloc(capacity * EVO_CL_TRAITS * sizeof(double)) : NULL;
+    if(capacity && !values){ free(s); return EVO_GENETICS_NO_MEMORY; }
+    s->step = w->step;
+
+    for(size_t i = 0; i < capacity; i++){
+        int index = cluster == EVO_GENETICS_ALL ? (int)i : result->agent[i];
+        if(index < 0 || index >= w->count){
+            free(values); free(s); return EVO_GENETICS_INVALID;
+        }
+        if(cluster != EVO_GENETICS_ALL && result->label[i] != cluster) continue;
+        const evo_agent* a = &w->agents[index];
+        if(!a->alive || (species != EVO_GENETICS_ALL && a->species != species)) continue;
+        if(cluster != EVO_GENETICS_ALL && a->species != result->species) continue;
+        trait_values(a, values + s->count * EVO_CL_TRAITS);
+        s->count++;
+    }
+
+    for(int j = 0; j < EVO_CL_TRAITS; j++){
+        evo_genetics_trait* t = &s->trait[j];
+        t->kind = j == 7 || j == EVO_GENES - 1 ? EVO_GENETICS_BOOLEAN :
+                  j == EVO_GENES - 2 || j >= EVO_GENES ? EVO_GENETICS_INTEGER :
+                  EVO_GENETICS_CONTINUOUS;
+        t->min = t->max = t->mean = NAN;
+        long double mean = 0.0L;
+        for(size_t i = 0; i < s->count; i++){
+            double v = values[i * EVO_CL_TRAITS + j];
+            if(!isfinite(v)) continue;
+            if(!t->count) t->min = t->max = v;
+            if(v < t->min) t->min = v;
+            if(v > t->max) t->max = v;
+            t->count++;
+            mean += ((long double)v - mean) / (long double)t->count;
+        }
+        if(t->count) t->mean = (double)mean;
+        if(t->kind == EVO_GENETICS_BOOLEAN){
+            t->bins = 2;
+            t->bin[0].lower = t->bin[0].upper = 0.0;
+            t->bin[1].lower = t->bin[1].upper = 1.0;
+        } else if(t->count){
+            long double span = (long double)t->max - (long double)t->min;
+            if(t->kind == EVO_GENETICS_INTEGER) span += 1.0L;
+            t->bins = t->min == t->max ? 1 :
+                t->kind == EVO_GENETICS_INTEGER && span < EVO_GENETICS_BINS ? (int)span : EVO_GENETICS_BINS;
+            for(int b = 0; b < t->bins; b++){
+                if(t->kind == EVO_GENETICS_INTEGER){
+                    t->bin[b].lower = (double)((long double)t->min + ceill(span * b / t->bins));
+                    t->bin[b].upper = (double)((long double)t->min + ceill(span * (b + 1) / t->bins) - 1.0L);
+                } else {
+                    t->bin[b].lower = (double)((long double)t->min + span * b / t->bins);
+                    t->bin[b].upper = (double)((long double)t->min + span * (b + 1) / t->bins);
+                }
+            }
+        }
+        for(size_t i = 0; i < s->count; i++){
+            double v = values[i * EVO_CL_TRAITS + j];
+            if(!isfinite(v)) continue;
+            int b = 0;
+            if(t->kind == EVO_GENETICS_BOOLEAN) b = v != 0.0;
+            else if(t->bins > 1){
+                long double span = (long double)t->max - (long double)t->min;
+                if(t->kind == EVO_GENETICS_INTEGER) span += 1.0L;
+                b = (int)(((long double)v - (long double)t->min) / span * t->bins);
+                if(b >= t->bins) b = t->bins - 1;
+            }
+            t->bin[b].count++;
+        }
+        for(int b = 0; b < t->bins; b++)
+            t->bin[b].frequency = t->count ? (double)t->bin[b].count / (double)t->count : 0.0;
+    }
+    free(values);
+    *out = s;
+    return EVO_GENETICS_OK;
+}
+
 static uint64_t mix64(uint64_t x){
     x += 0x9E3779B97F4A7C15ull;
     x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
@@ -179,10 +282,7 @@ void evo_cluster_compute(const evo_world* w, int species, evo_cluster_result* r)
     for(int s = 0; s < n; s++){
         const evo_agent* a = &w->agents[r->agent[s]];
         double* row = raw + (size_t)s * D;
-        evo_genome_values(&a->g, row);
-        row[EVO_GENES] = a->born.L.hidden;
-        row[EVO_GENES + 1] = a->born.L.layers;
-        row[EVO_GENES + 2] = a->born.L.memory;
+        trait_values(a, row);
         marker_signature(&a->born, row + EVO_CL_TRAITS);
     }
     double mean[D_ALL], sd[D_ALL];

@@ -19,6 +19,7 @@
 static HWND evo_window = NULL;
 static double evo_speed = 0.0;       // Steps pro Sekunde, 0 = so schnell wie moeglich
 static bool evo_paused = false;
+bool view_evo_is_paused(void){ return evo_paused && app.render_running && app.evo != NULL; }
 static bool evo_dirty = true;
 static unsigned* grass_pixels = NULL;
 static int grass_pixels_n = 0;
@@ -282,7 +283,7 @@ static LRESULT CALLBACK evo_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         if(wparam == VK_UP) evo_speed = evo_speed <= 0.0 ? 0.0 : evo_speed * 2.0;
         if(wparam == VK_DOWN) evo_speed = evo_speed <= 0.0 ? 2000.0 : (evo_speed / 2.0 < 1.0 ? 1.0 : evo_speed / 2.0);
         if(wparam == VK_END) evo_speed = 0.0;
-        if(wparam == VK_SPACE) evo_paused = !evo_paused;
+        if(wparam == VK_SPACE){ evo_paused = !evo_paused; view_dashboard_repaint(); }
         if(wparam == 'G' && evo_cur != NULL){
             app_prepare_evo_view();
             view_cluster_show(evo_cur, hwnd);

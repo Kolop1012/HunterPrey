@@ -13,7 +13,7 @@
                 "Model\\Evolution.c", "Model\\EvoCluster.c",
                 "View\\View.c", "View\\ViewArena.c", "View\\ViewDashboard.c",
                 "View\\ViewConfig.c", "View\\ViewEvo.c", "View\\ViewBrain.c",
-                "View\\ViewCluster.c",
+                "View\\ViewCluster.c", "View\\ViewDistribution.c",
                 "-o", "${env:TEMP}\\hunterprey-${workspaceFolderBasename}.exe",
                 "-lgdi32"
             ],

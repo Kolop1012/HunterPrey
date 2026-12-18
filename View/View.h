@@ -82,6 +82,7 @@ void view_arena_frame(arena* a, int epoch, int step);
 // ===== Evolutions-Fenster =====
 struct evo_world;
 void view_evo_frame(const struct evo_world* w, int epoch);
+bool view_evo_is_paused(void);
 
 // ===== Gehirn-Ansicht (Evolutions-Modus, ViewBrain.c) =====
 // Pause + Klick auf einen Agenten oeffnet ein Fenster mit seinem Netz (bis zu 8 gleichzeitig).
@@ -95,6 +96,9 @@ bool view_brain_tracks(long long id);
 void view_cluster_show(const struct evo_world* w, HWND owner);   // owner NULL = bisherigen behalten
 // Ergebnis der letzten Rechnung fuer eine Art (false = noch keine oder nicht von diesem Step)
 bool view_cluster_latest(int species, long long step, int* k, double* fst);
+
+struct evo_cluster_result;
+void view_distribution_open(const struct evo_world* w, const struct evo_cluster_result* cluster, int selected, HWND owner);
 
 // ===== Dashboard-Fenster =====
 void view_dashboard_create(void);

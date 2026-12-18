@@ -409,6 +409,14 @@ Rechnung in `Model/EvoCluster.c` (auch headless: `evo_check ... cluster`), Vorge
    zufaelliger Paare, die sich nach Aussehen, Vorliebe und Toleranz akzeptieren wuerden (biologischer Artbegriff;
    niedrige Werte zwischen zwei Clustern = beginnende Paarungsschranke).
 6. Karte: wo die Cluster leben. Maus ueber einer Tabellenzeile hebt den Cluster in PCA und Karte hervor.
+   Rechtsklick auf die Zeile oeffnet in der Pause "Show genetic distributions" fuer genau diesen Cluster.
+
+**Genetic Distribution** im Dashboard oeffnet in der Pause eine Momentaufnahme der lebenden Preys und Hunter;
+die Cluster-Aktion zeigt nur die jeweilige Art und deren ausgewaehlten Cluster. Die linke Uebersicht zeigt
+fuer jedes Gen und jede Netzform die Haeufigkeitsverteilung; jede Zeile nutzt ihren eigenen Wertebereich, damit
+verschieden skalierte Gene vergleichbar bleiben. Klick auf eine Zeile bzw. die Auswahlliste zeigt rechts das
+Histogramm mit den Originalwerten; die rechte Liste enthaelt alle Mittelwerte und Anteile. Das Mausrad scrollt
+durch beide Listen. Die Fenster behalten ihre Momentaufnahme auch nach dem Fortsetzen der Simulation.
 
 **Live-Cluster**: Knopf "Live-Cluster" oben im Dashboard (neben dem Titel). Eingeschaltet rechnet die Analyse
 nach jeder Epoche neu (auch im Fast Training ohne Weltfenster), frischt das Cluster-Fenster auf und traegt K und
