@@ -51,7 +51,7 @@ Ist der Schalter aus, bleibt das bisherige Verhalten erhalten.
   hat. Gemessen (Welt 1000, Raster 100, Schwelle 0.5, 6 Flecken je Seite, Kontrast 5): 0.4 % der Flaeche ueber
   halber Staerke, 91 % praktisch leer (< 5 %).
 - **Grasen nur langsam:** `evo_graze_move_penalty`: gefressen wird Grasen-je-Step x (1 - Wert x Tempo/Hoechst-
-  tempo). Im leichten Start gilt die Regel nicht (Zufallsnetze rennen immer) und waechst im Uebergang mit.
+  tempo bei vollem Speicher). Im leichten Start gilt die Regel nicht (Zufallsnetze rennen immer) und waechst im Uebergang mit.
 - **Wandern:** jede abgegraste Energie schiebt die Zelle entlang der dritten Rauschachse (`evo_shift_rate`); eine
   Glaettung (`evo_shift_diffusion`) verteilt das auf die Nachbarn. Abgegraste Flecken verschwinden so und tauchen
   daneben neu auf. Alle 25 Steps wird die Fruchtbarkeit neu berechnet.
@@ -61,7 +61,11 @@ Ist der Schalter aus, bleibt das bisherige Verhalten erhalten.
 - **Hunter fressen Preys** in Fressreichweite (`eat_tolerance`, mit der Koerpergroesse skaliert), wenn die Beute
   hoechstens `evo_predation_size_ratio` x eigene Masse hat (0 = jede Groesse). Gewinn = `evo_catch_efficiency` x
   (Energie der Beute + `evo_body_value` x Masse der Beute).
-- **Speicher** = `evo_capacity` x Masse. Tod bei Energie <= 0, mit `evo_max_age` oder gefressen.
+- **Speicher** = `evo_capacity` x Masse. Das individuelle Hoechsttempo beider Arten ist ihr genetisches
+  Vollenergie-Tempo mal dem auf 0..1 begrenzten Fuellstand (50 % Energie = 50 % Tempo). Sinkt die Energie,
+  wird auch bereits vorhandene Geschwindigkeit begrenzt. Bewegung nutzt die Energie zu Beginn des Steps;
+  Kosten, Fressen und Geburt aendern danach die Grenze fuer den naechsten Step. Tod bei Energie <= 0,
+  mit `evo_max_age` oder gefressen.
 
 ## Kosten je Step (fest, fuer alle gleich)
 
@@ -111,7 +115,7 @@ die Ausgaenge sind `tanh`-begrenzt. Jeder Ausgang muss mindestens eine echte Ver
 haben; Initialisierung, Mutation und Formveraenderungen reparieren leere Ausgangszeilen.
 
 **Wie die Geschwindigkeiten aus der Konfiguration wirken:** `max_speed_hunter` / `max_speed_prey` sind die
-Grundtempi je Art. Das tatsaechliche Hoechsttempo eines Agenten ist Grundtempo x (0.5 + Muskel) x Masse^0.25,
+Grundtempi je Art. Das Hoechsttempo bei vollem Speicher ist Grundtempo x (0.5 + (evo_speed_range - 0.5) x Muskel) x Masse^0.25,
 also bei Startgenen (Muskel 0.5, Masse 1) genau der eingestellte Wert, und je nach Genen etwa 0.4- bis 2.2-mal so
 viel. Die Bewegungskosten sind auf das Grundtempo der eigenen Art normiert: Vollgas mit Startgenen kostet beide
 Arten gleich viel, egal wie hoch das Grundtempo eingestellt ist. Entscheidend fuer die Evolution ist deshalb das

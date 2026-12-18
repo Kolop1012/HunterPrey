@@ -93,10 +93,11 @@ static int check_speed_penalty(void){
     evo_agent* p = prey(w);
     if(!p){ evo_destroy(w); return 0; }
     w->cfg.evo_graze_move_penalty = 1.0;
+    p->energy = 5.0;
     p->vel[0] = 0.5 * evo_top_speed(w, p);
-    NN_B_OUT(&p->brain.L, &p->brain, 0) = (float)atanh(0.5);
+    NN_B_OUT(&p->brain.L, &p->brain, 0) = 10.0f;
     evo_step(w);
-    int ok = fabs(p->energy - 0.55) < 1e-6;
+    int ok = fabs(p->energy - 5.45) < 1e-6;
     evo_destroy(w);
     return ok;
 }

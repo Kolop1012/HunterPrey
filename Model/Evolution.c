@@ -6,6 +6,7 @@
 #include <direct.h>
 #include <omp.h>
 #include "Evolution.h"
+#include "Movement.h"
 
 // Kleine Startnetze liefern oft fast null; die Paarungs-Ausgabe muss trotzdem beide Schwellenbereiche erreichen.
 #define EVO_MATE_OUTPUT_GAIN 64.0
@@ -347,6 +348,9 @@ double evo_sight(const evo_world* w, const evo_agent* a){
     return base * a->g.sight;
 }
 double evo_capacity(const evo_world* w, const evo_agent* a){ return agent_world(w, a)->eff.evo_capacity * a->g.size; }
+static double evo_available_speed(const evo_world* w, const evo_agent* a){
+    return evo_top_speed(w, a) * energy_fraction(a->energy, evo_capacity(w, a));
+}
 static int brain_neurons(const evo_agent* a){ return a->brain.L.hidden * a->brain.L.layers + a->brain.L.memory; }
 
 const char* evo_gene_names[EVO_GENES] = {"size", "muscle", "sight", "threshold", "invest", "fertility", "mutation", "sexual",
@@ -2142,6 +2146,11 @@ void evo_step(evo_world* w){
     build_grid(w);
     build_grass_sat(w);
     refresh_grass_cfg(w);
+    #pragma omp parallel for schedule(static)
+    for(int i = 0; i < w->count; i++){
+        evo_agent* a = &w->agents[i];
+        if(a->alive) limit_velocity(a->vel, evo_available_speed(w, a));
+    }
     double cf = cost_factor(w);
     // Gedraenge: Kosten steigen mit der Auslastung der eigenen Art (weiche Grenze vor dem harten Deckel)
     double crowd[2] = {1.0, 1.0};
@@ -2191,7 +2200,8 @@ void evo_step(evo_world* w){
     for(int i = 0; i < w->count; i++){
         evo_agent* a = &w->agents[i];
         if(!a->alive) continue;
-        double top = evo_top_speed(w, a);
+        double full_speed = evo_top_speed(w, a);
+        double top = full_speed * energy_fraction(a->energy, evo_capacity(w, a));
         double wx = a->wish[0], wy = a->wish[1];
         double r = evo_radius(w, a);
         if(!c->evo_wrap && (a->wall_rebound[0] || a->wall_rebound[1])){
@@ -2213,7 +2223,7 @@ void evo_step(evo_world* w){
         if(wl > 1.0){ wx /= wl; wy /= wl; }
         double dvx = wx * top - a->vel[0], dvy = wy * top - a->vel[1];
         double dv = sqrt(dvx * dvx + dvy * dvy);
-        double max_dv = evo_agility(w, a) * top;
+        double max_dv = evo_agility(w, a) * full_speed;
         if(dv > max_dv){ dvx *= max_dv / dv; dvy *= max_dv / dv; dv = max_dv; }
         a->vel[0] += dvx;
         a->vel[1] += dvy;
@@ -2282,6 +2292,11 @@ void evo_step(evo_world* w){
     reproduce(w);
     immigrate(w);
     trim_count(w);
+    #pragma omp parallel for schedule(static)
+    for(int i = 0; i < w->count; i++){
+        evo_agent* a = &w->agents[i];
+        if(a->alive) limit_velocity(a->vel, evo_available_speed(w, a));
+    }
 
     // Gras waechst (logistisch + Aussaat), alle 25 Steps wandert das Rauschen
     double gf = grass_factor(w);

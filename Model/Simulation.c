@@ -6,6 +6,7 @@
 #include "Config.h"
 #include "NeuralLogic.h"
 #include "Simulation.h"
+#include "Movement.h"
 #include "Training.h"
 
 // O(n^2)-Sichtmatrizen liegen auf dem Heap, indexiert [hunter * MAX_COUNT_AGENTS + prey].
@@ -528,6 +529,17 @@ void simulation_step(arena* a){
     for(int i = 0; i < a->count_agents; i++) a->nearest_opponent[i] = sim_sight_radius(a, i);
     memset(a->step_active, 0, sizeof(a->step_active));
     memcpy(a->previous_agents, a->agents, sizeof(agent) * (size_t)a->count_agents);
+    if(a->cfg.rule_energy){
+        #pragma omp parallel for schedule(static) if(a->count_agents >= OMP_MIN_AGENTS)
+        for(int i = 0; i < a->count_agents; i++){
+            agent* p = &a->previous_agents[i];
+            if(p->tot) continue;
+            double full_speed = sim_max_speed(a, i) * sim_terrain_speed(a, p->pos[0], p->pos[1]);
+            if(sim_is_hunter(a, i)) full_speed *= a->cfg.energy_dash_factor;
+            limit_velocity(p->vel, full_speed * energy_fraction(p->energy, 1.0));
+            p->speed = sqrt(p->vel[0] * p->vel[0] + p->vel[1] * p->vel[1]);
+        }
+    }
     for(int i = 0; i < a->count_agents; i++){
         a->eating_hunter[i] = -1;
     }
@@ -574,11 +586,12 @@ void simulation_step(arena* a){
         // Die tatsaechliche Geschwindigkeit naehert sich ihr pro Step um hoechstens AGILITY * Maximalgeschwindigkeit
         // an (Traegheit).
         double max_speed = sim_max_speed(a, i);
-        // Hoehenkarte: auf Huegeln ist man langsamer. Energie: Hunter koennen bis energy_dash_factor x
-        // Maximalgeschwindigkeit sprinten, solange sie Energie haben.
+        // Hoehenkarte und Sprint bestimmen das volle Tempo; der Fuellstand begrenzt es linear.
         double terrain = sim_terrain_speed(a, a->agents[i].pos[0], a->agents[i].pos[1]);
         bool can_dash = a->cfg.rule_energy && sim_is_hunter(a, i);
-        double top_speed = max_speed * terrain * (can_dash ? a->cfg.energy_dash_factor : 1.0);
+        double full_speed = max_speed * terrain * (can_dash ? a->cfg.energy_dash_factor : 1.0);
+        double top_speed = full_speed * (a->cfg.rule_energy ? energy_fraction(a->agents[i].energy, 1.0) : 1.0);
+        if(a->cfg.rule_energy) limit_velocity(a->agents[i].vel, top_speed);
         double wish_x = a->step_action[i][0];
         double wish_y = a->step_action[i][1];
         double wish_length = sqrt(wish_x * wish_x + wish_y * wish_y);
@@ -596,6 +609,7 @@ void simulation_step(arena* a){
         }
         a->agents[i].vel[0] += dvx;
         a->agents[i].vel[1] += dvy;
+        if(a->cfg.rule_energy) limit_velocity(a->agents[i].vel, top_speed);
         if(can_dash){
             // Alles ueber der normalen Geschwindigkeit ist Sprint und kostet Energie (anteilig), sonst erholt sie sich.
             double base = max_speed * terrain;
@@ -606,12 +620,11 @@ void simulation_step(arena* a){
                 a->agents[i].energy -= a->cfg.energy_drain * excess;
                 if(a->agents[i].energy <= 0.0){
                     a->agents[i].energy = 0.0;
-                    a->agents[i].vel[0] *= base / v;
-                    a->agents[i].vel[1] *= base / v;
                 }
             } else {
                 a->agents[i].energy = fmin(1.0, a->agents[i].energy + a->cfg.energy_regen);
             }
+            limit_velocity(a->agents[i].vel, full_speed * energy_fraction(a->agents[i].energy, 1.0));
         }
 
         // An der Wand geht die Geschwindigkeit senkrecht zur Wand verloren.
