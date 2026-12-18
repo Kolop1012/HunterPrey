@@ -27,6 +27,19 @@ bool evo_lineage_due(const evo_lineage* L, int epoch){
     return !L->error && epoch >= L->next_due;
 }
 
+static int level_of(double v){
+    if(!isfinite(v)) v = 0.0;
+    int q = (int)lround(2.0 * log2(fabs(v) * 8.0 + 1.0));
+    return v < 0.0 ? -q : q;
+}
+
+void evo_lineage_levels(const float* trait, signed char* q){
+    for(int j = 0; j < EVO_CL_TRAITS; j++){
+        int v = level_of(trait[j]);
+        q[j] = (signed char)(v > 127 ? 127 : (v < -127 ? -127 : v));
+    }
+}
+
 unsigned evo_lineage_key(const float* trait){
     // Weiche Rundung: je Gen eine logarithmische Stufe (halbe Zweierpotenzen) mit Vorzeichen, dann FNV-1a
     unsigned h = 2166136261u;
@@ -233,4 +246,102 @@ bool evo_lineage_extinct(const evo_lineage* L, int species, int lineage){
     const evo_lin_species* s = &L->sp[species];
     if(lineage < 0 || lineage >= s->lineages || s->last[lineage] < 0) return true;
     return s->node[s->last[lineage]].epoch < L->last_epoch;
+}
+
+void evo_lineage_analysis_free(evo_lin_analysis* a){
+    for(int i = 0; i < a->ntrack; i++) free(a->track[i].ret);
+    free(a->track);
+    memset(a, 0, sizeof(*a));
+}
+
+typedef struct an_track{
+    signed char q[EVO_CL_TRAITS];   // Signatur des letzten Knotens
+    int last_rec, last_epoch, used_rec;
+    int first_epoch, nodes, key_dup;
+    unsigned key;
+    int nret, ret_cap;
+    evo_lin_return* ret;
+} an_track;
+
+bool evo_lineage_analyze(const evo_lineage* L, int species, evo_lin_analysis* out){
+    memset(out, 0, sizeof(*out));
+    out->species = species;
+    out->recorded = L->rec_count;
+    out->ok = true;
+    const evo_lin_species* s = &L->sp[species];
+    an_track* T = NULL;
+    int nt = 0, cap = 0;
+    for(int i = 0; i < s->n && out->ok; i++){
+        const evo_lin_node* nd = &s->node[i];
+        signed char q[EVO_CL_TRAITS];
+        evo_lineage_levels(nd->trait, q);
+        int best = -1, bestd = 0;
+        for(int t = 0; t < nt; t++){
+            if(T[t].used_rec == nd->rec) continue;
+            int d = 0, j;
+            for(j = 0; j < EVO_CL_TRAITS; j++){
+                int df = abs(q[j] - T[t].q[j]);
+                if(df > EVO_LIN_MATCH_TOL) break;
+                d += df;
+            }
+            if(j < EVO_CL_TRAITS) continue;
+            if(best < 0 || d < bestd || (d == bestd && T[t].last_rec > T[best].last_rec)){ best = t; bestd = d; }
+        }
+        if(best < 0){
+            if(nt == cap){
+                int nc = cap ? cap * 2 : 64;
+                an_track* v = realloc(T, sizeof(an_track) * (size_t)nc);
+                if(!v){ out->ok = false; break; }
+                T = v; cap = nc;
+            }
+            an_track* a = &T[nt++];
+            memset(a, 0, sizeof(*a));
+            a->first_epoch = nd->epoch;
+            a->used_rec = -1;
+            a->key = nd->key; a->key_dup = nd->key_dup;
+            best = nt - 1;
+        } else if(nd->rec - T[best].last_rec > 1){
+            an_track* a = &T[best];
+            if(a->nret == a->ret_cap){
+                int nc = a->ret_cap ? a->ret_cap * 2 : 4;
+                evo_lin_return* v = realloc(a->ret, sizeof(evo_lin_return) * (size_t)nc);
+                if(!v){ out->ok = false; break; }
+                a->ret = v; a->ret_cap = nc;
+            }
+            a->ret[a->nret].gone_epoch = a->last_epoch;
+            a->ret[a->nret].back_epoch = nd->epoch;
+            a->ret[a->nret].missing = nd->rec - a->last_rec - 1;
+            a->nret++;
+        }
+        an_track* a = &T[best];
+        memcpy(a->q, q, sizeof(q));
+        a->last_rec = a->used_rec = nd->rec;
+        a->last_epoch = nd->epoch;
+        a->nodes++;
+    }
+    out->tracks = nt;
+    int keep = 0;
+    for(int t = 0; t < nt; t++) if(T[t].nret > 0) keep++;
+    if(out->ok && keep > 0){
+        out->track = calloc((size_t)keep, sizeof(evo_lin_track));
+        if(!out->track) out->ok = false;
+    }
+    for(int t = 0; t < nt; t++){
+        an_track* a = &T[t];
+        if(a->nodes == 1) out->single++;
+        else if(a->nret == 0) out->continuous++;
+        if(a->nret > 0 && out->ok){
+            evo_lin_track* o = &out->track[out->ntrack++];
+            o->key = a->key; o->key_dup = a->key_dup;
+            o->first_epoch = a->first_epoch; o->last_epoch = a->last_epoch;
+            o->nodes = a->nodes; o->nret = a->nret; o->ret = a->ret;
+            a->ret = NULL;
+            out->returning++;
+            out->returns += o->nret;
+        }
+        free(a->ret);
+    }
+    free(T);
+    if(!out->ok){ evo_lineage_analysis_free(out); out->ok = false; }
+    return out->ok;
 }

@@ -185,6 +185,69 @@ int main(void){
         CHECK(evo_lineage_kind(ms, ms->n - 1) == EVO_LIN_MERGE, "viele Vorfahren: Verschmelzung");
         evo_lineage_free(&M);
     }
+    // Analyse: Wiederkehr aehnlicher Cluster
+    {
+        const double A = 1.0, A2 = 1.3, B = 3.0, X = 9.0, Y = 27.0;
+        evo_lineage M;
+        evo_lin_analysis an;
+        // ein Cluster mit Merkmalswert v (alle Gene gleich)
+        #define NODE(sp_, rec_, ep_, v_) do{ int sz_[1] = {1}, lb_[1] = {0}, tg_[1] = {-1}, o_[1]; double g_[1] = {1}, sx_[1] = {0}; \
+            for(int j_ = 0; j_ < EVO_CL_TRAITS; j_++) TR[0][j_] = (v_); \
+            evo_lineage_ingest(&M, (sp_), (ep_), (rec_), 1, sz_, g_, sx_, (const double (*)[EVO_CL_TRAITS])TR, 1, lb_, tg_, NULL, o_); \
+            if(M.rec_count < (rec_) + 1){ M.rec_count = (rec_) + 1; } M.last_epoch = (ep_); }while(0)
+        // A, A, (Luecke B B), A: eine Rueckkehr mit 2 fehlenden Epochen
+        evo_lineage_init(&M);
+        NODE(EVO_PREY, 0, 1, A); NODE(EVO_PREY, 1, 2, A); NODE(EVO_PREY, 2, 3, B); NODE(EVO_PREY, 3, 4, B); NODE(EVO_PREY, 4, 5, A);
+        CHECK(evo_lineage_analyze(&M, EVO_PREY, &an) && an.ok, "Analyse laeuft");
+        CHECK(an.tracks == 2 && an.returning == 1 && an.returns == 1 && an.continuous == 1, "Rueckkehr nach Abwesenheit, B durchgehend");
+        CHECK(an.ntrack == 1 && an.track[0].ret[0].gone_epoch == 2 && an.track[0].ret[0].back_epoch == 5 && an.track[0].ret[0].missing == 2, "Epochen der Rueckkehr");
+        evo_lineage_analysis_free(&an);
+        // durchgehend, mit Rundungs-Rauschen (eine Stufe) und ausgelassenen Epochen (every=2): keine Rueckkehr
+        evo_lineage_free(&M); evo_lineage_init(&M);
+        NODE(EVO_PREY, 0, 1, A); NODE(EVO_PREY, 1, 3, A2); NODE(EVO_PREY, 2, 5, A); NODE(EVO_PREY, 3, 7, A2);
+        evo_lineage_analyze(&M, EVO_PREY, &an);
+        CHECK(an.tracks == 1 && an.returning == 0 && an.continuous == 1, "durchgehend (Rauschen, ausgelassene Epochen) ist keine Rueckkehr");
+        evo_lineage_analysis_free(&an);
+        // mehrere Rueckkehren: A X A Y A
+        evo_lineage_free(&M); evo_lineage_init(&M);
+        NODE(EVO_PREY, 0, 1, A); NODE(EVO_PREY, 1, 2, X); NODE(EVO_PREY, 2, 3, A); NODE(EVO_PREY, 3, 4, Y); NODE(EVO_PREY, 4, 5, A);
+        evo_lineage_analyze(&M, EVO_PREY, &an);
+        CHECK(an.returning == 1 && an.returns == 2 && an.track[0].nret == 2 && an.track[0].nodes == 3, "zwei Rueckkehren derselben Spur");
+        evo_lineage_analysis_free(&an);
+        // Arten getrennt: Beute A, Hunter A, Beute A -> nur Beute hat eine Luecke
+        evo_lineage_free(&M); evo_lineage_init(&M);
+        NODE(EVO_PREY, 0, 1, A); NODE(EVO_HUNTER, 1, 2, A); NODE(EVO_PREY, 2, 3, A);
+        evo_lineage_analyze(&M, EVO_PREY, &an);
+        CHECK(an.returning == 1 && an.track[0].ret[0].missing == 1, "Beute: Luecke");
+        evo_lineage_analysis_free(&an);
+        evo_lineage_analyze(&M, EVO_HUNTER, &an);
+        CHECK(an.tracks == 1 && an.returning == 0, "Hunter wird nicht mit Beute verknuepft");
+        evo_lineage_analysis_free(&an);
+        // Namens-Kollision: gleicher Hex-Name, aber andere Signatur -> getrennte Spuren; A kehrt zurueck
+        evo_lineage_free(&M); evo_lineage_init(&M);
+        NODE(EVO_PREY, 0, 1, A); NODE(EVO_PREY, 1, 2, B); NODE(EVO_PREY, 2, 3, A);
+        for(int i = 0; i < M.sp[EVO_PREY].n; i++) M.sp[EVO_PREY].node[i].key = 0xABCDEF;
+        evo_lineage_analyze(&M, EVO_PREY, &an);
+        CHECK(an.tracks == 2 && an.returning == 1, "gleicher Name allein ist keine Gleichheit");
+        evo_lineage_analysis_free(&an);
+        // zwei aehnliche Cluster in derselben Epoche sind zwei Spuren
+        evo_lineage_free(&M); evo_lineage_init(&M);
+        {
+            int sz[2] = {1, 1}, lb[2] = {0, 1}, tg[2] = {-1, -1}, o[2]; double g[2] = {1, 1}, sx[2] = {0, 0};
+            for(int c = 0; c < 2; c++) for(int j = 0; j < EVO_CL_TRAITS; j++) TR[c][j] = A;
+            evo_lineage_ingest(&M, EVO_PREY, 1, 0, 2, sz, g, sx, (const double (*)[EVO_CL_TRAITS])TR, 2, lb, tg, NULL, o);
+            M.rec_count = 1; M.last_epoch = 1;
+        }
+        evo_lineage_analyze(&M, EVO_PREY, &an);
+        CHECK(an.tracks == 2 && an.returning == 0, "zwei aehnliche Cluster einer Epoche");
+        evo_lineage_analysis_free(&an);
+        // leer
+        evo_lineage_free(&M); evo_lineage_init(&M);
+        CHECK(evo_lineage_analyze(&M, EVO_PREY, &an) && an.tracks == 0 && an.recorded == 0, "leerer Verlauf");
+        evo_lineage_analysis_free(&an);
+        evo_lineage_free(&M);
+        #undef NODE
+    }
     // Echte Welt: Kinder erben die Linie, Viertelwelten bekommen die Marken zurueck
     for(int iso = 0; iso < 2; iso++){
         sim_config c;

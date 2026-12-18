@@ -81,4 +81,46 @@ evo_lin_kind evo_lineage_kind(const evo_lin_species* s, int node);
 // Letzte Epoche, in der die Linie lebt (Knoten-Epoche); Linie gilt als ausgestorben, wenn sie vor L->last_epoch endet.
 bool evo_lineage_extinct(const evo_lineage* L, int species, int lineage);
 
+// ---- Analyse: Wiederkehr aehnlicher Cluster (GESCHAETZT, keine beobachtete Abstammung) ----
+// Jeder Knoten hat eine quantisierte Signatur (Stufe je Gen wie beim Hex-Namen, aber als Vektor: Namen allein gelten nie
+// als Gleichheit, Kollisionen bleiben getrennt). Knoten einer Art werden in Protokoll-Reihenfolge zu "Spuren" verkettet:
+// ein Knoten gehoert zur Spur, deren letzter Knoten in JEDEM Gen hoechstens EVO_LIN_MATCH_TOL Stufen abweicht (Rundungs-
+// Rauschen; bei mehreren die naeheste, dann die juengste), und hoechstens ein Knoten je Spur und Epoche. Sonst beginnt eine
+// neue Spur. Eine Rueckkehr ist eine Luecke von mindestens einer protokollierten Epoche zwischen zwei Knoten einer Spur.
+// Das ist Aehnlichkeit der Durchschnitts-Gene, kein Beweis fuer Aussterben oder Verwandtschaft; schleichende Drift wird
+// durch die Verkettung mitgenommen. Nur protokollierte Epochen werden gesehen (evo_lineage_every > 1 laesst Epochen aus).
+#define EVO_LIN_MATCH_TOL 1
+
+typedef struct evo_lin_return{
+    int gone_epoch;    // letzte Epoche mit Knoten vor der Luecke
+    int back_epoch;    // erste Epoche danach
+    int missing;       // fehlende protokollierte Epochen dazwischen
+} evo_lin_return;
+
+typedef struct evo_lin_track{
+    unsigned key;      // Hex-Name des ersten Knotens
+    int key_dup;
+    int first_epoch, last_epoch;
+    int nodes;         // Knoten (Epochen mit Auftritt)
+    int nret;
+    evo_lin_return* ret;
+} evo_lin_track;
+
+typedef struct evo_lin_analysis{
+    int species;
+    int recorded;      // protokollierte Epochen
+    int tracks;        // Spuren insgesamt
+    int single;        // Spuren mit nur einem Auftritt
+    int continuous;    // Spuren mit mehreren Auftritten ohne Luecke
+    int returning;     // Spuren mit mindestens einer Rueckkehr
+    int returns;       // Rueckkehren insgesamt
+    int ntrack;        // gespeicherte Spuren (nur die mit Rueckkehr)
+    evo_lin_track* track;
+    bool ok;           // false: Speicher reichte nicht
+} evo_lin_analysis;
+
+void evo_lineage_levels(const float* trait, signed char* q);   // Stufen wie beim Namen
+bool evo_lineage_analyze(const evo_lineage* L, int species, evo_lin_analysis* out);
+void evo_lineage_analysis_free(evo_lin_analysis* a);
+
 #endif

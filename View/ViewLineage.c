@@ -1,4 +1,5 @@
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -412,6 +413,176 @@ static int slot_at(int y, int h){
     return y >= LIN_HEAD + bh ? 1 : 0;
 }
 
+// ---- Analyse-Fenster: Textzusammenfassung der Wiederkehr aehnlicher Cluster ----
+// Der Text wird beim Oeffnen aus dem Protokoll berechnet und als Momentaufnahme gehalten (kein Zugriff auf das
+// laufende Protokoll danach); erneut "Analyze" waehlen aktualisiert ihn.
+static HWND an_window = NULL;
+static wchar_t** an_lines = NULL;
+static int an_n = 0, an_cap = 0, an_scroll = 0;
+
+static void an_clear(void){
+    for(int i = 0; i < an_n; i++) free(an_lines[i]);
+    free(an_lines);
+    an_lines = NULL;
+    an_n = an_cap = an_scroll = 0;
+}
+
+static void an_add(const wchar_t* fmt, ...){
+    wchar_t buf[400];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnwprintf(buf, 399, fmt, ap);
+    va_end(ap);
+    buf[399] = 0;
+    if(an_n == an_cap){
+        int nc = an_cap ? an_cap * 2 : 64;
+        wchar_t** v = realloc(an_lines, sizeof(wchar_t*) * (size_t)nc);
+        if(!v) return;
+        an_lines = v; an_cap = nc;
+    }
+    wchar_t* c = malloc(sizeof(wchar_t) * (wcslen(buf) + 1));
+    if(!c) return;
+    wcscpy(c, buf);
+    an_lines[an_n++] = c;
+}
+
+static void an_species(const evo_lineage* L, int species){
+    evo_lin_analysis a;
+    an_add(L"");
+    an_add(L"=== %ls ===", species == EVO_PREY ? L"Preys" : L"Hunter");
+    if(!evo_lineage_analyze(L, species, &a)){
+        an_add(L"FEHLER: Speicher reichte fuer die Analyse nicht.");
+        return;
+    }
+    if(a.recorded < 3 || a.tracks == 0){
+        an_add(L"Zu wenig Verlauf: %d protokollierte Epochen (mindestens 3 noetig, damit eine Rueckkehr sichtbar werden kann).", a.recorded);
+        evo_lineage_analysis_free(&a);
+        return;
+    }
+    an_add(L"%d protokollierte Epochen, %d verschiedene Cluster-Spuren: %d nur einmal gesehen, %d durchgehend, %d mit Rueckkehr (%d Rueckkehren).",
+           a.recorded, a.tracks, a.single, a.continuous, a.returning, a.returns);
+    if(a.returning == 0){
+        an_add(L"Keine Wiederkehr gefunden: kein Cluster verschwand fuer mindestens eine protokollierte Epoche und kam dann aehnlich zurueck.");
+    }
+    for(int i = 0; i < a.ntrack; i++){
+        const evo_lin_track* t = &a.track[i];
+        wchar_t nm[24];
+        if(t->key_dup > 0) swprintf(nm, 24, L"%06X.%d", t->key, t->key_dup + 1);
+        else swprintf(nm, 24, L"%06X", t->key);
+        an_add(L"");
+        an_add(L"Cluster %ls: erster Auftritt Epoche %d, letzter Epoche %d, %d Auftritte, %d Rueckkehr%ls", nm, t->first_epoch, t->last_epoch,
+               t->nodes, t->nret, t->nret == 1 ? L"" : L"en");
+        for(int r = 0; r < t->nret; r++)
+            an_add(L"    weg nach Epoche %d, zurueck in Epoche %d (%d protokollierte Epochen ohne aehnlichen Cluster)",
+                   t->ret[r].gone_epoch, t->ret[r].back_epoch, t->ret[r].missing);
+    }
+    evo_lineage_analysis_free(&a);
+}
+
+static void an_build(void){
+    an_clear();
+    const evo_lineage* L = app_lineage();
+    an_add(L"Wiederkehr aehnlicher Cluster (GESCHAETZT)");
+    if(L == NULL || L->rec_count == 0){
+        an_add(L"Kein Verlauf vorhanden: noch keine protokollierte Epoche (\"Abstammung protokollieren\" einschalten).");
+        return;
+    }
+    an_add(L"Kriterium: Ein Cluster gilt als derselbe wie ein frueherer, wenn die gerundeten Durchschnitts-Gene (dieselben Stufen wie beim Hex-Namen)");
+    an_add(L"in jedem Gen hoechstens %d Stufe abweichen (Rundungs-Rauschen). Gleicher Name allein genuegt nicht; Kollisionen bleiben getrennt.", EVO_LIN_MATCH_TOL);
+    an_add(L"Rueckkehr = mindestens eine protokollierte Epoche ohne aehnlichen Cluster, danach wieder einer. Preys und Hunter werden getrennt betrachtet.");
+    an_add(L"Grenzen: Das ist Aehnlichkeit der Durchschnitts-Gene, KEINE beobachtete Abstammung und kein Beweis, dass eine Art ausstarb oder zurueckkam");
+    an_add(L"(es kann Konvergenz sein, ein Cluster unter der Erkennungsschwelle oder k-means-Rauschen). Schleichende Drift wird durch die Verkettung mitgenommen.");
+    an_add(L"Es zaehlen nur protokollierte Epochen (%d, bis Epoche %d); ausgelassene Epochen (Abstand > 1) und Zeiten ohne Protokoll sind unsichtbar.", L->rec_count, L->last_epoch);
+    an_species(L, EVO_PREY);
+    an_species(L, EVO_HUNTER);
+}
+
+static LRESULT CALLBACK analysis_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
+    if(msg == WM_ERASEBKGND) return 1;
+    if(msg == WM_GETMINMAXINFO){
+        MINMAXINFO* m = (MINMAXINFO*)lp;
+        m->ptMinTrackSize.x = 500;
+        m->ptMinTrackSize.y = 300;
+        return 0;
+    }
+    if(msg == WM_PAINT){
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        int w = rc.right, h = rc.bottom;
+        if(w > 0 && h > 0){
+            HDC dc = CreateCompatibleDC(hdc);
+            HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
+            HGDIOBJ old = SelectObject(dc, bmp);
+            fill_rect(dc, 0, 0, w, h, DASH_BACKGROUND);
+            SetBkMode(dc, TRANSPARENT);
+            int lh = 20, vis = (h - 16) / lh;
+            int maxs = an_n - vis;
+            if(maxs < 0) maxs = 0;
+            if(an_scroll > maxs) an_scroll = maxs;
+            if(an_scroll < 0) an_scroll = 0;
+            for(int i = 0; i < vis + 1 && an_scroll + i < an_n; i++){
+                const wchar_t* ln = an_lines[an_scroll + i];
+                bool head = an_scroll + i == 0 || (ln[0] == L'=');
+                put_text(dc, 14, 8 + i * lh, head ? font_bold : font_text, head ? DASH_TEXT : DASH_TEXT_DIM, ALIGN_LEFT, ln);
+            }
+            if(maxs > 0){
+                int th = h - 16, bh = th * vis / an_n;
+                if(bh < 20) bh = 20;
+                int by = 8 + (th - bh) * an_scroll / maxs;
+                fill_rect(dc, w - 8, by, w - 3, by + bh, DASH_BORDER);
+            }
+            BitBlt(hdc, 0, 0, w, h, dc, 0, 0, SRCCOPY);
+            SelectObject(dc, old);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    if(msg == WM_SIZE){ InvalidateRect(hwnd, NULL, FALSE); return 0; }
+    if(msg == WM_MOUSEWHEEL){
+        an_scroll -= ((short)HIWORD(wp) / WHEEL_DELTA) * 3;
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+    }
+    if(msg == WM_KEYDOWN){
+        if(wp == VK_ESCAPE){ DestroyWindow(hwnd); return 0; }
+        if(wp == VK_DOWN) an_scroll++;
+        else if(wp == VK_UP) an_scroll--;
+        else if(wp == VK_NEXT) an_scroll += 15;
+        else if(wp == VK_PRIOR) an_scroll -= 15;
+        else if(wp == VK_HOME) an_scroll = 0;
+        else if(wp == VK_END) an_scroll = an_n;
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+    }
+    if(msg == WM_DESTROY){
+        an_clear();
+        an_window = NULL;
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void analysis_open(void){
+    an_build();
+    if(an_window != NULL){
+        ShowWindow(an_window, SW_SHOWNORMAL);
+        SetForegroundWindow(an_window);
+        InvalidateRect(an_window, NULL, FALSE);
+        return;
+    }
+    static bool registered = false;
+    if(!registered) registered = register_window_class(L"HunterPreyLineageAnalysis", analysis_proc);
+    if(!registered){ an_clear(); return; }
+    init_fonts();
+    an_window = CreateWindowExW(0, L"HunterPreyLineageAnalysis", L"Abstammung - Analyse", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        CW_USEDEFAULT, CW_USEDEFAULT, 1100, 640, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    if(an_window == NULL) an_clear();
+}
+
 static LRESULT CALLBACK lineage_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
     static int shown_rec = -1, shown_last = -1;
     if(msg == WM_ERASEBKGND) return 1;
@@ -453,6 +624,16 @@ static LRESULT CALLBACK lineage_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         } else {
             hover_at(x, y);
         }
+        return 0;
+    }
+    if(msg == WM_RBUTTONUP){
+        POINT pt = {(short)LOWORD(lp), (short)HIWORD(lp)};
+        ClientToScreen(hwnd, &pt);
+        HMENU menu = CreatePopupMenu();
+        AppendMenuW(menu, MF_STRING, 1, L"Analyze");
+        int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, NULL);
+        DestroyMenu(menu);
+        if(cmd == 1) analysis_open();
         return 0;
     }
     if(msg == WM_LBUTTONDOWN){
