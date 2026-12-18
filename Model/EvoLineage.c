@@ -1,0 +1,236 @@
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "EvoLineage.h"
+
+void evo_lineage_init(evo_lineage* L){
+    memset(L, 0, sizeof(*L));
+    L->next_due = 1;
+}
+
+void evo_lineage_free(evo_lineage* L){
+    for(int s = 0; s < 2; s++){
+        for(int i = 0; i < L->sp[s].n; i++) free(L->sp[s].node[i].edge);
+        free(L->sp[s].node);
+        free(L->sp[s].last);
+    }
+    memset(L, 0, sizeof(*L));
+    L->next_due = 1;
+}
+
+void evo_lineage_clear(evo_lineage* L){
+    evo_lineage_free(L);
+}
+
+bool evo_lineage_due(const evo_lineage* L, int epoch){
+    return !L->error && epoch >= L->next_due;
+}
+
+unsigned evo_lineage_key(const float* trait){
+    // Weiche Rundung: je Gen eine logarithmische Stufe (halbe Zweierpotenzen) mit Vorzeichen, dann FNV-1a
+    unsigned h = 2166136261u;
+    for(int j = 0; j < EVO_CL_TRAITS; j++){
+        double v = trait[j];
+        if(!isfinite(v)) v = 0.0;
+        int q = (int)lround(2.0 * log2(fabs(v) * 8.0 + 1.0));
+        if(v < 0.0) q = -q;
+        h ^= (unsigned)(q & 0xff);
+        h *= 16777619u;
+    }
+    return (h ^ (h >> 24)) & 0xffffffu;
+}
+
+void evo_lineage_name(const evo_lin_node* n, char* out, size_t cap){
+    if(n->key_dup > 0) snprintf(out, cap, "%06X.%d", n->key, n->key_dup + 1);
+    else snprintf(out, cap, "%06X", n->key);
+}
+
+static bool reserve_nodes(evo_lin_species* s, int need){
+    if(need <= s->cap) return true;
+    int cap = s->cap ? s->cap * 2 : 64;
+    while(cap < need) cap *= 2;
+    evo_lin_node* v = realloc(s->node, sizeof(evo_lin_node) * (size_t)cap);
+    if(v == NULL) return false;
+    s->node = v;
+    s->cap = cap;
+    return true;
+}
+
+static bool reserve_lineages(evo_lin_species* s, int need){
+    if(need <= s->last_cap) return true;
+    int cap = s->last_cap ? s->last_cap * 2 : 64;
+    while(cap < need) cap *= 2;
+    int* v = realloc(s->last, sizeof(int) * (size_t)cap);
+    if(v == NULL) return false;
+    for(int i = s->last_cap; i < cap; i++) v[i] = -1;
+    s->last = v;
+    s->last_cap = cap;
+    return true;
+}
+
+void evo_lineage_ingest(evo_lineage* L, int species, int epoch, int rec, int k, const int* size, const double* gen,
+                        const double* sexual, const double (*trait)[EVO_CL_TRAITS], int n, const int* label,
+                        const int* tag, const int* tag2, int* new_tag){
+    evo_lin_species* s = &L->sp[species];
+    for(int i = 0; i < n; i++) new_tag[i] = -1;
+    if(k <= 0 || n <= 0) return;
+    if(!reserve_nodes(s, s->n + k)){ L->error = 1; return; }
+    // Mitglieder je Cluster (Zaehlsortierung)
+    int* start = calloc((size_t)k + 1, sizeof(int));
+    int* order = malloc(sizeof(int) * (size_t)n);
+    double* cnt = calloc((size_t)(s->lineages > 0 ? s->lineages : 1), sizeof(double));
+    int* claimed = calloc((size_t)(s->lineages > 0 ? s->lineages : 1), sizeof(int));
+    int* lineage_of = malloc(sizeof(int) * (size_t)k);
+    int* touched = malloc(sizeof(int) * (size_t)(s->lineages > 0 ? s->lineages : 1));
+    if(!start || !order || !cnt || !claimed || !lineage_of || !touched){
+        free(start); free(order); free(cnt); free(claimed); free(lineage_of); free(touched);
+        L->error = 2;
+        return;
+    }
+    for(int i = 0; i < n; i++) if(label[i] >= 0 && label[i] < k) start[label[i] + 1]++;
+    for(int c = 0; c < k; c++) start[c + 1] += start[c];
+    int* fill = malloc(sizeof(int) * (size_t)k);
+    if(!fill){ free(start); free(order); free(cnt); free(claimed); free(lineage_of); free(touched); L->error = 2; return; }
+    memcpy(fill, start, sizeof(int) * (size_t)k);
+    for(int i = 0; i < n; i++) if(label[i] >= 0 && label[i] < k) order[fill[label[i]]++] = i;
+    free(fill);
+
+    int base = s->n;
+    int new_lineages = s->lineages;
+    for(int c = 0; c < k && c < EVO_CL_MAX; c++){
+        evo_lin_node* nd = &s->node[base + c];
+        memset(nd, 0, sizeof(*nd));
+        nd->epoch = epoch;
+        nd->rec = rec;
+        nd->size = size[c];
+        nd->gen = (float)gen[c];
+        nd->sexual = (float)sexual[c];
+        for(int j = 0; j < EVO_CL_TRAITS; j++) nd->trait[j] = (float)trait[c][j];
+        nd->key = evo_lineage_key(nd->trait);
+        for(int p = 0; p < c; p++) if(s->node[base + p].key == nd->key) nd->key_dup++;
+        int members = start[c + 1] - start[c];
+        // Linien der Mitglieder zaehlen (nur Linien mit vorhandenem Knoten sind bekannt)
+        int nt = 0;
+        double valid = 0.0;
+        for(int q = start[c]; q < start[c + 1]; q++){
+            int ts[2] = {tag[order[q]], tag2 ? tag2[order[q]] : -1};
+            for(int u = 0; u < 2; u++)
+                if(ts[u] < 0 || ts[u] >= s->lineages || s->last[ts[u]] < 0) ts[u] = -1;
+            int known = (ts[0] >= 0) + (ts[1] >= 0);
+            if(known == 0) continue;
+            double wgt = 1.0 / known;
+            // Elternteil ohne bekannte Linie: der Anteil des Kinds, der unbekannt ist, bleibt unbekannt
+            if(tag2 && tag2[order[q]] >= 0) wgt = 0.5;
+            for(int u = 0; u < 2; u++){
+                int t = ts[u];
+                if(t < 0) continue;
+                if(cnt[t] == 0.0){
+                    touched[nt++] = t;
+                }
+                cnt[t] += wgt;
+                valid += wgt;
+            }
+        }
+        for(int a = 0; a < nt; a++) for(int b = a + 1; b < nt; b++)
+            if(cnt[touched[b]] > cnt[touched[a]] || (cnt[touched[b]] == cnt[touched[a]] && touched[b] < touched[a])){
+                int t = touched[a]; touched[a] = touched[b]; touched[b] = t;
+            }
+        nd->untagged = members > 0 ? (float)((members - valid) / members) : 1.0f;
+        if(nt > 0){
+            nd->edge = malloc(sizeof(evo_lin_edge) * (size_t)nt);
+            if(!nd->edge){
+                for(int p = 0; p < c; p++) free(s->node[base + p].edge);
+                L->error = 1;
+                free(start); free(order); free(cnt); free(claimed); free(lineage_of); free(touched);
+                return;
+            }
+            for(int a = 0; a < nt; a++){
+                nd->edge[a].src = s->last[touched[a]];
+                nd->edge[a].share = (float)(cnt[touched[a]] / members);
+            }
+            nd->nedges = nt;
+        }
+        // Linie: staerkste bisherige Linie mit genug Anteil, die nicht schon ein groesserer Cluster fortfuehrt
+        int lin = -1;
+        for(int a = 0; a < nt; a++){
+            double share = cnt[touched[a]] / members;
+            if(share < EVO_LIN_MIN_CONTINUE) break;
+            if(!claimed[touched[a]]){ lin = touched[a]; claimed[touched[a]] = 1; break; }
+        }
+        if(lin < 0) lin = new_lineages++;
+        nd->lineage = lin;
+        lineage_of[c] = lin;
+        for(int a = 0; a < nt; a++) cnt[touched[a]] = 0.0;
+    }
+    // Kanten zeigen auf Knoten frueherer Epochen; erst jetzt werden die "letzten Knoten" der Linien umgesetzt
+    if(!reserve_lineages(s, new_lineages)){
+        L->error = 1;
+        for(int c = 0; c < k && c < EVO_CL_MAX; c++) free(s->node[base + c].edge);
+        free(start); free(order); free(cnt); free(claimed); free(lineage_of); free(touched);
+        return;
+    }
+    for(int c = 0; c < k; c++) s->last[lineage_of[c]] = base + c;
+    s->lineages = new_lineages;
+    s->n = base + k;
+    for(int i = 0; i < n; i++) new_tag[i] = label[i] >= 0 && label[i] < k ? lineage_of[label[i]] : -1;
+    free(start); free(order); free(cnt); free(claimed); free(lineage_of); free(touched);
+}
+
+void evo_lineage_record(evo_lineage* L, evo_world* w, int epoch){
+    evo_prepare_view(w);
+    int total = w->count;
+    evo_agent** map = malloc(sizeof(evo_agent*) * (size_t)(total > 0 ? total : 1));
+    if(map == NULL){ L->error = 2; return; }
+    int m = 0;
+    if(w->is_composite){
+        for(int q = 0; q < 4; q++){
+            evo_world* c = w->quarter_worlds[q];
+            for(int i = 0; i < c->count && m < total; i++) if(c->agents[i].alive) map[m++] = &c->agents[i];
+        }
+    } else {
+        for(int i = 0; i < total; i++) map[m++] = &w->agents[i];
+    }
+    if(m != total){ free(map); L->error = 2; return; }
+
+    int rec = L->rec_count;
+    for(int sp = 0; sp < 2; sp++){
+        evo_cluster_result r = {0};
+        evo_cluster_compute(w, sp, &r);
+        if(r.n > 0 && r.k > 0){
+            int* tag = malloc(sizeof(int) * (size_t)r.n);
+            int* nt = malloc(sizeof(int) * (size_t)r.n);
+            int* tag2 = malloc(sizeof(int) * (size_t)r.n);
+            if(tag && nt && tag2){
+                for(int i = 0; i < r.n; i++){ tag[i] = map[r.agent[i]]->lin; tag2[i] = map[r.agent[i]]->lin2; }
+                evo_lineage_ingest(L, sp, epoch, rec, r.k, r.size, r.gen, r.sexual, (const double (*)[EVO_CL_TRAITS])r.trait_mean,
+                                   r.n, r.label, tag, tag2, nt);
+                for(int i = 0; i < r.n; i++){ map[r.agent[i]]->lin = nt[i]; map[r.agent[i]]->lin2 = -1; }
+            } else L->error = 2;
+            free(tag2);
+            free(tag);
+            free(nt);
+        }
+        evo_cluster_free(&r);
+    }
+    free(map);
+    L->rec_count++;
+    L->last_epoch = epoch;
+    long long step = w->cfg.evo_lineage_every;
+    L->next_due = epoch + (int)(step < 1 ? 1 : (step > 1000000 ? 1000000 : step));
+}
+
+evo_lin_kind evo_lineage_kind(const evo_lin_species* s, int node){
+    const evo_lin_node* nd = &s->node[node];
+    if(nd->nedges == 0) return EVO_LIN_FOUNDER;
+    int own = 0;
+    for(int e = 0; e < nd->nedges; e++) if(s->node[nd->edge[e].src].lineage == nd->lineage) own = 1;
+    if(nd->nedges >= 2) return EVO_LIN_MERGE;
+    return own ? EVO_LIN_CONTINUES : EVO_LIN_SPLIT;
+}
+
+bool evo_lineage_extinct(const evo_lineage* L, int species, int lineage){
+    const evo_lin_species* s = &L->sp[species];
+    if(lineage < 0 || lineage >= s->lineages || s->last[lineage] < 0) return true;
+    return s->node[s->last[lineage]].epoch < L->last_epoch;
+}

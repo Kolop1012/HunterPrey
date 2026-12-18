@@ -11,9 +11,17 @@
 #include "../Model/Persistence.h"
 #include "../View/View.h"
 #include "../Model/Evolution.h"
+#include "../Model/EvoLineage.h"
 #include "App.h"
 
 app_state app;
+
+static evo_lineage app_lineage_data;
+static bool app_lineage_ready = false;
+
+const evo_lineage* app_lineage(void){
+    return app_lineage_ready ? &app_lineage_data : NULL;
+}
 
 static bool evo_view_stale = true;
 
@@ -141,6 +149,8 @@ void app_fix_selection(arena* a, bool always_new){
 
 void app_run_evo(void){
     evo_world* w = app.evo;
+    evo_lineage_init(&app_lineage_data);
+    app_lineage_ready = true;
     for(int e = 1; e <= w->cfg.epochs; e++){
         double t0 = omp_get_wtime();
         evo_epoch_begin(w, e);
@@ -165,6 +175,7 @@ void app_run_evo(void){
         evo_epoch_end(w, e, omp_get_wtime() - t0);
         evo_view_stale = true;
         app_prepare_evo_view();
+        if(w->cfg.evo_lineage && evo_lineage_due(&app_lineage_data, e)) evo_lineage_record(&app_lineage_data, w, e);
         if(app.evo_live_cluster) view_cluster_show(w, NULL);   // Live-Cluster: neu rechnen, Fenster auffrischen
         dashboard_record_evo_epoch(w, e, omp_get_wtime() - t0, rendered);
         view_dashboard_repaint();

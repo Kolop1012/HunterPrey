@@ -902,6 +902,7 @@ static evo_agent* spawn_net(evo_world* w, int species, const evo_genome* g, neur
     a->mate_pending = false;
     a->invest_net = g->invest;
     a->generation = generation;
+    a->lin = a->lin2 = -1;
     a->id = w->quarter_index >= 0 ? 4 * w->next_id++ + w->quarter_index : w->next_id++;
     a->rng = xs_next(&w->rng) | 1ull;
     if(brain != NULL && take){
@@ -1895,6 +1896,9 @@ static void reproduce(evo_world* w){
         evo_agent* child = spawn_net(w, j->species, &j->g, &j->brain, true, j->x, j->y, j->energy, j->gen);
         j->first = child != NULL ? (int)(child - w->agents) : -1;   // ab hier: Platz des Kinds
         if(child != NULL){
+            // Abstammung: Kind traegt die Linien beider Eltern (lin = erster, lin2 = Partner; ungeschlechtlich -1)
+            child->lin = a->lin;
+            child->lin2 = j->ib >= 0 ? w->agents[j->ib].lin : -1;
             a->mate_pending = false;
             if(j->ib >= 0) w->agents[j->ib].mate_pending = false;
             w->st[j->species].births++;
@@ -2113,6 +2117,8 @@ static void immigrate(evo_world* w){
                                  migrant_energy * w->eff.evo_capacity * g.size, gen);
             nn_free(&brain);
             if(a == NULL) break;
+            a->lin2 = -1;
+            a->lin = pick >= 0 ? w->agents[pick].lin : -1;   // Kopie eines Lebenden erbt dessen Linie, frische Zufallsagenten keine
             if(pick < 0 && (shape.hidden != a->born.L.hidden || shape.layers != a->born.L.layers
                              || shape.memory != a->born.L.memory)){
                 reshape_immigrant(w, &a->born, &g, &shape);

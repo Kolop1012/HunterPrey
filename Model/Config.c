@@ -148,6 +148,8 @@ static const cfg_param cfg_params[] = {
     CFG_BE(evo_migration_balance,  "Evo: Migration verschiebt Balance",  CFG_LIVE,    0.0),
     CFG_BE(evo_genetic_mutation,   "Evo: Mutation & Lernen als Gene", CFG_RESTART, 0.0),
     CFG_BE(evo_gene_rates,         "Evo: Eigene Mutationsrate je Gen", CFG_LIVE,    0.0),
+    CFG_BE(evo_lineage,            "Evo: Abstammung protokollieren",  CFG_LIVE,    1.0),
+    CFG_IE(evo_lineage_every,      "Evo: Abstammung: jede n-te Epoche", CFG_LIVE,  1.0, 1000.0, 1),
     CFG_BE(evo_invest_output,      "Evo: Netz entscheidet Investition", CFG_RESTART, 0.0),
     CFG_IE(evo_start_prey,         "Evo: Start-Preys",                CFG_RESTART, 1.0, CFG_NO_MAX, 80),
     CFG_IE(evo_start_hunters,      "Evo: Start-Hunter",               CFG_RESTART, 1.0, CFG_NO_MAX, 10),
@@ -722,6 +724,8 @@ static const cfg_help_entry cfg_help[] = {
     {"evo_hunger_aging", L"Hungrige altern schneller: je Step altert ein Agent um 1 + Wert x (1 - Energie/Speicher) Steps. Wer satt ist, lebt laenger; schlechte Futtersucher sterben frueher, auch wenn sie nicht verhungern. 0 = aus. Im leichten Start gilt die Regel noch nicht und waechst im Uebergang auf volle Staerke."},
     {"evo_arch_step", L"Um so viele Neuronen waechst oder schrumpft ein Netz bei einer Formmutation (Encoder-Breite bzw. GRU); Schichten immer um 1."},
     {"evo_gene_rates", L"An: jedes Gen (alle Gen-Werte, Eingangszahl, Encoder-Breite, Schichten, GRU) bekommt eine eigene vererbte Mutationsrate, einen Faktor auf die Mutationsstaerke dieses Gens (Start 1). Stetige Gene: Faktor auf die Schrittweite; Schalter (sexuell, Gras-Praezision) und Eingangszahl: Faktor auf die Kipp-/Schrittwahrscheinlichkeit; Encoder-Breite, Schichten, GRU: Faktor auf deren Anteil der Formmutations-Wahrscheinlichkeit (Formmutation/3; mit Rate, Mindestbreite 1). Die Raten mutieren bei jeder Geburt und jeder Zuwanderung unabhaengig normalverteilt mit \"Mutation der Gen-Raten\" (Zuwanderer nutzen die Raten auch fuer ihre Streuung). Bereich der Raten 0.01 .. 20. Aus: Verhalten wie bisher."},
+    {"evo_lineage", L"An: nach jeder Epoche (bzw. jeder n-ten) werden die genetischen Cluster beider Arten berechnet und als kompakte Zeile je Cluster festgehalten (Groesse, mittlere Gene, Hex-Name, Anteil der Vorfahren je Linie). Daraus entsteht die Ansicht \"Abstammung\" (Rechtsklick auf leere Flaeche im Cluster-Fenster). Es werden keine Agenten gespeichert; der Verlauf liegt nur im Speicher und geht beim Neustart verloren. Kostet je Protokoll-Epoche eine Cluster-Analyse."},
+    {"evo_lineage_every", L"Nur mit \"Abstammung protokollieren\": nur jede so vielte Epoche wird festgehalten (1 = jede). Bei sehr langen Laeufen verdoppelt sich der Abstand automatisch, wenn der Speicher voll ist (2048 Eintraege je Art)."},
     {"evo_rate_mutation", L"Nur mit \"Eigene Mutationsrate je Gen\": Standardabweichung des normalverteilten Schritts (additiv, auf Rate 1 = unveraendert bezogen), mit dem jede Gen-Rate bei jeder Geburt bzw. Zuwanderung mutiert. Die Raten selbst haben keine eigene Rate (kein rekursives Wachstum). 0 = Raten bleiben wie vererbt."},
     {"evo_arch_noise", L"Neue Neuronen sind zuerst Kopien bestehender (Verhalten bleibt). Damit sie etwas Eigenes lernen koennen, bekommen ihre Eingangsgewichte Rauschen: diesen Wert x Schrittweite der Gewichts-Mutation. 0 = exakte Kopien (bleiben oft fuer immer Zwillinge)."},
     {"evo_quadrants", L"An: die Welt ist in vier Quadranten geteilt, jeder mit eigener Gras-Physik (eigene Felder Q1 bis Q4: Energie, Wachstum, Aussaat, Fleckenzahl, Sprenkel, Fruchtbarkeits-Schwelle, Kontrast, Wanderung). Die allgemeinen Gras-Werte gelten dann nicht. Q1 = oben links, Q2 = oben rechts, Q3 = unten links, Q4 = unten rechts. Unterschiedliche Lebensraeume koennen zu verschiedenen Anpassungen fuehren."},
@@ -838,7 +842,7 @@ static const cfg_group cfg_groups_rl[] = {
 };
 
 static const cfg_group cfg_groups_evo[] = {
-    {L"Ablauf", "evo_mode epochs evo_epoch_steps evo_reset_epochs render_start_epoch save_every_epochs"},
+    {L"Ablauf", "evo_mode epochs evo_epoch_steps evo_lineage evo_lineage_every evo_reset_epochs render_start_epoch save_every_epochs"},
     {L"Welt & Physik", "evo_wrap evo_isolated_quarters border_length dt body_radius eat_tolerance max_speed_hunter max_speed_prey evo_speed_range hunter_agility prey_agility sight_radius hunter_sight_factor"},
     {L"Gras", "evo_quadrants evo_grid evo_grass_max evo_grass_growth evo_grass_seed evo_noise_scale evo_noise_octaves evo_speck_amount evo_fertile_threshold evo_grass_contrast evo_grass_normalize evo_grass_cap evo_grass_cap_share evo_shift_rate evo_shift_diffusion"},
     {L"Quadrant 1 (oben links)", "evo_q1_grass_max evo_q1_grass_growth evo_q1_grass_seed evo_q1_noise_scale evo_q1_speck_amount evo_q1_fertile_threshold evo_q1_grass_contrast evo_q1_shift_rate"},
@@ -918,6 +922,8 @@ static const cfg_genetics_entry cfg_genetics[] = {
     {"evo_hebb_mut",         L"Genetisch: mit \"Mutation & Lernen als Gene\" JA (Startwert des Gens \"Hebb-Mutationsschritt\"), sonst fest fuer alle."},
     {"evo_hebb_clip",        L"Genetisch: mit \"Mutation & Lernen als Gene\" JA (Startwert des Gens \"Hebb-Grenze\"), sonst fest fuer alle."},
     {"evo_genetic_mutation", L"Genetisch: nein - Schalter; macht die acht Werte dieser Gruppe zu Genen."},
+    {"evo_lineage",          L"Genetisch: nein - Schalter fuer das Protokoll, beeinflusst die Simulation nicht."},
+    {"evo_lineage_every",    L"Genetisch: nein - betrifft nur das Protokoll."},
     {"evo_gene_rates",       L"Genetisch: nein - Schalter; die Raten selbst sind je Agent vererbte Werte."},
     {"evo_rate_mutation",    L"Genetisch: nein - fester fuer alle; steuert die Mutation der vererbten Gen-Raten."},
     {"evo_mate_output",      L"Genetisch: nein - Schalter; die Entscheidung trifft dann das Netz, und das Netz wird vererbt und mutiert."},

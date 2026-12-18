@@ -324,6 +324,8 @@ static COLORREF look_color(int species, double t){
     return t < 0.5 ? mix(s[0], s[1], 2.0 * t) : mix(s[1], s[2], 2.0 * t - 1.0);
 }
 
+COLORREF view_look_color(int species, double t){ return look_color(species, t); }
+
 // ===== Welt als Pixelbild =====
 // Gras und Agenten werden in einen 32-Bit-Puffer in Anzeigegroesse gerastert und mit einem einzigen
 // BitBlt ins Fenster gebracht. GDI zahlt je Polygon einen festen Preis (Pinsel, Stift, Aufruf); bei 100 000 Agenten

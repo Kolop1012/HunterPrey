@@ -280,7 +280,7 @@ static void paint(HDC hdc, int W, int H){
     SetBkMode(dc, TRANSPARENT);
     wchar_t t[512];
     swprintf(t, 512, L"Genetische Cluster  ·  Step %lld  ·  Merkmale = Gene + Netz-Form, Marker = geerbte Gewichte (Zufallsprojektion)"
-        L"  ·  PCA, dann k-means mit K nach der Gap-Statistik  ·  Rechtsklick auf Clusterzeile: Verteilungen", cl_step);
+        L"  ·  PCA, dann k-means mit K nach der Gap-Statistik  ·  Rechtsklick auf Clusterzeile: Verteilungen, auf leere Flaeche: Abstammung", cl_step);
     put_text(dc, 20, 12, font_small, DASH_TEXT_DIM, ALIGN_LEFT, t);
     draw_species(dc, EVO_PREY, CL_TOP);
     draw_species(dc, EVO_HUNTER, CL_TOP + CL_BLOCK);
@@ -326,9 +326,17 @@ static LRESULT CALLBACK cluster_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM 
         int x = (short)LOWORD(lparam), y = (short)HIWORD(lparam);
         hover_at(x, y);
         int species = cl_hover_species, cluster = cl_hover_cluster;
-        if(species < 0 || cluster < 0) return 0;
         HMENU menu = CreatePopupMenu();
         if(!menu) return 0;
+        if(species < 0 || cluster < 0){
+            AppendMenuW(menu, MF_STRING, 2, L"Show lineage");
+            POINT lp = {x, y};
+            ClientToScreen(hwnd, &lp);
+            int pick = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, lp.x, lp.y, 0, hwnd, NULL);
+            DestroyMenu(menu);
+            if(pick == 2) view_lineage_open(cl_owner);
+            return 0;
+        }
         bool available = view_evo_is_paused() && app.evo && app.evo->step == cl_step;
         AppendMenuW(menu, MF_STRING | (available ? MF_ENABLED : MF_GRAYED), 1, L"Show genetic distributions");
         POINT pt = {x, y};

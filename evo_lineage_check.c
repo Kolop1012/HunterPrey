@@ -1,0 +1,222 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include "Model/Config.h"
+#include "Model/Evolution.h"
+#include "Model/EvoCluster.h"
+#include "Model/EvoLineage.h"
+
+static int fails = 0;
+#define CHECK(c, msg) do{ if(!(c)){ printf("FAIL: %s (line %d)\n", msg, __LINE__); fails++; } }while(0)
+
+static double TR[8][EVO_CL_TRAITS];
+
+// Eine Epoche: Cluster c hat size[c] Agenten, deren Tags aus tagsrc[c] (Liste je Agent) kommen.
+static void feed(evo_lineage* L, int epoch, int rec, int k, int* nsz, int** tags, int* out_tag){
+    int n = 0, size[8];
+    int label[256], tag[256];
+    double gen[8], sex[8];
+    for(int c = 0; c < k; c++){
+        size[c] = nsz[c]; gen[c] = 1.0; sex[c] = 0.0;
+        for(int j = 0; j < nsz[c]; j++){ label[n] = c; tag[n] = tags[c][j]; n++; }
+    }
+    evo_lineage_ingest(L, EVO_PREY, epoch, rec, k, size, gen, sex, (const double (*)[EVO_CL_TRAITS])TR, n, label, tag, NULL, out_tag);
+    L->rec_count = rec + 1;
+    L->last_epoch = epoch;
+}
+
+int main(void){
+    evo_lineage L;
+    evo_lineage_init(&L);
+    memset(TR, 0, sizeof(TR));
+    int out[256];
+    const evo_lin_species* sp = &L.sp[EVO_PREY];
+
+    // Epoche 1: ein Cluster ohne Vorfahren -> Gruender
+    int a1[10]; for(int i = 0; i < 10; i++) a1[i] = -1;
+    int* t1[1] = {a1}; int n1[1] = {10};
+    feed(&L, 1, 0, 1, n1, t1, out);
+    CHECK(sp->n == 1 && evo_lineage_kind(sp, 0) == EVO_LIN_FOUNDER, "Gruender");
+    int l0 = sp->node[0].lineage;
+    CHECK(out[0] == l0, "Agenten erhalten die Linie");
+
+    // Epoche 2: Cluster A (8 Agenten, Linie l0) und B (4 Agenten, Linie l0) -> A setzt fort, B spaltet ab
+    int a2[8], b2[4];
+    for(int i = 0; i < 8; i++) a2[i] = l0;
+    for(int i = 0; i < 4; i++) b2[i] = l0;
+    int* t2[2] = {a2, b2}; int n2[2] = {8, 4};
+    feed(&L, 2, 1, 2, n2, t2, out);
+    CHECK(sp->n == 3, "zwei neue Knoten");
+    int cont = 0, split = 0;
+    for(int i = 1; i < 3; i++){
+        evo_lin_kind k = evo_lineage_kind(sp, i);
+        if(k == EVO_LIN_CONTINUES) cont++;
+        if(k == EVO_LIN_SPLIT) split++;
+    }
+    CHECK(cont == 1 && split == 1, "eine Fortsetzung und eine Abspaltung");
+    CHECK(sp->node[1].lineage == l0, "groesster Cluster behaelt die Linie");
+    int ls = sp->node[2].lineage;
+    CHECK(ls != l0 && sp->node[2].nedges == 1 && sp->node[sp->node[2].edge[0].src].lineage == l0, "Abspaltung zeigt auf Eltern");
+
+    // Epoche 3: ein Cluster aus beiden Linien -> Verschmelzung; Zuwanderer (-1) bleiben ohne Kante
+    int a3[14];
+    for(int i = 0; i < 7; i++) a3[i] = l0;
+    for(int i = 7; i < 12; i++) a3[i] = ls;
+    a3[12] = a3[13] = -1;
+    int* t3[1] = {a3}; int n3[1] = {14};
+    feed(&L, 3, 2, 1, n3, t3, out);
+    const evo_lin_node* m = &sp->node[sp->n - 1];
+    CHECK(evo_lineage_kind(sp, sp->n - 1) == EVO_LIN_MERGE && m->nedges == 2, "Verschmelzung");
+    CHECK(fabs(m->untagged - 2.0 / 14.0) < 1e-6, "Zuwanderer ohne Vorfahren-Linie");
+    CHECK(evo_lineage_extinct(&L, EVO_PREY, ls) == 0 || sp->last[ls] >= 0, "Linie ls bekannt");
+    CHECK(evo_lineage_extinct(&L, EVO_PREY, ls), "ls ausgestorben (endet vor der letzten Epoche)");
+    CHECK(!evo_lineage_extinct(&L, EVO_PREY, l0), "l0 lebt");
+
+    // Epoche 4: nur Zuwanderer -> neuer Gruender, die alte Linie stirbt aus
+    int a4[6]; for(int i = 0; i < 6; i++) a4[i] = -1;
+    int* t4[1] = {a4}; int n4[1] = {6};
+    feed(&L, 4, 3, 1, n4, t4, out);
+    CHECK(evo_lineage_kind(sp, sp->n - 1) == EVO_LIN_FOUNDER, "Zuwanderer gruenden neue Linie");
+    CHECK(evo_lineage_extinct(&L, EVO_PREY, l0), "l0 ausgestorben");
+
+    // Namen: gleiche Gene -> gleicher Schluessel, aber verschiedene Linien-Nummern (Kollision ist erlaubt)
+    float ta[EVO_CL_TRAITS], tb[EVO_CL_TRAITS];
+    for(int i = 0; i < EVO_CL_TRAITS; i++) ta[i] = tb[i] = 0.5f;
+    CHECK(evo_lineage_key(ta) == evo_lineage_key(tb) && evo_lineage_key(ta) < (1u << 24), "Schluessel stabil, 24 Bit");
+    tb[0] = 50.0f;
+    CHECK(evo_lineage_key(ta) != evo_lineage_key(tb), "andere Gene -> anderer Schluessel");
+    int a5[2] = {-1, -1}, b5[2] = {-1, -1};
+    for(int i = 0; i < EVO_CL_TRAITS; i++) TR[0][i] = TR[1][i] = 0.5;
+    int* t5[2] = {a5, b5}; int n5[2] = {2, 2};
+    feed(&L, 5, 4, 2, n5, t5, out);
+    {
+        const evo_lin_node* p = &sp->node[sp->n - 2]; const evo_lin_node* q = &sp->node[sp->n - 1];
+        char s1[24], s2[24];
+        evo_lineage_name(p, s1, sizeof s1); evo_lineage_name(q, s2, sizeof s2);
+        CHECK(p->key == q->key && p->lineage != q->lineage && strcmp(s1, s2) != 0, "Namenskollision wird gekennzeichnet");
+    }
+
+    // Alle Epochen bleiben erhalten (> 2048), fruehe Epochen sind abrufbar, Abspaltung/Verschmelzung im Wechsel
+    evo_lineage_clear(&L);
+    int prev = -1;
+    const int EPOCHS = 3000;
+    for(int e = 0; e < EPOCHS; e++){
+        int ar[8];
+        for(int i = 0; i < 8; i++) ar[i] = prev;
+        int* tt[1] = {ar}; int nn[1] = {8};
+        int* t2[2] = {ar, ar}; int n2b[2] = {5, 3};
+        if(e % 100 == 50) feed(&L, e + 1, L.rec_count, 2, n2b, t2, out);   // Abspaltung
+        else feed(&L, e + 1, L.rec_count, 1, nn, tt, out);
+        prev = out[0];
+    }
+    CHECK(L.rec_count == EPOCHS && L.error == 0, "alle Epochen im Protokoll, kein Fehler");
+    CHECK(sp->node[0].epoch == 1 && sp->node[0].rec == 0, "erste Epoche abrufbar");
+    int found_early = 0, splits = 0;
+    for(int i = 0; i < sp->n; i++){
+        if(sp->node[i].epoch == 51) found_early = 1;
+        if(evo_lineage_kind(sp, i) == EVO_LIN_SPLIT) splits++;
+    }
+    CHECK(found_early && splits == EPOCHS / 100, "fruehe Abspaltung (Epoche 51) und alle Abspaltungen erhalten");
+    CHECK(sp->lineages == 1 + EPOCHS / 100, "Linien-Anzahl");
+    CHECK(sp->node[sp->n - 1].rec == EPOCHS - 1, "juengster Eintrag");
+
+    // Zwei Eltern: Kinder mit lin = A, lin2 = B tragen je 1/2 zu beiden Linien -> Verschmelzung mit zwei Kanten
+    evo_lineage_clear(&L);
+    {
+        int fa[6], fb[6];
+        for(int i = 0; i < 6; i++) fa[i] = fb[i] = -1;
+        int* f2[2] = {fa, fb}; int fn[2] = {6, 6};
+        feed(&L, 1, 0, 2, fn, f2, out);
+        int la = sp->node[0].lineage, lb = sp->node[1].lineage;
+        CHECK(la != lb, "zwei Gruender");
+        int c1[10], c2[10];
+        for(int i = 0; i < 10; i++){ c1[i] = la; c2[i] = lb; }
+        int* t1c[1] = {c1}; int n1c[1] = {10};
+        int labels[10] = {0};
+        double gen[1] = {1.0}, sex[1] = {1.0};
+        int size[1] = {10};
+        int nt[10];
+        evo_lineage_ingest(&L, EVO_PREY, 2, 1, 1, size, gen, sex, (const double (*)[EVO_CL_TRAITS])TR, 10, labels, c1, c2, nt);
+        (void)t1c; (void)n1c;
+        const evo_lin_node* mm = &sp->node[sp->n - 1];
+        CHECK(mm->nedges == 2 && evo_lineage_kind(sp, sp->n - 1) == EVO_LIN_MERGE, "beide Eltern-Linien ergeben eine Verschmelzung");
+        CHECK(fabs(mm->edge[0].share - 0.5) < 1e-6 && fabs(mm->edge[1].share - 0.5) < 1e-6, "je Elternteil die Haelfte");
+        CHECK(mm->untagged < 1e-6, "alle Kinder haben bekannte Vorfahren");
+        // ein Elternteil unbekannt (Zuwanderer-Kopie ohne Linie): nur der halbe Anteil ist bekannt
+        int d2[10];
+        for(int i = 0; i < 10; i++) d2[i] = -1;
+        evo_lineage_ingest(&L, EVO_PREY, 3, 2, 1, size, gen, sex, (const double (*)[EVO_CL_TRAITS])TR, 10, labels, c1, d2, nt);
+        mm = &sp->node[sp->n - 1];
+        CHECK(fabs(mm->untagged - 0.0) < 1e-6, "ohne zweiten Elternteil zaehlt der eine voll");
+    }
+    // leer
+    evo_lineage_clear(&L);
+    CHECK(L.rec_count == 0 && sp->n == 0, "leer");
+    evo_lineage_free(&L);
+
+    // Viele Vorfahren: 6 Linien, eine davon mit 2.5 %: alle Kanten bleiben erhalten (keine Obergrenze, kein Mindestanteil)
+    {
+        evo_lineage M;
+        evo_lineage_init(&M);
+        const evo_lin_species* ms = &M.sp[EVO_PREY];
+        int f[6] = {-1, -1, -1, -1, -1, -1}, o6[256];
+        int* ft[6] = {f, f + 1, f + 2, f + 3, f + 4, f + 5};
+        int fn[6] = {1, 1, 1, 1, 1, 1};
+        {
+            int label[6], tag[6], size[6] = {1, 1, 1, 1, 1, 1};
+            double g[6] = {1, 1, 1, 1, 1, 1}, sx[6] = {0};
+            for(int i = 0; i < 6; i++){ label[i] = i; tag[i] = -1; }
+            (void)ft; (void)fn;
+            evo_lineage_ingest(&M, EVO_PREY, 1, 0, 6, size, g, sx, (const double (*)[EVO_CL_TRAITS])TR, 6, label, tag, NULL, o6);
+            M.rec_count = 1; M.last_epoch = 1;
+        }
+        int src[6]; for(int i = 0; i < 6; i++) src[i] = ms->node[i].lineage;
+        int cntv[6] = {120, 30, 20, 15, 10, 5};
+        int label[256], tag[256], n = 0;
+        for(int l = 0; l < 6; l++) for(int j = 0; j < cntv[l]; j++){ label[n] = 0; tag[n] = src[l]; n++; }
+        int size[1] = {n};
+        double g[1] = {1}, sx[1] = {0};
+        evo_lineage_ingest(&M, EVO_PREY, 2, 1, 1, size, g, sx, (const double (*)[EVO_CL_TRAITS])TR, n, label, tag, NULL, o6);
+        const evo_lin_node* mn = &ms->node[ms->n - 1];
+        CHECK(mn->nedges == 6, "alle 6 Vorfahren-Linien bleiben als Kanten");
+        CHECK(mn->nedges == 6 && fabs(mn->edge[5].share - 5.0 / 200.0) < 1e-6, "auch der Anteil unter 10 % bleibt");
+        CHECK(mn->nedges == 6 && mn->edge[0].share >= mn->edge[1].share && mn->edge[4].share >= mn->edge[5].share, "absteigend sortiert");
+        CHECK(evo_lineage_kind(ms, ms->n - 1) == EVO_LIN_MERGE, "viele Vorfahren: Verschmelzung");
+        evo_lineage_free(&M);
+    }
+    // Echte Welt: Kinder erben die Linie, Viertelwelten bekommen die Marken zurueck
+    for(int iso = 0; iso < 2; iso++){
+        sim_config c;
+        cfg_defaults(&c);
+        c.evo_mode = true;
+        c.evo_quadrants = true;
+        c.evo_isolated_quarters = iso;
+        c.evo_sexual_start = 1.0;
+        c.evo_mate_output = false;
+        c.evo_start_hunters = 30; c.evo_start_prey = 120;
+        c.evo_max_agents = 600;
+        c.border_length = 400;
+        cfg_validate(&c);
+        evo_world* w = evo_create(&c, 7);
+        evo_lineage R;
+        evo_lineage_init(&R);
+        for(int e = 1; e <= 3; e++){
+            for(int s = 0; s < 150; s++) evo_step(w);
+            evo_lineage_record(&R, w, e);
+        }
+        int tagged = 0, alive = 0;
+        for(int i = 0; i < w->count; i++) if(w->agents[i].alive){ alive++; if(w->agents[i].lin >= 0) tagged++; }
+        printf("iso=%d alive=%d tagged=%d nodes=%d/%d\n", iso, alive, tagged, R.sp[0].n, R.sp[1].n);
+        CHECK(R.rec_count == 3 && R.sp[0].n + R.sp[1].n >= 3, "Welt protokolliert");
+        int two = 0;
+        for(int e2 = 4; e2 <= 12; e2++){ for(int s = 0; s < 1500; s++) evo_step(w); for(int i = 0; i < w->count; i++) if(w->agents[i].alive && w->agents[i].lin2 >= 0) two++; }
+        printf("  Agenten mit zwei Eltern-Linien: %d, Geburten %d/%d\n", two, (int)w->st[0].births, (int)w->st[1].births);
+        CHECK(two > 0, "sexuelle Kinder tragen die Linie des zweiten Elternteils");
+        CHECK(tagged == alive, "alle Lebenden tragen eine Linie (auch Viertelwelten)");
+        evo_lineage_free(&R);
+        evo_destroy(w);
+    }
+    printf(fails ? "FAILED %d\n" : "OK\n", fails);
+    return fails != 0;
+}

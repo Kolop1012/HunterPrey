@@ -10,10 +10,10 @@
                 "Control\\main.c", "Control\\App.c",
                 "Model\\Simulation.c", "Model\\Training.c", "Model\\NeuralLogic.c",
                 "Model\\Config.c", "Model\\Persistence.c", "Model\\Population.c",
-                "Model\\Evolution.c", "Model\\EvoCluster.c",
+                "Model\\Evolution.c", "Model\\EvoCluster.c", "Model\\EvoLineage.c",
                 "View\\View.c", "View\\ViewArena.c", "View\\ViewDashboard.c",
                 "View\\ViewConfig.c", "View\\ViewEvo.c", "View\\ViewBrain.c",
-                "View\\ViewCluster.c", "View\\ViewDistribution.c",
+                "View\\ViewCluster.c", "View\\ViewDistribution.c", "View\\ViewLineage.c",
                 "-o", "${env:TEMP}\\hunterprey-${workspaceFolderBasename}.exe",
                 "-lgdi32"
             ],

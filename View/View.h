@@ -99,6 +99,8 @@ bool view_cluster_latest(int species, long long step, int* k, double* fst);
 
 struct evo_cluster_result;
 void view_distribution_open(const struct evo_world* w, const struct evo_cluster_result* cluster, int selected, HWND owner);
+void view_lineage_open(HWND owner);
+COLORREF view_look_color(int species, double t);
 
 // ===== Dashboard-Fenster =====
 void view_dashboard_create(void);

@@ -654,3 +654,16 @@ Welt mit 108 000 Agenten (Standardnetz): 96 -> 64 ms je Step. Was geaendert wurd
 Was jetzt begrenzt: der Vorwaertsschritt liest je Agent und Step dessen ganzes Netz (Standardnetz ~10 KB, davon
 97 % die erste Schicht: 32 Nachbar-Plaetze x 8 Werte). Bei 100 000 Agenten ist das Speicherbandbreite, nicht
 Rechenzeit. Groesster offener Hebel: weniger Nachbar-Plaetze oder ein gemeinsamer Plaetze-Encoder (aendert das Modell).
+
+## Abstammung (Stammbaum der Cluster)
+
+Rechtsklick auf leere Flaeche im Cluster-Fenster -> "Show lineage" oeffnet `View/ViewLineage.c`. Das Protokoll (`Model/EvoLineage.c`) wird nach jeder `evo_lineage_every`-ten Epoche geschrieben (Schalter `evo_lineage`, LIVE): je Art werden die Cluster der Gen-Analyse (`EvoCluster.c`) als kompakte Knoten festgehalten (Groesse, mittlere Gene, Generation, Sexualanteil, 24-Bit-Hexname) und zu Linien verknuepft. Die Analyse laeuft auf dem App-Thread zwischen den Epochen, nicht im Simulationsschritt.
+
+- **Beobachtet**: jeder Agent traegt die Linie seines Clusters (`evo_agent.lin`). Kinder tragen die Linien beider Eltern (`lin` und `lin2`; bei Paarung zaehlt jede zur Haelfte, ungeschlechtlich nur eine), Zuwanderer als Kopie eines Lebenden nur die seines Vorbilds (Kopie, keine Geburt: keine zweite Linie), frische Zufallsagenten keine. Die Kanten eines Knotens sind die Anteile seiner Mitglieder aus frueheren Linien (alle, ohne Mindestanteil und ohne Obergrenze; absteigend nach Anteil). Ein Cluster setzt die staerkste Linie fort (>= 25 %, nicht schon von einem groesseren Cluster belegt), sonst beginnt eine neue: Abspaltung (mit Kante), Verschmelzung (mind. 2 Kanten), Gruender (keine Kante: Zuwanderung/neu). Dadurch bleibt die Identitaet bei genetischer Drift erhalten.
+- **Geschaetzt**: die Cluster selbst (k-means, Gap-Statistik) sind Aehnlichkeits-Gruppen, keine Arten; der Baum ist keine Art-Phylogenie.
+- **Hex-Name**: FNV-1a ueber die log-gerundeten Mittelgene; nur Beschriftung, nicht eindeutig (gleicher Name in einer Epoche bekommt `.2`). Identitaet ist die Linien-Nummer.
+- **Symbole**: Durchschnitt der Aussehens-Gene (Ecken, Zacken, Farbton) des Clusters, keine einzelnen Tiere; Farben und Formregeln wie im Weltfenster, weisser Rand = ueberwiegend sexuell.
+- **Viertelwelten**: die Marken werden in die jeweiligen Viertelwelten zurueckgeschrieben; die Cluster werden wie im Cluster-Fenster ueber die zusammengesetzte Ansicht gerechnet.
+- **Vollstaendig**: jede protokollierte Epoche bleibt erhalten, nichts wird ausgeduennt (je Art hoechstens 8 Knoten je Epoche, rund 1 KB je Knoten; der Speicher waechst dynamisch). Scheitert eine Speicheranforderung, haelt das Protokoll an und das Fenster zeigt einen roten Fehler. Der Verlauf liegt nur im Speicher: ein Neustart beginnt leer, es gibt keine Datei.
+- **Grenzen der Aussage**: Alle Vorfahren-Linien bleiben als Kanten gespeichert und gezeichnet (Strichstaerke nach Anteil); Ahnen, die zwischen zwei Protokoll-Epochen geboren wurden und starben, fehlen; ein Zuwanderer-Abbild ohne Linie zaehlt als `unbekannt`; die Cluster-Grenzen sind eine Schaetzung. Eltern-Linien sind Linien der Cluster, nicht einzelner Gene.
+- Test: `evo_lineage_check.c` (`gcc -O2 -fopenmp evo_lineage_check.c Model/EvoLineage.c Model/Evolution.c Model/NeuralLogic.c Model/Config.c Model/EvoCluster.c -o evo_lineage_check.exe -lm`).
