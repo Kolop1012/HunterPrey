@@ -242,7 +242,7 @@ static void draw_species(HDC dc, int species, int y0){
         put_text(dc, x + mw + 20, by + 40, font_small, DASH_TEXT_DIM, ALIGN_LEFT, L"nur ein Cluster");
     }
 tree_done:
-    panel(dc, x + mw + tw + 20, by, bw, bh, L"Gap-Statistik je K (gelb = gewaehlt)");
+    panel(dc, x + mw + tw + 20, by, bw, bh, L"Silhouette je K (gelb = gewaehlt)");
     {
         // Gap(K) mit Fehlerbalken s(K); gewaehlt ist das kleinste K mit Gap(K) >= Gap(K+1) - s(K+1)
         double lo = 1e300, hi = -1e300;
@@ -280,7 +280,7 @@ static void paint(HDC hdc, int W, int H){
     SetBkMode(dc, TRANSPARENT);
     wchar_t t[512];
     swprintf(t, 512, L"Genetische Cluster  ·  Step %lld  ·  Merkmale = Gene + Netz-Form, Marker = geerbte Gewichte (Zufallsprojektion)"
-        L"  ·  PCA, dann k-means mit K nach der Gap-Statistik  ·  Rechtsklick auf Clusterzeile: Verteilungen, auf leere Flaeche: Abstammung", cl_step);
+        L"  ·  PCA, dann k-means mit K nach der Silhouette  ·  Rechtsklick auf Clusterzeile: Verteilungen, auf leere Flaeche: Abstammung", cl_step);
     put_text(dc, 20, 12, font_small, DASH_TEXT_DIM, ALIGN_LEFT, t);
     draw_species(dc, EVO_PREY, CL_TOP);
     draw_species(dc, EVO_HUNTER, CL_TOP + CL_BLOCK);

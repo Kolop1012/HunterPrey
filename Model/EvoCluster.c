@@ -400,9 +400,12 @@ static void cluster_core(const double* raw, int n, const double* gen_v, const un
             if(c < 2) r->pc[2 * i + c] = (float)s;
         }
 
-    // K nach der Gap-Statistik (Tibshirani, Walther & Hastie 2001): W_K = Streuung innerhalb der Cluster,
-    // verglichen mit B Referenz-Datensaetzen ohne Struktur (gleichverteilt im Quader der Hauptkomponenten).
-    // Gap(K) = mittel(ln W_ref) - ln W_K; gewaehlt wird das kleinste K mit Gap(K) >= Gap(K+1) - s(K+1).
+    // K nach der Silhouette (Rousseeuw 1987) auf einer gleichmaessigen Stichprobe: s(K) = mittel (b-a)/max(a,b) mit
+    // a = mittlerer Abstand zum eigenen, b = zum naechsten fremden Cluster. Anders als die Gap-Statistik haengt sie
+    // nicht von einem Referenzquader ab, den Ausreisser und viele Rausch-Hauptkomponenten aufblaehen, und findet
+    // auch kleine dichte Gruppen neben grossen diffusen. K = 1 gilt als Wert SIL_NONE (keine substanzielle Struktur,
+    // Kaufman & Rousseeuw: < 0.25..0.5). Gewaehlt wird das kleinste K, dessen Silhouette hoechstens
+    // gap_mult * SIL_SLACK unter dem Besten liegt (gap_mult 0 = bestes K, gross = groeber).
     int kmax = n / 5 < EVO_CL_MAX ? n / 5 : EVO_CL_MAX;
     if(kmax < 1) kmax = 1;
     int* lab = malloc(sizeof(int) * (size_t)n);
@@ -410,49 +413,52 @@ static void cluster_core(const double* raw, int n, const double* gen_v, const un
     int* klabs = malloc(sizeof(int) * (size_t)n * (EVO_CL_MAX + 1));
     double* cent = malloc(sizeof(double) * (size_t)EVO_CL_MAX * pcs);
     uint64_t rng = 0xC0FFEEull ^ step ^ ((uint64_t)species << 32);
-    double logw[EVO_CL_MAX + 2];
     for(int k = 1; k <= kmax; k++){
         double best_rss = 1e300;
-        int restarts = k == 1 ? 1 : 6;
+        int restarts = k == 1 ? 1 : 8;
         for(int rs = 0; rs < restarts; rs++){
             double rss = kmeans(sc, n, pcs, k, lab, cent, &rng);
             if(rss < best_rss){ best_rss = rss; memcpy(klabs + (size_t)k * n, lab, sizeof(int) * (size_t)n); }
         }
-        logw[k] = log(best_rss + 1e-12);
     }
-    double lo_pc[PC_MAX], hi_pc[PC_MAX];
-    for(int c = 0; c < pcs; c++){
-        lo_pc[c] = 1e300; hi_pc[c] = -1e300;
-        for(int i = 0; i < n; i++){ double v = sc[(size_t)i * pcs + c]; if(v < lo_pc[c]) lo_pc[c] = v; if(v > hi_pc[c]) hi_pc[c] = v; }
-    }
-    #define GAP_REFS 8
-    double refw[GAP_REFS][EVO_CL_MAX + 2];
-    double* ref = malloc(sizeof(double) * (size_t)n * pcs);
-    for(int b = 0; b < GAP_REFS; b++){
-        for(int i = 0; i < n; i++)
-            for(int c = 0; c < pcs; c++) ref[(size_t)i * pcs + c] = lo_pc[c] + urand_cl(&rng) * (hi_pc[c] - lo_pc[c]);
-        for(int k = 1; k <= kmax; k++){
-            double best_rss = 1e300;
-            int restarts = k == 1 ? 1 : 3;
-            for(int rs = 0; rs < restarts; rs++){
-                double rss = kmeans(ref, n, pcs, k, lab, cent, &rng);
-                if(rss < best_rss) best_rss = rss;
+    #define SIL_NONE 0.15
+    #define SIL_SLACK 0.02
+    #define SIL_SAMPLE 1200
+    int m = n < SIL_SAMPLE ? n : SIL_SAMPLE;
+    int* idx = malloc(sizeof(int) * (size_t)m);
+    for(int i = 0; i < m; i++) idx[i] = (int)((long long)i * n / m);
+    r->gap[1] = SIL_NONE;
+    r->gap_s[1] = 0.0;
+    for(int k = 2; k <= kmax; k++){
+        const int* kl = klabs + (size_t)k * n;
+        double total = 0.0;
+        for(int ii = 0; ii < m; ii++){
+            int i = idx[ii];
+            double sum[EVO_CL_MAX] = {0};
+            int cn[EVO_CL_MAX] = {0};
+            for(int jj = 0; jj < m; jj++){
+                int j = idx[jj];
+                if(j == i) continue;
+                double d2 = 0.0;
+                for(int c = 0; c < pcs; c++){ double q = sc[(size_t)i * pcs + c] - sc[(size_t)j * pcs + c]; d2 += q * q; }
+                sum[kl[j]] += sqrt(d2);
+                cn[kl[j]]++;
             }
-            refw[b][k] = log(best_rss + 1e-12);
+            int own = kl[i];
+            if(cn[own] == 0) continue;
+            double aa = sum[own] / cn[own], bb = 1e300;
+            for(int c = 0; c < k; c++) if(c != own && cn[c] > 0){ double v = sum[c] / cn[c]; if(v < bb) bb = v; }
+            if(bb < 1e299 && fmax(aa, bb) > 0.0) total += (bb - aa) / fmax(aa, bb);
         }
+        r->gap[k] = total / m;
+        r->gap_s[k] = 0.0;
     }
-    free(ref);
-    for(int k = 1; k <= kmax; k++){
-        double m = 0.0, m2 = 0.0;
-        for(int b = 0; b < GAP_REFS; b++){ m += refw[b][k]; m2 += refw[b][k] * refw[b][k]; }
-        m /= GAP_REFS;
-        double sdk = sqrt(fmax(m2 / GAP_REFS - m * m, 0.0));
-        r->gap[k] = m - logw[k];
-        r->gap_s[k] = sdk * sqrt(1.0 + 1.0 / GAP_REFS);
-    }
+    free(idx);
+    double best_sil = r->gap[1];
+    for(int k = 2; k <= kmax; k++) if(r->gap[k] > best_sil) best_sil = r->gap[k];
     int best_k = kmax;
-    for(int k = 1; k < kmax; k++){
-        if(r->gap[k] >= r->gap[k + 1] - gap_mult * r->gap_s[k + 1]){ best_k = k; break; }
+    for(int k = 1; k <= kmax; k++){
+        if(r->gap[k] >= best_sil - gap_mult * SIL_SLACK - 1e-12){ best_k = k; break; }
     }
     memcpy(best_lab, klabs + (size_t)best_k * n, sizeof(int) * (size_t)n);
     free(klabs);

@@ -9,7 +9,7 @@
 //    erben sie von einem Elternteil, Zuwanderer als Kopie eines Lebenden die seines Vorbilds, frische Zufallsagenten
 //    keine. Die Kanten eines Knotens sind die Anteile seiner Mitglieder, die diese Linien trugen: echte Abstammung auf
 //    Ebene der Cluster (bei Paarung zaehlt je Kind ein Elternteil).
-//  - GESCHAETZT: die Cluster selbst (k-means / Gap-Statistik, also Aehnlichkeit) und damit "Art"-Grenzen. Das ist
+//  - GESCHAETZT: die Cluster selbst (k-means / Silhouette, also Aehnlichkeit) und damit "Art"-Grenzen. Das ist
 //    keine Art-Phylogenie, sondern ein Stammbaum von Aehnlichkeits-Gruppen.
 //  - Der Hex-Name ist nur eine grobe, gerundete Beschriftung der mittleren Gene (kein Schluessel): gleiche Namen sind
 //    moeglich (key_dup zaehlt sie je Epoche), die Identitaet ist allein die Linien-Nummer (lineage).
@@ -140,7 +140,7 @@ typedef struct evo_lin_analysis{
 // ---- Empfindlichkeit: Neuberechnung der Cluster aus den gepufferten Genomen ----
 // Hoehere Empfindlichkeit = engere Klassifikation (mehr Cluster/Arten, differenzierter Baum), niedrigere = groeber
 // (weniger Cluster, kompakter). Stufe EVO_LIN_LEVEL_DEFAULT zeigt die aufgezeichneten Originale (exakt wie damals).
-// Wirkung: die Toleranz der Gap-Regel (Cluster-Anzahl K) wird mit evo_lineage_gap_mult(level) skaliert; die Linien
+// Wirkung: die Toleranz der Silhouetten-Regel (Cluster-Anzahl K) wird mit evo_lineage_gap_mult(level) skaliert; die Linien
 // werden aus den gepufferten Eltern-Linien neu verknuepft (Zuordnung alt -> neu nach Mehrheit des Vorgaenger-Clusters).
 // Der Puffer enthaelt Epochen nur ab Start des Protokolls dieser Sitzung; Epochen ohne Eintrag (Pufferfehler) fehlen in der
 // Neuberechnung.

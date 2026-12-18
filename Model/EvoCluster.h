@@ -8,7 +8,7 @@
 //    landen nah beieinander, getrennte Linien (oder andere Netz-Formen) weit auseinander.
 //  - Beide Bloecke standardisiert und gleich gewichtet, dann PCA (wie die PCA-Plots der Humangenetik).
 //  - Cluster: k-means auf den Hauptkomponenten (wie find.clusters / DAPC in adegenet), K = 1..EVO_CL_MAX nach
-//    der Gap-Statistik (Tibshirani et al. 2001): nur so viele Cluster, wie sich deutlich besser trennen lassen als
+//    der Silhouette (Rousseeuw 1987): nur so viele Cluster, wie sich deutlich besser trennen lassen als
 //    in strukturlosen Referenzdaten gleicher Ausdehnung. K = 1 heisst: keine klare Gliederung.
 //  - Kennzahlen: F_ST-Analogon (Varianzanteil zwischen den Clustern, getrennt fuer Merkmale und Marker),
 //    UPGMA-Baum der Cluster, Paarungs-Akzeptanz zwischen Clustern (biologischer Artbegriff: wuerden sie sich paaren?),
@@ -33,7 +33,7 @@ typedef struct evo_cluster_result{
     float* pc;                // [n*2] Werte auf PC1, PC2
     float* pos;               // [n*2] Position in der Welt
     double var_pc[2];         // erklaerter Varianzanteil PC1, PC2
-    double gap[EVO_CL_MAX + 1];   // Gap-Statistik je K (Index = K), NAN = nicht gerechnet
+    double gap[EVO_CL_MAX + 1];   // Silhouette je K (Index = K), NAN = nicht gerechnet
     double gap_s[EVO_CL_MAX + 1]; // ihre Standardabweichung (Referenz-Streuung)
     double fst_all, fst_traits, fst_markers;
     int    size[EVO_CL_MAX];
@@ -54,7 +54,7 @@ extern const char* evo_cl_trait_names[EVO_CL_TRAITS];   // deutsche Kurznamen
 void evo_cluster_compute(const evo_world* w, int species, evo_cluster_result* r);
 void evo_cluster_free(evo_cluster_result* r);
 // Clustering aus gespeicherten Zeilen (je Agent EVO_CL_TRAITS + EVO_CL_MARKERS Werte, siehe evo_cluster_row). gap_mult skaliert die
-// Toleranz der Gap-Regel: 1 = wie evo_cluster_compute, kleiner = mehr Cluster (feiner), groesser = weniger (groeber).
+// Toleranz der Silhouetten-Regel: 1 = wie evo_cluster_compute, kleiner = mehr Cluster (feiner), groesser = weniger (groeber).
 // Ohne Welt: keine Paarungs-Akzeptanz, keine Viertel. Ergebnis: label/k/size/gen/sexual/trait_mean.
 void evo_cluster_row(const evo_agent* a, double* row);
 void evo_cluster_rows(const double* raw, int n, const double* gen, const unsigned char* sexual, long long step,
