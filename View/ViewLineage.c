@@ -51,7 +51,6 @@ typedef struct lin_layout{
 } lin_layout;
 static lin_layout lin_lay[2];
 
-static COLORREF dim(COLORREF c){ return blend_color(DASH_BACKGROUND, c, 0.25); }
 
 static void fill_rect(HDC dc, int l, int t, int r, int b, COLORREF c){
     HBRUSH br = CreateSolidBrush(c);
@@ -171,28 +170,44 @@ static void draw_icon(HDC dc, int species, const evo_lin_node* nd, int cx, int c
     DeleteObject(pen);
 }
 
-// Wichtigkeit eines Knotens: Mitgliederzahl relativ zur groessten Gruppe derselben Art in derselben Epoche (0..1).
-// Wichtige Arten: volle Deckkraft und etwas groesser; kleine Arten blass, kleiner und als Gruppe vieler Koerper gezeichnet.
-static double node_importance(const evo_lin_node* nd, const int* maxsize){
-    int m = maxsize[nd->rec];
-    if(m <= 0 || nd->size <= 0) return 0.0;
-    return sqrt((double)nd->size / (double)m);
-}
-
-static void draw_icon_group(HDC dc, int species, const evo_lin_node* nd, int cx, int cy, double imp, double alpha){
-    int R = 8 + (int)(4.0 * imp + 0.5);
-    if(imp >= 0.4){ draw_icon(dc, species, nd, cx, cy, R, alpha); return; }
-    // sehr kleine Arten: 2..10 kleine Koerper, die zusammen etwa den Platz eines grossen einnehmen
-    int k = 2 + (int)((0.4 - imp) / 0.4 * 8.0 + 0.5);
-    if(k > 10) k = 10;
-    int br = (int)(R * 0.75 / sqrt((double)k) + 0.5);
-    if(br < 2) br = 2;
-    for(int j = 0; j < k; j++){
-        double d = (R - br) * sqrt((j + 0.5) / k), a = j * 2.3999632;
-        draw_icon(dc, species, nd, cx + (int)lround(cos(a) * d), cy + (int)lround(sin(a) * d), br, alpha);
-    }
-}
-
+// Wichtigkeit eines Knotens: Mitgliederzahl relativ zur groessten Gruppe derselben Art in derselben Epoche (0..1).
+// Wichtige Arten: volle Deckkraft und etwas groesser; kleine Arten blass, kleiner und als Gruppe vieler Koerper gezeichnet.
+static double node_importance(const evo_lin_node* nd, const int* maxsize){
+    int m = maxsize[nd->rec];
+    if(m <= 0 || nd->size <= 0) return 0.0;
+    return sqrt((double)nd->size / (double)m);
+}
+
+// Deckkraft des ganzen Knotens (Scheibe, Symbol, Name, Kanten); Ausblendung durch Hover wirkt ebenfalls gleichmaessig.
+static double node_alpha(double imp, bool lit){
+    return (0.25 + 0.75 * imp) * (lit ? 1.0 : 0.35);
+}
+
+// Skala des ganzen Knotens: 0.6 (unwichtig) .. 1.2 (wichtig)
+static double node_scale(double imp){ return 0.6 + 0.6 * imp; }
+
+// Koerpergroesse relativ zur groessten Koerpergen-Groesse dieser Art im Protokoll (wahre relative Groesse, mind. 0.35)
+static double body_factor(const evo_lin_node* nd, float maxbody){
+    if(maxbody <= 0.0f || !isfinite(nd->trait[0])) return 1.0;
+    double f = nd->trait[0] / maxbody;
+    return f < 0.35 ? 0.35 : (f > 1.0 ? 1.0 : f);
+}
+
+static void draw_icon_group(HDC dc, int species, const evo_lin_node* nd, int cx, int cy, double imp, double alpha, double bodyf){
+    int R = (int)(10.0 * node_scale(imp) * bodyf + 0.5);
+    if(R < 3) R = 3;
+    if(imp >= 0.4){ draw_icon(dc, species, nd, cx, cy, R, alpha); return; }
+    // sehr kleine Arten: 2..10 kleine Koerper, die zusammen etwa den Platz eines grossen einnehmen
+    int k = 2 + (int)((0.4 - imp) / 0.4 * 8.0 + 0.5);
+    if(k > 10) k = 10;
+    int br = (int)(R * 0.75 / sqrt((double)k) + 0.5);
+    if(br < 2) br = 2;
+    for(int j = 0; j < k; j++){
+        double d = (R - br) * sqrt((j + 0.5) / k), a = j * 2.3999632;
+        draw_icon(dc, species, nd, cx + (int)lround(cos(a) * d), cy + (int)lround(sin(a) * d), br, alpha);
+    }
+}
+
 static void draw_disc(HDC dc, int cx, int cy, int r, COLORREF fill, COLORREF line){
     HBRUSH br = CreateSolidBrush(fill);
     HPEN pen = CreatePen(PS_SOLID, 1, line);
@@ -246,13 +261,15 @@ static void draw_species(HDC dc, const evo_lineage* L, int species, int slot, in
                  L"Noch keine Daten: das Protokoll fuellt sich nach jeder Epoche (Einstellung \"Abstammung protokollieren\").");
         return;
     }
-    int* maxsize = calloc((size_t)(evo_lineage_shown_recs(L) + 1), sizeof(int));
-    if(maxsize == NULL) return;
-    for(int i = 0; i < sp->n; i++){
-        int rc = sp->node[i].rec;
-        if(rc >= 0 && rc <= evo_lineage_shown_recs(L) && sp->node[i].size > maxsize[rc]) maxsize[rc] = sp->node[i].size;
-    }
-    int saved = SaveDC(dc);
+    int* maxsize = calloc((size_t)(evo_lineage_shown_recs(L) + 1), sizeof(int));
+    if(maxsize == NULL) return;
+    for(int i = 0; i < sp->n; i++){
+        int rc = sp->node[i].rec;
+        if(rc >= 0 && rc <= evo_lineage_shown_recs(L) && sp->node[i].size > maxsize[rc]) maxsize[rc] = sp->node[i].size;
+    }
+    float maxbody = 0.0f;
+    for(int i = 0; i < sp->n; i++) if(isfinite(sp->node[i].trait[0]) && sp->node[i].trait[0] > maxbody) maxbody = sp->node[i].trait[0];
+    int saved = SaveDC(dc);
     IntersectClipRect(dc, plot.left, plot.top - 16, plot.right, plot.bottom);
     // Epochen-Achse
     int step = 1;
@@ -278,12 +295,15 @@ static void draw_species(HDC dc, const evo_lineage* L, int species, int slot, in
         int y = node_y(&plot, species, lay, nd->lineage);
         COLORREF col = lin_colors[nd->lineage % EVO_CL_MAX];
         bool lit = node_lit(species, nd);
+        double imp_to = node_importance(nd, maxsize);
         for(int e = 0; e < nd->nedges; e++){
             const evo_lin_node* src = &sp->node[nd->edge[e].src];
             int sx = node_x(&plot, species, src->rec), sy = node_y(&plot, species, lay, src->lineage);
             if(sx > plot.right + 40 || x < plot.left - 40) continue;
             int widthpx = 1 + (int)(2.0f * nd->edge[e].share + 0.5f); // jede Kante sichtbar, auch kleine Anteile
-            HPEN pen = CreatePen(PS_SOLID, widthpx, lit ? blend_color(DASH_PANEL, col, 0.8) : dim(col));
+            double ei = node_importance(src, maxsize);
+            if(imp_to < ei) ei = imp_to;
+            HPEN pen = CreatePen(PS_SOLID, widthpx, blend_color(DASH_PANEL, col, 0.8 * node_alpha(ei, lit)));
             HGDIOBJ op = SelectObject(dc, pen);
             MoveToEx(dc, sx, sy, NULL);
             LineTo(dc, x, y);
@@ -301,16 +321,16 @@ static void draw_species(HDC dc, const evo_lineage* L, int species, int slot, in
         evo_lin_kind kind = evo_lineage_kind(sp, i);
         COLORREF ring = kind == EVO_LIN_MERGE ? RGB(255, 255, 255) : (kind == EVO_LIN_FOUNDER ? DASH_RECORD : col);
         if(icons){
-            double imp = node_importance(nd, maxsize);
-            double alpha = (0.3 + 0.7 * imp) * (lit ? 1.0 : 0.3);
-            int rb = 10 + (int)(3.0 * imp + 0.5);
-            draw_disc(dc, x, y, rb, blend_color(DASH_PANEL, col, (lit ? 0.35 : 0.12) * (0.4 + 0.6 * imp)), blend_color(DASH_PANEL, ring, alpha));
-            draw_icon_group(dc, species, nd, x, y, imp, alpha);
+            double imp = node_importance(nd, maxsize);
+            double alpha = node_alpha(imp, lit);
+            int rb = (int)(13.0 * node_scale(imp) + 0.5);
+            draw_disc(dc, x, y, rb, blend_color(DASH_PANEL, col, 0.35 * alpha), blend_color(DASH_PANEL, ring, alpha));
+            draw_icon_group(dc, species, nd, x, y, imp, alpha, body_factor(nd, maxbody));
         } else {
             int r = node_radius(nd);
             double imp = node_importance(nd, maxsize);
-            COLORREF fc = blend_color(DASH_PANEL, col, (0.3 + 0.7 * imp) * (lit ? 1.0 : 0.3));
-            draw_disc(dc, x, y, r, fc, lit ? blend_color(DASH_PANEL, ring, 0.3 + 0.7 * imp) : dim(ring));
+            double al = node_alpha(imp, lit);
+            draw_disc(dc, x, y, (int)(r * node_scale(imp) + 0.5), blend_color(DASH_PANEL, col, al), blend_color(DASH_PANEL, ring, al));
         }
         if(i == lin_hover_node && lin_hover_species == species) draw_disc(dc, x, y, 16, DASH_PANEL, RGB(255, 255, 255)), icons ? draw_icon(dc, species, nd, x, y, 11, 1.0) : draw_disc(dc, x, y, node_radius(nd), col, RGB(255, 255, 255));
     }
@@ -327,12 +347,13 @@ static void draw_species(HDC dc, const evo_lineage* L, int species, int slot, in
         evo_lineage_name(nd, nm, sizeof(nm));
         swprintf(wn, 40, L"L%d %hs", l, nm);
         bool lit = lin_hover_species != species || lin_hover_lineage < 0 || lin_hover_lineage == l;
+        double la = node_alpha(node_importance(nd, maxsize), lit);
         if(dead){
             int cx = x + 18;
-            draw_line(dc, cx - 4, y - 4, cx + 4, y + 4, DASH_ALERT);
-            draw_line(dc, cx - 4, y + 4, cx + 4, y - 4, DASH_ALERT);
+            draw_line(dc, cx - 4, y - 4, cx + 4, y + 4, blend_color(DASH_PANEL, DASH_ALERT, la));
+            draw_line(dc, cx - 4, y + 4, cx + 4, y - 4, blend_color(DASH_PANEL, DASH_ALERT, la));
         }
-        put_text(dc, x + (dead ? 28 : 18), y - 7, font_small, lit ? DASH_TEXT_DIM : dim(DASH_TEXT_DIM), ALIGN_LEFT, wn);
+        put_text(dc, x + (dead ? 28 : 18), y - 7, font_small, blend_color(DASH_PANEL, DASH_TEXT_DIM, la), ALIGN_LEFT, wn);
     }
     RestoreDC(dc, saved);
     free(maxsize);
