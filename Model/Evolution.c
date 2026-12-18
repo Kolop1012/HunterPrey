@@ -551,6 +551,36 @@ static void mutate_hebb_rate(evo_genome* g, double sigma, double step, uint64_t*
     clamp_genome(g);
 }
 
+// Zuwanderer: jedes stetige Gen unabhaengig normalverteilt um den Ausgangswert.
+static void mutate_immigrant(evo_genome* g, double sigma, double hebb_step, uint64_t* rng, bool meta){
+    g->size += sigma * fmax(fabs(g->size), 0.2) * grand(rng);
+    g->sight += sigma * fmax(fabs(g->sight), 0.1) * grand(rng);
+    g->fertility += sigma * fmax(fabs(g->fertility), 10.0) * grand(rng);
+    g->mutation += sigma * fmax(fabs(g->mutation), 1e-4) * grand(rng);
+    g->muscle += sigma * grand(rng);
+    g->threshold += sigma * grand(rng);
+    g->invest += sigma * grand(rng);
+    g->wiring += sigma * grand(rng);
+    g->hebb_rate += sigma * (fmax(hebb_step, 1e-5) / 0.05) * grand(rng);
+    for(int k = 0; k < 4; k++) g->hebb[k] += sigma * grand(rng);
+    for(int k = 0; k < 3; k++){ g->look[k] += sigma * grand(rng); g->pref[k] += sigma * grand(rng); }
+    g->tolerance += sigma * grand(rng);
+    if(meta){
+        g->mut_weights += sigma * fmax(fabs(g->mut_weights), 0.1) * grand(rng);
+        g->mut_sigma += sigma * fmax(fabs(g->mut_sigma), 1e-3) * grand(rng);
+        g->mut_struct += sigma * fmax(fabs(g->mut_struct), 0.1) * grand(rng);
+        g->arch_prob += sigma * fmax(fabs(g->arch_prob), 1e-4) * grand(rng);
+        g->arch_step += sigma * fmax(fabs(g->arch_step), 1.0) * grand(rng);
+        g->arch_noise += sigma * fmax(fabs(g->arch_noise), 1e-3) * grand(rng);
+        g->hebb_mut += sigma * fmax(fabs(g->hebb_mut), 1e-5) * grand(rng);
+        g->hebb_clip += sigma * fmax(fabs(g->hebb_clip), 0.01) * grand(rng);
+    }
+    if(urand(rng) < sigma) g->inputs += urand(rng) < 0.5 ? -1 : 1;
+    if(urand(rng) < sigma) g->sexual = !g->sexual;
+    if(urand(rng) < sigma) g->grass_precision = !g->grass_precision;
+    clamp_genome(g);
+}
+
 static int poisson(double lambda, uint64_t* rng){
     if(lambda <= 0.0) return 0;
     if(lambda > 50.0){
@@ -1924,13 +1954,14 @@ static void immigrate(evo_world* w){
             int gen = 0;
             if(pick >= 0){
                 g = w->agents[pick].g;
-                mutate_genome(&g, g.mutation, &w->rng, w->eff.evo_genetic_mutation);
-                mutate_hebb_rate(&g, g.mutation, gm_hebb_mut(w, &g), &w->rng);
+            } else {
+                g = default_genome(w, s, &w->rng);
+            }
+            mutate_immigrant(&g, g.mutation, gm_hebb_mut(w, &g), &w->rng, w->eff.evo_genetic_mutation);
+            if(pick >= 0){
                 copy_brain(&brain, &w->agents[pick].born);
                 mutate_brain_evo(w, &brain, &g, g.mutation);
                 gen = w->agents[pick].generation;
-            } else {
-                g = default_genome(w, s, &w->rng);
             }
             int other = s == EVO_HUNTER ? EVO_PREY : EVO_HUNTER;
             int underdog = alive_count(w, s) <= alive_count(w, other) ? s : other;
