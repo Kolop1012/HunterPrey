@@ -551,6 +551,18 @@ static void mutate_hebb_rate(evo_genome* g, double sigma, double step, uint64_t*
     clamp_genome(g);
 }
 
+// Ganzzahlige Netzwerk-Gene: Auf-/Abrunden, Mindestwert und begrenztes Wachstum pro Zuwanderung.
+static int immigrant_count(int center, double sigma, int minimum, int maximum, uint64_t* rng){
+    int step = center / 4 + (center % 4 != 0);
+    if(step < 4) step = 4;
+    int lo = center - minimum > step ? center - step : minimum;
+    int hi = maximum - center > step ? center + step : maximum;
+    double v = (double)center + 2.0 * sqrt(sigma) * sqrt((double)center) * grand(rng);
+    if(v <= lo) return lo;
+    if(v >= hi) return hi;
+    return (int)floor(v + 0.5);
+}
+
 // Zuwanderer: jedes stetige Gen unabhaengig normalverteilt um den Ausgangswert.
 static void mutate_immigrant(evo_genome* g, double sigma, double hebb_step, uint64_t* rng, bool meta){
     g->size += sigma * fmax(fabs(g->size), 0.2) * grand(rng);
@@ -575,10 +587,47 @@ static void mutate_immigrant(evo_genome* g, double sigma, double hebb_step, uint
         g->hebb_mut += sigma * fmax(fabs(g->hebb_mut), 1e-5) * grand(rng);
         g->hebb_clip += sigma * fmax(fabs(g->hebb_clip), 0.01) * grand(rng);
     }
-    if(urand(rng) < sigma) g->inputs += urand(rng) < 0.5 ? -1 : 1;
-    if(urand(rng) < sigma) g->sexual = !g->sexual;
+    g->inputs = immigrant_count(g->inputs, sigma, EVO_CORE_INPUT, EVO_INPUT, rng);
+    double sex_flip = sigma > 0.0 ? clampd(sigma, 0.01, 0.5) : 0.0;
+    if(urand(rng) < sex_flip) g->sexual = !g->sexual;
     if(urand(rng) < sigma) g->grass_precision = !g->grass_precision;
     clamp_genome(g);
+}
+
+static long long immigrant_param_count(int input, int hidden, int layers, int memory, int output){
+    long long h = hidden, l = layers, m = memory;
+    return h * input + (l - 1) * h * h + l * h + 3 * m * h + 3 * m * m
+         + 3 * m + (long long)output * m + output;
+}
+
+// Hoechstens eine Verdopplung grosser Netze je Zuwanderung; kleine Netze duerfen auf 4096 Parameter wachsen.
+static void immigrant_shape(nn_layout* shape, int* inputs, double sigma, uint64_t* rng){
+    int want[4] = {
+        *inputs,
+        immigrant_count(shape->hidden, sigma, 1, INT_MAX, rng),
+        immigrant_count(shape->layers, sigma, 1, INT_MAX, rng),
+        immigrant_count(shape->memory, sigma, 1, INT_MAX, rng)
+    };
+    int values[4] = {shape->input, shape->hidden, shape->layers, shape->memory};
+    long long base = immigrant_param_count(values[0], values[1], values[2], values[3], shape->output);
+    long long limit = base > INT_MAX / 2 ? INT_MAX : 2 * base;
+    if(limit < 4096) limit = 4096;
+    for(int k = 0; k < 4; k++){
+        int original = values[k];
+        values[k] = want[k];
+        if(immigrant_param_count(values[0], values[1], values[2], values[3], shape->output) > limit){
+            int lo = original, hi = want[k];
+            while(lo < hi){
+                int mid = lo + (int)(((long long)hi - lo + 1) / 2);
+                values[k] = mid;
+                if(immigrant_param_count(values[0], values[1], values[2], values[3], shape->output) <= limit) lo = mid;
+                else hi = mid - 1;
+            }
+            values[k] = lo;
+        }
+    }
+    *inputs = shape->input = values[0];
+    shape->hidden = values[1]; shape->layers = values[2]; shape->memory = values[3];
 }
 
 static int poisson(double lambda, uint64_t* rng){
@@ -634,9 +683,26 @@ static void mutate_weights_evo(const evo_world* w, neural_net* net, const evo_ge
     }
 }
 
+static void noise_arch_growth(evo_world* w, neural_net* net, const evo_genome* g, int H0, int M0){
+    double s = gm_arch_noise(w, g) * gm_sigma(w, g);
+    const nn_layout* L = &net->L;
+    if(s > 0.0 && L->hidden > H0){
+        for(int h = H0; h < L->hidden; h++){
+            for(int i = 0; i < L->input; i++) if(NN_W_IN(L, net, h, i) != 0.0) NN_W_IN(L, net, h, i) += s * grand(&w->rng);
+        }
+    }
+    if(s > 0.0 && L->memory > M0){
+        for(int gate = 0; gate < 3; gate++){
+            for(int m = M0; m < L->memory; m++){
+                for(int k = 0; k < L->hidden; k++) if(NN_GRU_W(L, net, gate, m, k) != 0.0) NN_GRU_W(L, net, gate, m, k) += s * grand(&w->rng);
+                for(int k = 0; k < L->memory; k++) if(NN_GRU_U(L, net, gate, m, k) != 0.0) NN_GRU_U(L, net, gate, m, k) += s * grand(&w->rng);
+            }
+        }
+    }
+}
+
 // Formmutation (+-Neuronen oder Schicht). nn_reshape zieht Zufall aus rand(), daher nur seriell.
 static void mutate_arch_evo(evo_world* w, neural_net* net, const evo_genome* g){
-    double sigma_w = gm_sigma(w, g);
     if(urand(&w->rng) < gm_arch_prob(w, g)){
         int H = net->L.hidden, LY = net->L.layers, M = net->L.memory;
         int kind = (int)(urand(&w->rng) * 3.0);
@@ -649,30 +715,22 @@ static void mutate_arch_evo(evo_world* w, neural_net* net, const evo_genome* g){
         else LY = LY + dir < 1 ? 1 : LY + dir;
         int H0 = net->L.hidden, M0 = net->L.memory;
         if(H != net->L.hidden || M != net->L.memory || LY != net->L.layers) nn_reshape(net, NULL, H, LY, M);
-        // Neue Neuronen (hinten angehaengt) sind Kopien bestehender. Rauschen auf ihre vorhandenen Eingangs-
-        // verbindungen bricht die Symmetrie, sonst bleiben Kopie und Original oft fuer immer Zwillinge.
-        double s = gm_arch_noise(w, g) * sigma_w;
-        const nn_layout* L = &net->L;
-        if(s > 0.0 && H > H0){
-            for(int h = H0; h < H; h++){
-                for(int i = 0; i < L->input; i++) if(NN_W_IN(L, net, h, i) != 0.0) NN_W_IN(L, net, h, i) += s * grand(&w->rng);
-            }
-        }
-        if(s > 0.0 && M > M0){
-            for(int g = 0; g < 3; g++){
-                for(int m = M0; m < M; m++){
-                    for(int k = 0; k < L->hidden; k++) if(NN_GRU_W(L, net, g, m, k) != 0.0) NN_GRU_W(L, net, g, m, k) += s * grand(&w->rng);
-                    for(int k = 0; k < L->memory; k++) if(NN_GRU_U(L, net, g, m, k) != 0.0) NN_GRU_U(L, net, g, m, k) += s * grand(&w->rng);
-                }
-            }
-        }
+        noise_arch_growth(w, net, g, H0, M0);
     }
 }
 
-static void mutate_brain_evo(evo_world* w, neural_net* net, const evo_genome* g, double mutation){
+static void reshape_immigrant(evo_world* w, neural_net* net, const evo_genome* g, const nn_layout* shape){
+    int H0 = net->L.hidden, M0 = net->L.memory;
+    if(shape->hidden != H0 || shape->layers != net->L.layers || shape->memory != M0){
+        nn_reshape(net, NULL, shape->hidden, shape->layers, shape->memory);
+        noise_arch_growth(w, net, g, H0, M0);
+    }
+}
+
+static void mutate_brain_evo(evo_world* w, neural_net* net, const evo_genome* g, double mutation, const nn_layout* shape){
     resize_brain_inputs(net, g->inputs, gm_sigma(w, g), &w->rng);
     mutate_weights_evo(w, net, g, mutation, &w->rng);
-    mutate_arch_evo(w, net, g);
+    reshape_immigrant(w, net, g, shape);
 }
 
 // Zufallsnetz mit nur evo_connect_start der moeglichen Verbindungen.
@@ -1951,16 +2009,25 @@ static void immigrate(evo_world* w){
             }
             evo_genome g;
             neural_net brain = {0};
+            nn_layout shape = {0};
             int gen = 0;
             if(pick >= 0){
                 g = w->agents[pick].g;
+                shape = w->agents[pick].born.L;
             } else {
                 g = default_genome(w, s, &w->rng);
+                shape.input = g.inputs;
+                shape.hidden = w->eff.nn_hidden;
+                shape.layers = w->eff.nn_layers;
+                shape.memory = w->eff.nn_memory;
+                shape.output = evo_output_count(&w->eff);
             }
-            mutate_immigrant(&g, g.mutation, gm_hebb_mut(w, &g), &w->rng, w->eff.evo_genetic_mutation);
+            double source_sigma = g.mutation;
+            mutate_immigrant(&g, source_sigma, gm_hebb_mut(w, &g), &w->rng, w->eff.evo_genetic_mutation);
+            immigrant_shape(&shape, &g.inputs, source_sigma, &w->rng);
             if(pick >= 0){
                 copy_brain(&brain, &w->agents[pick].born);
-                mutate_brain_evo(w, &brain, &g, g.mutation);
+                mutate_brain_evo(w, &brain, &g, g.mutation, &shape);
                 gen = w->agents[pick].generation;
             }
             int other = s == EVO_HUNTER ? EVO_PREY : EVO_HUNTER;
@@ -1970,6 +2037,12 @@ static void immigrate(evo_world* w){
                                  migrant_energy * w->eff.evo_capacity * g.size, gen);
             nn_free(&brain);
             if(a == NULL) break;
+            if(pick < 0 && (shape.hidden != a->born.L.hidden || shape.layers != a->born.L.layers
+                             || shape.memory != a->born.L.memory)){
+                reshape_immigrant(w, &a->born, &g, &shape);
+                ensure_output_connections(w, &a->born);
+                spawn_finish(a);
+            }
             w->st[s].immigrants++;
             if(w->cfg.evo_migration_balance) shift_migration_balance(w, underdog);
             if(w->eff.evo_world_drift || w->eff.evo_world_drift_all) drift_world(w, w->eff.evo_drift_strength);

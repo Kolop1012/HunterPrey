@@ -101,7 +101,7 @@ enthalten wie bisher Nachbar-Slots und lokale Gras-/Koerperwerte. Die Eingabebre
 Netz wird beim Wachsen oder Schrumpfen so umgebaut, dass gemeinsame Eingangsgewichte erhalten bleiben. Frische
 Genome starten mit genau den fuenf Pflichtsinnen; weitere Sensoren koennen durch die Eingabebreiten-Mutation
 schrittweise hinzukommen. Bei frischen Zuwanderern ist das Minimalnetz der Ausgangspunkt; die Eingabebreite kann
-bereits bei der Zuwanderung um eins mutieren.
+bereits bei der Zuwanderung normalverteilt mutieren.
 Frische Startgenome verwenden gemittelten Grassinn; das Praezisions-Gen wird vererbt und kippt bei Mutation mit
 der jeweiligen Mutationsstaerke, auch schon bei Zuwanderung. Die Gehirnansicht zeigt die aktuelle Variante,
 Log und Cluster enthalten das Gen.
@@ -466,11 +466,23 @@ Agenten bzw. auf ein frisches Startgenom. Mit dessen Mutationsstaerke `s` ist di
 Vor der Begrenzung liegen rund 5 % jeder einzelnen Normalziehung ausserhalb von +/-1.96 Standardabweichungen;
 das ist keine separate 5-%-Chance pro Agent. Die bestehenden Gengrenzen schneiden die Verteilung ab und koennen
 Mittelwert und beobachteten Anteil stark verschieben, besonders an einer Grenze. `s = 0` ergibt vor der Begrenzung keine Streuung;
-ein frischer Startwert oberhalb der Gen-Obergrenze wird erst nach der Ziehung begrenzt. Die Eingabebreite aendert
-sich separat mit Wahrscheinlichkeit `min(s, 1)` um +/-1, die beiden Schalter kippen jeweils mit derselben
-Wahrscheinlichkeit; auch hier gelten die bestehenden Grenzen. Das Netz einer Kopie mutiert weiterhin nach den
-Gewichts-, Verbindungs- und Formregeln; ein frischer Zuwanderer bekommt ein neues Zufallsnetz. Diese Regeln
-aendern nicht die Mutationen bei normalen Geburten.
+ein frischer Startwert oberhalb der Gen-Obergrenze wird erst nach der Ziehung begrenzt. Eingabebreite,
+Encoder-Breite, Schichtzahl und GRU-Breite erhalten je eine eigene Normalziehung um die geerbte bzw. konfigurierte
+Anzahl. Ihre Standardabweichung ist `2 * sqrt(s) * sqrt(Ausgangsanzahl)`; danach wird auf ganze Zahlen gerundet.
+Jede Anzahl bleibt mindestens 1, die Eingabebreite mindestens 5 und hoechstens `EVO_INPUT`. Je Zuwanderung ist
+die Aenderung jeder Anzahl auf das groessere von 4 und aufgerundeten 25 % des Ausgangswerts begrenzt; das neue Netz ist
+auf hoechstens das Doppelte seiner bisherigen Parameterzahl begrenzt, bei kleinen Netzen auf 4096 Parameter.
+Dadurch, durch Rundung und die Untergrenzen ist die resultierende Verteilung nicht mehr exakt normalverteilt.
+Das binaere Fortpflanzungs-Gen kippt bei jedem Zuwanderer unabhaengig mit Wahrscheinlichkeit 0 bei `s = 0`,
+sonst mit `max(0.01, min(s, 0.5))` (1 bis 50 %). Das ist eine diskrete Ja/Nein-Ziehung, keine Normalverteilung;
+einzelne endliche Stichproben muessen nicht beide Fortpflanzungsarten enthalten. Das Praezisions-Gen fuer Gras
+kippt weiterhin separat mit Wahrscheinlichkeit `min(s, 1)`. Ungeschlechtliche Zuwanderer koennen sich nur
+fortpflanzen, wenn Fruchtbarkeitszeit, Energie, Platz und gegebenenfalls das Paarungssignal erfuellt sind.
+
+Die Formmutationen der Zuwanderer gelten unabhaengig von `evo_arch_mutation`; bestehende Netzgewichte werden beim
+Umbau soweit moeglich erhalten, und neue Kopien erhalten das konfigurierte Architektur-Rauschen. Das Netz einer
+Kopie erhaelt weiterhin Gewichts- und Verbindungsmutationen; ein frischer Zuwanderer bekommt ein neues Zufallsnetz.
+Die Mutationen bei normalen Geburten aendern sich nicht.
 
 Der Schalter `evo_migration_balance` in der Gruppe
 "Population" aktiviert eine adaptive Balance: je Zuwanderer werden insgesamt 1 % normierte Aenderung zufaellig

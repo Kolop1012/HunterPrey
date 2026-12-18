@@ -114,7 +114,192 @@ static int check_genes(void){
     for(int k = 21; k <= 28; k++) if(before[k] != after[k]) ok = 0;
     g = base; rng = 1357;
     mutate_immigrant(&g, 20.0, 0.002, &rng, true);
-    ok = ok && valid_genome(&g) && g.sexual != base.sexual && g.grass_precision != base.grass_precision;
+    ok = ok && valid_genome(&g) && g.grass_precision != base.grass_precision;
+    evo_destroy(w);
+    return ok;
+}
+
+static int check_sexual_distribution(void){
+    evo_world* w = make_world(false);
+    if(!w) return 0;
+    evo_genome base = test_prey(w, 0)->g;
+    const double strength[] = {0.0, 0.0001, 0.05, 1.0, 20.0};
+    const int minimum[] = {0, 140, 850, 9700, 9700};
+    const int maximum[] = {0, 260, 1150, 10300, 10300};
+    int ok = 1;
+    for(int k = 0; k < 5; k++){
+        for(int initial = 0; initial < 2; initial++){
+            uint64_t rng = 13452;
+            int flips = 0;
+            for(int i = 0; i < 20000; i++){
+                evo_genome g = base;
+                g.sexual = initial != 0;
+                mutate_immigrant(&g, strength[k], 0.002, &rng, false);
+                if(g.sexual != (initial != 0)) flips++;
+            }
+            if(flips < minimum[k] || flips > maximum[k]){
+                fprintf(stderr, "Fortpflanzungswechsel bei Staerke %.4f: %d / 20000\n", strength[k], flips);
+                ok = 0;
+            }
+        }
+    }
+    evo_destroy(w);
+    return ok;
+}
+
+static int check_asexual_immigrant(bool fresh){
+    evo_world* w = make_world(false);
+    if(!w) return 0;
+    evo_agent* source = test_prey(w, 0);
+    source->g.sexual = true;
+    source->g.mutation = 1.0;
+    w->eff.evo_mutation_start = 1.0;
+    w->eff.evo_sexual_start = 0.0;
+    w->eff.evo_min_prey = 6;
+    w->step = fresh ? w->eff.evo_epoch_steps + 1 : 0;
+    immigrate(w);
+    evo_agent* mutant = NULL;
+    for(int i = 0; i < w->count; i++){
+        evo_agent* a = &w->agents[i];
+        a->since_birth_given = 0;
+        if(a->alive && a->species == EVO_PREY && a != source && !a->g.sexual) mutant = a;
+    }
+    int ok = mutant != NULL;
+    if(mutant){
+        w->eff.evo_mate_output = true;
+        mutant->mate_pending = false;
+        mutant->g.threshold = 0.05;
+        mutant->g.invest = 0.95;
+        mutant->since_birth_given = (long long)ceil(mutant->g.fertility);
+        mutant->energy = 0.0;
+        ok = ok && !fertile(w, mutant);
+        mutant->energy = evo_capacity(w, mutant);
+        ok = ok && !fertile(w, mutant);
+        mutant->mate_pending = true;
+        ok = ok && fertile(w, mutant);
+        w->eff.evo_invest_output = false;
+        w->eff.evo_min_birth_energy = 0.01;
+        long long births = w->st[EVO_PREY].births;
+        reproduce(w);
+        ok = ok && w->st[EVO_PREY].births == births + 1 && mutant->children == 1;
+    }
+    evo_destroy(w);
+    return ok;
+}
+
+static int check_shape_distribution(void){
+    uint64_t rng = 88299;
+    int up = 0, large = 0, both = 0, other = 0, small_up = 0, inputs_up = 0;
+    for(int k = 0; k < 10000; k++){
+        nn_layout shape = {0};
+        shape.input = EVO_CORE_INPUT; shape.hidden = shape.layers = shape.memory = 1; shape.output = 2;
+        int inputs = EVO_CORE_INPUT;
+        immigrant_shape(&shape, &inputs, 1.0, &rng);
+        if(shape.hidden > 1) up++;
+        if(shape.hidden >= 5) large++;
+        if(shape.memory > 1) other++;
+        if(shape.hidden > 1 && shape.memory > 1) both++;
+        if(shape.hidden < 1 || shape.hidden > 5 || shape.layers < 1 || shape.layers > 5
+           || shape.memory < 1 || shape.memory > 5) return 0;
+    }
+    rng = 88299;
+    for(int k = 0; k < 10000; k++){
+        nn_layout shape = {0};
+        shape.input = EVO_CORE_INPUT; shape.hidden = shape.layers = shape.memory = 1; shape.output = 2;
+        int inputs = immigrant_count(EVO_CORE_INPUT, 0.05, EVO_CORE_INPUT, EVO_INPUT, &rng);
+        if(inputs > EVO_CORE_INPUT) inputs_up++;
+        immigrant_shape(&shape, &inputs, 0.05, &rng);
+        if(shape.hidden > 1) small_up++;
+    }
+    double expected_both = (double)up * other / 10000.0;
+    int ok = up > 3500 && up < 4500 && large > 300 && large < 500
+          && small_up > 1000 && small_up < 1600 && inputs_up > 2500 && inputs_up < 3700
+          && fabs(both - expected_both) < 150.0;
+    rng = 27;
+    nn_layout shape = {0};
+    shape.input = EVO_CORE_INPUT; shape.hidden = shape.layers = shape.memory = 1; shape.output = 2;
+    int inputs = EVO_CORE_INPUT;
+    immigrant_shape(&shape, &inputs, 0.0, &rng);
+    ok = ok && shape.hidden == 1 && shape.layers == 1 && shape.memory == 1 && inputs == EVO_CORE_INPUT;
+    rng = 8192;
+    for(int k = 0; k < 10000; k++){
+        shape.input = EVO_CORE_INPUT; shape.hidden = 100; shape.layers = 2; shape.memory = 8; shape.output = 2;
+        inputs = immigrant_count(EVO_CORE_INPUT, 100.0, EVO_CORE_INPUT, EVO_INPUT, &rng);
+        long long old = immigrant_param_count(shape.input, shape.hidden, shape.layers, shape.memory, shape.output);
+        immigrant_shape(&shape, &inputs, 100.0, &rng);
+        long long size = immigrant_param_count(inputs, shape.hidden, shape.layers, shape.memory, shape.output);
+        if(size > 2 * old || size > INT_MAX) return 0;
+    }
+    printf("Netzform: %d / 10000 > 1 Neuron, %d mit 5 Neuronen; schwach: %d > 1\n", up, large, small_up);
+    return ok;
+}
+
+static int check_arch_source(bool fresh){
+    evo_world* w = make_world(false);
+    if(!w) return 0;
+    evo_agent* source = test_prey(w, 0);
+    nn_reshape(&source->born, NULL, 1, 1, 1);
+    ensure_output_connections(w, &source->born);
+    spawn_finish(source);
+    source->h[0] = 0.75f;
+    source->g.mutation = 1.0;
+    w->eff.nn_hidden = w->eff.nn_layers = w->eff.nn_memory = 1;
+    w->eff.evo_mutation_start = 1.0;
+    w->eff.evo_arch_mutation = 0.0;
+    w->eff.evo_genetic_mutation = false;
+    w->eff.evo_weight_mutations = w->eff.evo_struct_mutations = 0.0;
+    w->eff.evo_min_prey = 2;
+    w->step = fresh ? w->eff.evo_epoch_steps + 1 : 0;
+    uint64_t rng = w->rng;
+    evo_genome expected;
+    nn_layout shape = {0};
+    if(fresh){
+        expected = default_genome(w, EVO_PREY, &rng);
+        shape.input = expected.inputs; shape.hidden = shape.layers = shape.memory = 1;
+        shape.output = evo_output_count(&w->eff);
+    } else {
+        (void)urand(&rng);
+        expected = source->g;
+        shape = source->born.L;
+    }
+    double sigma = expected.mutation;
+    mutate_immigrant(&expected, sigma, gm_hebb_mut(w, &expected), &rng, false);
+    immigrant_shape(&shape, &expected.inputs, sigma, &rng);
+    immigrate(w);
+    evo_agent* a = test_prey(w, 1);
+    int ok = a && same_genome(&expected, &a->g) && a->born.L.input == expected.inputs
+          && a->born.L.hidden == shape.hidden && a->born.L.layers == shape.layers
+          && a->born.L.memory == shape.memory && a->brain.L.hidden == shape.hidden
+          && a->brain.L.layers == shape.layers && a->brain.L.memory == shape.memory
+          && a->h_cap >= shape.memory && a->h[0] == 0.0f
+          && (shape.hidden > 1 || shape.layers > 1 || shape.memory > 1);
+    if(a){
+        for(int o = 0; o < a->born.L.output; o++){
+            int connected = 0;
+            for(int m = 0; m < a->born.L.memory; m++) if(NN_W_OUT(&a->born.L, &a->born, o, m) != 0.0) connected = 1;
+            ok = ok && connected;
+        }
+    }
+    evo_destroy(w);
+    return ok;
+}
+
+static int check_weight_inheritance(void){
+    evo_world* w = make_world(false);
+    if(!w) return 0;
+    evo_agent* source = test_prey(w, 0);
+    source->g.mutation = 0.0;
+    source->h[0] = 0.75f;
+    w->eff.evo_genetic_mutation = false;
+    w->eff.evo_weight_mutations = w->eff.evo_struct_mutations = 0.0;
+    w->eff.evo_arch_mutation = 0.0;
+    w->eff.evo_min_prey = 2;
+    immigrate(w);
+    evo_agent* a = test_prey(w, 1);
+    int ok = a && a->born.L.param_count == source->born.L.param_count
+          && a->born.L.hidden == source->born.L.hidden && a->born.L.layers == source->born.L.layers
+          && a->born.L.memory == source->born.L.memory && a->h[0] == 0.0f;
+    if(ok) ok = memcmp(a->born.p, source->born.p, sizeof(double) * (size_t)a->born.L.param_count) == 0;
     evo_destroy(w);
     return ok;
 }
@@ -186,10 +371,15 @@ static int check_quarters(void){
         if(!parent){ ok = 0; break; }
         parent->g.size = 0.5 + q;
         parent->g.mutation = 0.0;
+        parent->g.sexual = (q & 1) != 0;
+        nn_reshape(&parent->born, NULL, 1 + q, 1, 1);
+        ensure_output_connections(c, &parent->born);
+        spawn_finish(parent);
         c->eff.evo_min_prey = 2;
         immigrate(c);
         evo_agent* immigrant = test_prey(c, 1);
-        ok = ok && immigrant && immigrant->g.size == parent->g.size;
+        ok = ok && immigrant && immigrant->g.size == parent->g.size && immigrant->g.sexual == parent->g.sexual
+             && immigrant->born.L.hidden == 1 + q && immigrant->born.L.layers == 1 && immigrant->born.L.memory == 1;
     }
     evo_destroy(w);
     return ok;
@@ -198,8 +388,14 @@ static int check_quarters(void){
 int main(void){
     if(!check_distribution()){ fprintf(stderr, "Normalverteilung oder Streuung fehlgeschlagen\n"); return 1; }
     if(!check_genes()){ fprintf(stderr, "Gengrenzen oder einzelne Gene fehlgeschlagen\n"); return 1; }
+    if(!check_asexual_immigrant(true)){ fprintf(stderr, "Frische asexuelle Zuwanderung fehlgeschlagen\n"); return 1; }
+    if(!check_asexual_immigrant(false)){ fprintf(stderr, "Kopierte asexuelle Zuwanderung fehlgeschlagen\n"); return 1; }
+    if(!check_sexual_distribution()){ fprintf(stderr, "Fortpflanzungswechsel fehlgeschlagen\n"); return 1; }
+    if(!check_shape_distribution()){ fprintf(stderr, "Netzform-Verteilung fehlgeschlagen\n"); return 1; }
     if(!check_source(0)){ fprintf(stderr, "Kopierter Zuwanderer fehlgeschlagen\n"); return 1; }
     if(!check_source(1) || !check_source(2)){ fprintf(stderr, "Frischer Zuwanderer fehlgeschlagen\n"); return 1; }
+    if(!check_arch_source(false) || !check_arch_source(true)){ fprintf(stderr, "Netzform der Zuwanderer fehlgeschlagen\n"); return 1; }
+    if(!check_weight_inheritance()){ fprintf(stderr, "Netzvererbung fehlgeschlagen\n"); return 1; }
     if(!check_birth()){ fprintf(stderr, "Geburtsmutation fehlgeschlagen\n"); return 1; }
     if(!check_quarters()){ fprintf(stderr, "Vierteltrennung fehlgeschlagen\n"); return 1; }
     puts("Zuwanderung: Verteilung, Quellen, Geburt und Viertel OK");
