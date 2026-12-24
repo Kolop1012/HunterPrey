@@ -391,33 +391,12 @@ int main(void){
                 evo_lineage_job_run(j);
                 CHECK(evo_lineage_job_apply(&R, j), "Verfolgung: Neuberechnung uebernommen");
                 evo_prepare_view(w);
-                printf("  Feinste Stufe zuletzt:");
-                for(int ni = 0; ni < R.sp[EVO_PREY].n; ni++)
-                    if(R.sp[EVO_PREY].node[ni].rec == R.rec_count - 1) printf(" %d", R.sp[EVO_PREY].node[ni].size);
-                printf("\n");
                 int node = -1;
                 for(int ni = 0; ni < R.sp[EVO_PREY].n && node < 0; ni++){
                     const evo_lin_node* nd = &R.sp[EVO_PREY].node[ni];
-                    if(nd->rec != R.rec_count - 1) continue;
-                    for(int i = 0; i < w->count && node < 0; i++){
-                        const evo_agent* a = &w->agents[i];
-                        if(!a->alive || a->species != EVO_PREY) continue;
-                        int same = 0, different = 0;
-                        for(int m = 0; m < R.member_count[EVO_PREY]; m++)
-                            if(R.members[EVO_PREY][m].id == a->id)
-                                same = R.members[EVO_PREY][m].lineage == nd->lineage;
-                        if(!same) continue;
-                        for(int x = 0; x < w->count && !different; x++){
-                            const evo_agent* b = &w->agents[x];
-                            if(!b->alive || b->species != EVO_PREY || b->lin != a->lin) continue;
-                            for(int m = 0; m < R.member_count[EVO_PREY]; m++)
-                                if(R.members[EVO_PREY][m].id == b->id
-                                   && R.members[EVO_PREY][m].lineage != nd->lineage) different = 1;
-                        }
-                        if(different) node = ni;
-                    }
+                    if(nd->rec == R.rec_count - 1 && nd->size < R.member_count[EVO_PREY]) node = ni;
                 }
-                CHECK(node >= 0, "Neuberechnung spaltet einen Original-Cluster");
+                CHECK(node >= 0, "Neuberechnung hat mehrere aktuelle Cluster");
                 if(node >= 0){
                     int selected = evo_lineage_select(&R, w, EVO_PREY, node, true);
                     CHECK(selected > 0, "Abgespaltener Cluster ausgewaehlt");
@@ -426,12 +405,31 @@ int main(void){
                     CHECK(before != NULL, "Verfolgungs-Testpuffer");
                     if(before){
                         for(int i = 0; i < n; i++) before[i] = w->agents[i].lin_track;
+                        evo_agent** map = malloc(sizeof(*map) * (size_t)n);
+                        int* indices = malloc(sizeof(*indices) * (size_t)n);
+                        int* coarse = calloc((size_t)n, sizeof(*coarse));
+                        CHECK(map && indices && coarse, "Testpuffer fuer Empfindlichkeit");
+                        if(map && indices && coarse){
+                            evo_cluster_result fake = {0};
+                            fake.agent = indices; fake.label = coarse; fake.k = 1;
+                            for(int i = 0; i < n; i++){
+                                map[i] = &w->agents[i];
+                                if(w->agents[i].alive && w->agents[i].species == EVO_PREY)
+                                    indices[fake.n++] = i;
+                            }
+                            CHECK(evo_lineage_follow_sensitive(&R, w, map, &fake, EVO_PREY),
+                                  "Verfolgung berechnet die gewaehlte Empfindlichkeit");
+                            int exact = 1;
+                            for(int i = 0; i < n; i++) if(w->agents[i].lin_track != before[i]) exact = 0;
+                            CHECK(exact, "Feiner Cluster wird nicht mit kuenstlich grobem Original zusammengefasst");
+                        }
+                        free(map); free(indices); free(coarse);
                         evo_lineage_record(&R, w, 5);
                         evo_prepare_view(w);
                         int same = w->count == n && !R.tracking_error;
                         for(int i = 0; i < n && i < w->count; i++)
                             if(w->agents[i].lin_track != before[i]) same = 0;
-                        CHECK(same, "Verfolgung bleibt beim selben feinen Cluster, statt im Original-Cluster aufzugehen");
+                        CHECK(same, "Verfolgung bleibt beim gleichen feinen Cluster");
                         free(before);
                     }
                     evo_lineage_selection_clear(&R, w);

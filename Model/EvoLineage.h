@@ -92,6 +92,8 @@ typedef struct evo_lineage{
 int evo_lineage_select(evo_lineage* L, evo_world* w, int species, int node, bool track);
 void evo_lineage_selection_clear(evo_lineage* L, evo_world* w);
 void evo_lineage_follow_clusters(evo_agent** agents, const int* index, const int* label, int n, int k);
+bool evo_lineage_follow_sensitive(const evo_lineage* L, const evo_world* w, evo_agent** agents,
+                                  const evo_cluster_result* original, int species);
 
 void evo_lineage_init(evo_lineage* L);
 void evo_lineage_free(evo_lineage* L);

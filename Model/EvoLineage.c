@@ -279,8 +279,8 @@ static void buf_write(evo_lineage* L, int species, int epoch, int rec, long long
     evo_lin_snap* s = &L->snap[L->nsnap++];
     s->rec = rec; s->epoch = epoch; s->species = species; s->step = step; s->n = n; s->off = off;
 }
-static bool follow_reclustered(const evo_lineage* L, const evo_world* w, evo_agent** map,
-                               const evo_cluster_result* original, int species){
+bool evo_lineage_follow_sensitive(const evo_lineage* L, const evo_world* w, evo_agent** map,
+                                  const evo_cluster_result* original, int species){
     int n = original->n;
     double* raw = malloc(sizeof(double) * (size_t)n * LIN_D);
     double* gen = malloc(sizeof(double) * (size_t)n);
@@ -335,7 +335,7 @@ void evo_lineage_record(evo_lineage* L, evo_world* w, int epoch){
                             (const double (*)[EVO_CL_TRAITS])r.trait_mean, (const double (*)[EVO_CL_TRAITS])r.trait_sd, r.n, r.label, tag, tag2, nt);
                 if(L->tracking){
                     if(L->orig_valid){
-                        if(!follow_reclustered(L, w, map, &r, sp)) L->tracking_error = true;
+                        if(!evo_lineage_follow_sensitive(L, w, map, &r, sp)) L->tracking_error = true;
                     } else evo_lineage_follow_clusters(map, r.agent, r.label, r.n, r.k);
                 }
                 evo_agent** ag = malloc(sizeof(evo_agent*) * (size_t)r.n);
