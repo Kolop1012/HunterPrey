@@ -61,6 +61,11 @@ typedef struct evo_lin_snap{
     long long off;      // Byte-Position im Puffer
 } evo_lin_snap;
 
+typedef struct evo_lin_member{
+    long long id;
+    int lineage;
+} evo_lin_member;
+
 typedef struct evo_lineage{
     evo_lin_species sp[2];    // ANGEZEIGT: bei Standard-Empfindlichkeit = aufgezeichnet, sonst die Neuberechnung
     evo_lin_species orig[2];  // die aufgezeichneten Originale, solange orig_valid (Neuberechnung aktiv)
@@ -76,7 +81,17 @@ typedef struct evo_lineage{
     int error;                // 0 = ok; 1 = Speicher voll/verweigert (Protokoll angehalten), 2 = Zuordnung der Agenten gescheitert
     int next_due;             // naechste Epoche, die protokolliert wird
     int last_epoch;           // letzte protokollierte Epoche (0 = keine)
+    evo_lin_member* members[2]; // ID -> angezeigte Linie der letzten neu berechneten Aufnahme
+    int member_count[2], member_rec[2];
+    bool tracking, marked, tracking_error;
+    int mark_rec;
 } evo_lineage;
+
+// Neu berechnete Cluster markieren ueber ihre gespeicherten Agenten-IDs nur noch lebende Mitglieder.
+// Rueckgabe: Zahl markierter Agenten, -1 bei veraltetem/fehlendem Ergebnis.
+int evo_lineage_select(evo_lineage* L, evo_world* w, int species, int node, bool track);
+void evo_lineage_selection_clear(evo_lineage* L, evo_world* w);
+void evo_lineage_follow_clusters(evo_agent** agents, const int* index, const int* label, int n, int k);
 
 void evo_lineage_init(evo_lineage* L);
 void evo_lineage_free(evo_lineage* L);
@@ -159,6 +174,8 @@ typedef struct evo_lin_job{
     volatile int progress, cancel, done;
     bool ok;                            // done und vollstaendig
     evo_lin_species out[2];
+    evo_lin_member* members[2];
+    int member_count[2], member_rec[2];
 } evo_lin_job;
 
 evo_lin_job* evo_lineage_job_create(const evo_lineage* L, int level);   // NULL: kein Puffer / Speicher

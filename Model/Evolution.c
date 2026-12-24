@@ -903,6 +903,7 @@ static evo_agent* spawn_net(evo_world* w, int species, const evo_genome* g, neur
     a->invest_net = g->invest;
     a->generation = generation;
     a->lin = a->lin2 = -1;
+    a->lin_track = a->lin_mark = false;
     a->id = w->quarter_index >= 0 ? 4 * w->next_id++ + w->quarter_index : w->next_id++;
     a->rng = xs_next(&w->rng) | 1ull;
     if(brain != NULL && take){
@@ -1899,6 +1900,7 @@ static void reproduce(evo_world* w){
             // Abstammung: Kind traegt die Linien beider Eltern (lin = erster, lin2 = Partner; ungeschlechtlich -1)
             child->lin = a->lin;
             child->lin2 = j->ib >= 0 ? w->agents[j->ib].lin : -1;
+            child->lin_track = a->lin_track || (j->ib >= 0 && w->agents[j->ib].lin_track);
             a->mate_pending = false;
             if(j->ib >= 0) w->agents[j->ib].mate_pending = false;
             w->st[j->species].births++;
@@ -2119,6 +2121,7 @@ static void immigrate(evo_world* w){
             if(a == NULL) break;
             a->lin2 = -1;
             a->lin = pick >= 0 ? w->agents[pick].lin : -1;   // Kopie eines Lebenden erbt dessen Linie, frische Zufallsagenten keine
+            a->lin_track = pick >= 0 && w->agents[pick].lin_track;
             if(pick < 0 && (shape.hidden != a->born.L.hidden || shape.layers != a->born.L.layers
                              || shape.memory != a->born.L.memory)){
                 reshape_immigrant(w, &a->born, &g, &shape);
@@ -2353,6 +2356,10 @@ void evo_step(evo_world* w){
     int deaths[2] = {0, 0};
     long long before[2] = {w->st[0].deaths_eaten + w->st[0].deaths_starved + w->st[0].deaths_age,
                            w->st[1].deaths_eaten + w->st[1].deaths_starved + w->st[1].deaths_age};
+    // Eine neu eingeschaltete oder abgesenkte LIVE-Grenze gilt bereits vor dem Fressen.
+    if(c->evo_grass_cap && c->evo_graze_efficiency > 0.0 &&
+       w->grass_total > c->evo_grass_cap_share * (double)w->max_agents * c->evo_capacity / c->evo_graze_efficiency)
+        cap_grass(w);
     graze(w);
     hunt(w);
 
@@ -2376,15 +2383,26 @@ void evo_step(evo_world* w){
         if(a->alive) limit_velocity(a->vel, evo_available_speed(w, a));
     }
 
-    // Gras waechst (logistisch + Aussaat), alle 25 Steps wandert das Rauschen
+    // Bei aktivierter Gesamtgrenze auch die Ertragskraft der Zellen begrenzen:
+    // sonst fuellt die Aussaat aus der ungekuerzten Fruchtbarkeit den Vorrat sofort wieder auf.
     double gf = grass_factor(w);
     int cells = w->grid * w->grid;
+    double grass_scale = 1.0;
+    if(c->evo_grass_cap && c->evo_graze_efficiency > 0.0){
+        double natural_total = 0.0;
+        #pragma omp parallel for schedule(static) reduction(+:natural_total)
+        for(int k = 0; k < cells; k++)
+            natural_total += w->fertility[k] * w->gq[w->cell_q[k]].grass_max;
+        double limit = c->evo_grass_cap_share * (double)w->max_agents * c->evo_capacity / c->evo_graze_efficiency;
+        if(natural_total > limit) grass_scale = limit / natural_total;
+    }
+    // Gras waechst (logistisch + Aussaat), alle 25 Steps wandert das Rauschen
     #pragma omp parallel for schedule(static)
     for(int k = 0; k < cells; k++){
         const evo_grass_cfg* gc = &w->gq[w->cell_q[k]];
-        double cap = w->fertility[k] * gc->grass_max;
+        double cap = w->fertility[k] * gc->grass_max * grass_scale;
         if(cap <= 0.0){ w->grass[k] = 0.0; continue; }
-        double g = w->grass[k];
+        double g = grass_scale < 1.0 ? fmin(w->grass[k], cap) : w->grass[k];
         g += gf * (gc->growth * g * (1.0 - g / cap) + gc->seed * cap);
         w->grass[k] = g > cap ? cap : g;
     }

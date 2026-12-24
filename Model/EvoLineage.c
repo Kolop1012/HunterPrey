@@ -12,6 +12,7 @@ typedef struct lin_rec{
     float v[LIN_D];
     float gen;
     int tag, tag2, out;
+    long long id;
     unsigned char sex;
 } lin_rec;
 
@@ -48,6 +49,7 @@ void evo_lineage_free(evo_lineage* L){
         if(strcmp(lin_atexit_path, L->buf_path) == 0) lin_atexit_path[0] = 0;
     }
     free(L->snap);
+    for(int s = 0; s < 2; s++) free(L->members[s]);
     memset(L, 0, sizeof(*L));
     L->next_due = 1;
     L->level = EVO_LIN_LEVEL_DEFAULT;
@@ -227,55 +229,81 @@ static void ingest_core(int* err, evo_lin_species* s, int epoch, int rec, int k,
     free(start); free(order); free(cnt); free(claimed); free(lineage_of); free(touched);
 }
 
-void evo_lineage_ingest(evo_lineage* L, int species, int epoch, int rec, int k, const int* size, const double* gen,
-                        const double* sexual, const double (*trait)[EVO_CL_TRAITS], int n, const int* label,
-                        const int* tag, const int* tag2, int* new_tag){
-    ingest_core(&L->error, &L->sp[species], epoch, rec, k, size, gen, sexual, trait, NULL, n, label, tag, tag2, new_tag);
-}
-
-static bool buf_open(evo_lineage* L){
-    if(L->buf) return true;
-    const char* dir = getenv("TEMP");
-    if(!dir || !*dir) dir = getenv("TMP");
-    if(!dir || !*dir) dir = ".";
-    snprintf(L->buf_path, sizeof(L->buf_path), "%s\\hunterprey_lineage_%u_%x.tmp", dir, (unsigned)time(NULL), (unsigned)(size_t)L);
-    L->buf = fopen(L->buf_path, "w+b");
-    if(!L->buf){ L->buf_error = 1; return false; }
-    snprintf(lin_atexit_path, sizeof(lin_atexit_path), "%s", L->buf_path);
-    static int reg = 0;
-    if(!reg){ reg = 1; atexit(lin_atexit); }
-    return true;
-}
-
-// Genome aller Agenten einer Art in den Puffer schreiben (Fehler: buf_error, das Protokoll selbst laeuft weiter)
-static void buf_write(evo_lineage* L, int species, int epoch, int rec, long long step, int n, evo_agent** ag,
-                      const int* tag, const int* tag2, const int* out){
-    if(L->buf_error || n <= 0 || !buf_open(L)) return;
-    lin_rec* rows = malloc(sizeof(lin_rec) * (size_t)n);
-    if(!rows){ L->buf_error = 1; return; }
-    #pragma omp parallel for schedule(dynamic, 64)
-    for(int i = 0; i < n; i++){
-        double d[LIN_D];
-        evo_cluster_row(ag[i], d);
-        for(int j = 0; j < LIN_D; j++) rows[i].v[j] = (float)d[j];
-        rows[i].gen = (float)ag[i]->generation;
-        rows[i].sex = ag[i]->g.sexual ? 1 : 0;
-        rows[i].tag = tag[i]; rows[i].tag2 = tag2[i]; rows[i].out = out[i];
-    }
-    if(L->nsnap == L->snap_cap){
-        int cap = L->snap_cap ? L->snap_cap * 2 : 64;
-        evo_lin_snap* v = realloc(L->snap, sizeof(evo_lin_snap) * (size_t)cap);
-        if(!v){ free(rows); L->buf_error = 1; return; }
-        L->snap = v; L->snap_cap = cap;
-    }
-    fseek(L->buf, 0, SEEK_END);
-    long long off = (long long)ftell(L->buf);
-    size_t wr = fwrite(rows, sizeof(lin_rec), (size_t)n, L->buf);
-    if(wr != (size_t)n || fflush(L->buf) != 0){ L->buf_error = 1; free(rows); return; }
-    free(rows);
-    evo_lin_snap* s = &L->snap[L->nsnap++];
-    s->rec = rec; s->epoch = epoch; s->species = species; s->step = step; s->n = n; s->off = off;
-}
+void evo_lineage_ingest(evo_lineage* L, int species, int epoch, int rec, int k, const int* size, const double* gen,
+                        const double* sexual, const double (*trait)[EVO_CL_TRAITS], int n, const int* label,
+                        const int* tag, const int* tag2, int* new_tag){
+    ingest_core(&L->error, &L->sp[species], epoch, rec, k, size, gen, sexual, trait, NULL, n, label, tag, tag2, new_tag);
+}
+
+static bool buf_open(evo_lineage* L){
+    if(L->buf) return true;
+    const char* dir = getenv("TEMP");
+    if(!dir || !*dir) dir = getenv("TMP");
+    if(!dir || !*dir) dir = ".";
+    snprintf(L->buf_path, sizeof(L->buf_path), "%s\\hunterprey_lineage_%u_%x.tmp", dir, (unsigned)time(NULL), (unsigned)(size_t)L);
+    L->buf = fopen(L->buf_path, "w+b");
+    if(!L->buf){ L->buf_error = 1; return false; }
+    snprintf(lin_atexit_path, sizeof(lin_atexit_path), "%s", L->buf_path);
+    static int reg = 0;
+    if(!reg){ reg = 1; atexit(lin_atexit); }
+    return true;
+}
+
+// Genome aller Agenten einer Art in den Puffer schreiben (Fehler: buf_error, das Protokoll selbst laeuft weiter)
+static void buf_write(evo_lineage* L, int species, int epoch, int rec, long long step, int n, evo_agent** ag,
+                      const int* tag, const int* tag2, const int* out){
+    if(L->buf_error || n <= 0 || !buf_open(L)) return;
+    lin_rec* rows = malloc(sizeof(lin_rec) * (size_t)n);
+    if(!rows){ L->buf_error = 1; return; }
+    #pragma omp parallel for schedule(dynamic, 64)
+    for(int i = 0; i < n; i++){
+        double d[LIN_D];
+        evo_cluster_row(ag[i], d);
+        for(int j = 0; j < LIN_D; j++) rows[i].v[j] = (float)d[j];
+        rows[i].gen = (float)ag[i]->generation;
+        rows[i].sex = ag[i]->g.sexual ? 1 : 0;
+        rows[i].id = ag[i]->id;
+        rows[i].tag = tag[i]; rows[i].tag2 = tag2[i]; rows[i].out = out[i];
+    }
+    if(L->nsnap == L->snap_cap){
+        int cap = L->snap_cap ? L->snap_cap * 2 : 64;
+        evo_lin_snap* v = realloc(L->snap, sizeof(evo_lin_snap) * (size_t)cap);
+        if(!v){ free(rows); L->buf_error = 1; return; }
+        L->snap = v; L->snap_cap = cap;
+    }
+    fseek(L->buf, 0, SEEK_END);
+    long long off = (long long)ftell(L->buf);
+    size_t wr = fwrite(rows, sizeof(lin_rec), (size_t)n, L->buf);
+    if(wr != (size_t)n || fflush(L->buf) != 0){ L->buf_error = 1; free(rows); return; }
+    free(rows);
+    evo_lin_snap* s = &L->snap[L->nsnap++];
+    s->rec = rec; s->epoch = epoch; s->species = species; s->step = step; s->n = n; s->off = off;
+}
+static bool follow_reclustered(const evo_lineage* L, const evo_world* w, evo_agent** map,
+                               const evo_cluster_result* original, int species){
+    int n = original->n;
+    double* raw = malloc(sizeof(double) * (size_t)n * LIN_D);
+    double* gen = malloc(sizeof(double) * (size_t)n);
+    unsigned char* sex = malloc((size_t)n);
+    if(!raw || !gen || !sex){ free(raw); free(gen); free(sex); return false; }
+    #pragma omp parallel for schedule(dynamic, 64)
+    for(int i = 0; i < n; i++){
+        const evo_agent* a = map[original->agent[i]];
+        double row[LIN_D];
+        evo_cluster_row(a, row);
+        for(int j = 0; j < LIN_D; j++) raw[(size_t)i * LIN_D + j] = (float)row[j];
+        gen[i] = (float)a->generation;
+        sex[i] = a->g.sexual ? 1 : 0;
+    }
+    evo_cluster_result r = {0};
+    evo_cluster_rows(raw, n, gen, sex, (long long)w->step, species, evo_lineage_gap_mult(L->level), &r);
+    bool ok = r.n == n && r.k > 0 && r.label;
+    if(ok) evo_lineage_follow_clusters(map, original->agent, r.label, n, r.k);
+    evo_cluster_free(&r);
+    free(raw); free(gen); free(sex);
+    return ok;
+}
+
 void evo_lineage_record(evo_lineage* L, evo_world* w, int epoch){
     evo_prepare_view(w);
     int total = w->count;
@@ -305,6 +333,11 @@ void evo_lineage_record(evo_lineage* L, evo_world* w, int epoch){
                 // Die Aufnahme gilt immer den aufgezeichneten Originalen (bei aktiver Neuberechnung liegen sie in orig)
                 ingest_core(&L->error, L->orig_valid ? &L->orig[sp] : &L->sp[sp], epoch, rec, r.k, r.size, r.gen, r.sexual,
                             (const double (*)[EVO_CL_TRAITS])r.trait_mean, (const double (*)[EVO_CL_TRAITS])r.trait_sd, r.n, r.label, tag, tag2, nt);
+                if(L->tracking){
+                    if(L->orig_valid){
+                        if(!follow_reclustered(L, w, map, &r, sp)) L->tracking_error = true;
+                    } else evo_lineage_follow_clusters(map, r.agent, r.label, r.n, r.k);
+                }
                 evo_agent** ag = malloc(sizeof(evo_agent*) * (size_t)r.n);
                 if(ag){
                     for(int i = 0; i < r.n; i++) ag[i] = map[r.agent[i]];
@@ -324,6 +357,67 @@ void evo_lineage_record(evo_lineage* L, evo_world* w, int epoch){
     L->last_epoch = epoch;
     long long step = w->cfg.evo_lineage_every;
     L->next_due = epoch + (int)(step < 1 ? 1 : (step > 1000000 ? 1000000 : step));
+}
+
+static int member_cmp(const void* a, const void* b){
+    long long x = ((const evo_lin_member*)a)->id, y = ((const evo_lin_member*)b)->id;
+    return x < y ? -1 : x > y;
+}
+
+void evo_lineage_follow_clusters(evo_agent** agents, const int* index, const int* label, int n, int k){
+    if(k < 1 || k > EVO_CL_MAX) return;
+    bool tracked[EVO_CL_MAX] = {false};
+    for(int i = 0; i < n; i++)
+        if(label[i] >= 0 && label[i] < k && agents[index[i]]->lin_track)
+            tracked[label[i]] = true;
+    for(int i = 0; i < n; i++)
+        if(label[i] >= 0 && label[i] < k)
+            agents[index[i]]->lin_track = tracked[label[i]];
+}
+
+static bool selected_member(const evo_lineage* L, const evo_agent* a, int sp, int lineage){
+    if(!a->alive || a->species != sp) return false;
+    if(!L->orig_valid) return a->lin == lineage;
+    evo_lin_member key = {a->id, 0};
+    const evo_lin_member* m = bsearch(&key, L->members[sp], (size_t)L->member_count[sp],
+                                      sizeof(key), member_cmp);
+    return m && m->lineage == lineage;
+}
+
+int evo_lineage_select(evo_lineage* L, evo_world* w, int species, int node, bool track){
+    if(!L || !w || species < 0 || species > 1 || node < 0 || node >= L->sp[species].n) return -1;
+    const evo_lin_node* nd = &L->sp[species].node[node];
+    if(nd->rec != L->rec_count - 1 ||
+       (L->orig_valid && (L->member_rec[species] != nd->rec || !L->members[species]))) return -1;
+    int count = 0, worlds = w->is_composite ? 4 : 1;
+    for(int pass = 0; pass < 2; pass++){
+        if(pass && count == 0) return 0;
+        for(int q = 0; q < worlds; q++){
+            evo_world* c = w->is_composite ? w->quarter_worlds[q] : w;
+            for(int i = 0; i < c->count; i++){
+                evo_agent* a = &c->agents[i];
+                bool selected = selected_member(L, a, species, nd->lineage);
+                if(!pass) count += selected;
+                else if(track) a->lin_track = selected;
+                else a->lin_mark = selected;
+            }
+        }
+    }
+    if(track){ L->tracking = true; L->marked = false; L->tracking_error = false; }
+    else { L->marked = true; L->mark_rec = nd->rec; }
+    if(w->is_composite) evo_prepare_view(w);
+    return count;
+}
+
+void evo_lineage_selection_clear(evo_lineage* L, evo_world* w){
+    if(!L || !w) return;
+    int worlds = w->is_composite ? 4 : 1;
+    for(int q = 0; q < worlds; q++){
+        evo_world* c = w->is_composite ? w->quarter_worlds[q] : w;
+        for(int i = 0; i < c->count; i++) c->agents[i].lin_track = c->agents[i].lin_mark = false;
+    }
+    L->tracking = L->marked = L->tracking_error = false;
+    if(w->is_composite) evo_prepare_view(w);
 }
 
 evo_lin_kind evo_lineage_kind(const evo_lin_species* s, int node){
@@ -451,6 +545,7 @@ evo_lin_job* evo_lineage_job_create(const evo_lineage* L, int level){
     fflush(L->buf);
     evo_lin_job* j = calloc(1, sizeof(*j));
     if(!j) return NULL;
+    j->member_rec[0] = j->member_rec[1] = -1;
     j->snap = malloc(sizeof(evo_lin_snap) * (size_t)L->nsnap);
     if(!j->snap){ free(j); return NULL; }
     memcpy(j->snap, L->snap, sizeof(evo_lin_snap) * (size_t)L->nsnap);
@@ -467,6 +562,7 @@ evo_lin_job* evo_lineage_job_create(const evo_lineage* L, int level){
 void evo_lineage_job_discard(evo_lin_job* j){
     if(!j) return;
     for(int s = 0; s < 2; s++) free_species(&j->out[s]);
+    for(int s = 0; s < 2; s++) free(j->members[s]);
     free(j->snap);
     free(j);
 }
@@ -508,7 +604,20 @@ void evo_lineage_job_run(evo_lin_job* j){
                 ingest_core(&err, &j->out[sp], sn->epoch, sn->rec, r.k, r.size, r.gen, r.sexual,
                             (const double (*)[EVO_CL_TRAITS])r.trait_mean, (const double (*)[EVO_CL_TRAITS])r.trait_sd, n, r.label, tag, tag2, nt);
                 if(err) j->ok = false;
-            } else j->ok = r.n == 0 || r.k > 0;
+                if(j->ok && sn->rec == j->recs - 1){
+                    j->members[sp] = malloc(sizeof(evo_lin_member) * (size_t)n);
+                    if(!j->members[sp]) j->ok = false;
+                    else {
+                        for(int i = 0; i < n; i++){
+                            j->members[sp][i].id = rows[i].id;
+                            j->members[sp][i].lineage = nt[i];
+                        }
+                        qsort(j->members[sp], (size_t)n, sizeof(evo_lin_member), member_cmp);
+                        j->member_count[sp] = n;
+                        j->member_rec[sp] = sn->rec;
+                    }
+                }
+            } else j->ok = false;
             evo_cluster_free(&r);
             // Zuordnung "Linie der Originalaufnahme -> neue Linie" (Mehrheit) fuer die naechste Epoche
             free(pmap[sp]); pmap[sp] = NULL; pn[sp] = 0; prec[sp] = sn->rec;
@@ -554,6 +663,12 @@ void evo_lineage_restore(evo_lineage* L){
             L->sp[s] = L->orig[s];
             memset(&L->orig[s], 0, sizeof(L->orig[s]));
         }
+        for(int s = 0; s < 2; s++){
+            free(L->members[s]);
+            L->members[s] = NULL;
+            L->member_count[s] = 0;
+            L->member_rec[s] = -1;
+        }
         L->orig_valid = false;
     }
     L->level = EVO_LIN_LEVEL_DEFAULT;
@@ -573,6 +688,11 @@ bool evo_lineage_job_apply(evo_lineage* L, evo_lin_job* j){
         else { L->orig[s] = L->sp[s]; memset(&L->sp[s], 0, sizeof(L->sp[s])); }
         L->sp[s] = j->out[s];
         memset(&j->out[s], 0, sizeof(j->out[s]));
+        free(L->members[s]);
+        L->members[s] = j->members[s];
+        L->member_count[s] = j->member_count[s];
+        L->member_rec[s] = j->member_rec[s];
+        j->members[s] = NULL;
     }
     L->orig_valid = true;
     L->level = j->level;

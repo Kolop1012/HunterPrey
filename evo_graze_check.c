@@ -122,6 +122,59 @@ static int check_caps(void){
     return ok;
 }
 
+static int check_capped_regrowth(void){
+    evo_world* w = create_world(false, false, 10, 0);
+    if(!w) return 0;
+    w->cfg.evo_grass_cap = true;
+    w->cfg.evo_grass_cap_share = 0.05;
+    w->cfg.evo_graze_rate = 0.0;
+    w->cfg.evo_grass_growth = 0.5;
+    w->cfg.evo_grass_seed = 0.1;
+    for(int k = 0; k < 100; k++) w->grass[k] = 0.04;
+    evo_step(w);
+    int ok = close_to(w->grass_limit, 8.0) && fabs(w->grass_total - 5.8) < 1e-6;
+    w->cfg.evo_grass_cap = false;
+    evo_step(w);
+    ok = ok && fabs(w->grass_total - 18.5318) < 1e-6;
+    evo_destroy(w);
+
+    w = create_world(false, false, 10, 0);
+    if(!w) return 0;
+    evo_agent* p = prey(w);
+    if(!p){ evo_destroy(w); return 0; }
+    w->grass_total = 100.0;
+    w->cfg.evo_grass_cap = true;
+    w->cfg.evo_grass_cap_share = 0.0;
+    w->cfg.evo_grass_seed = 0.1;
+    evo_step(w);
+    ok = ok && close_to(p->energy, 0.1) && close_to(w->grass_total, 0.0);
+    evo_destroy(w);
+
+    w = create_world(true, false, 10, 0);
+    if(!w) return 0;
+    for(int q = 0; q < 4; q++){
+        evo_world* a = w->quarter_worlds[q];
+        int cells = a->grid * a->grid;
+        double limit = 0.05 * a->max_agents * a->cfg.evo_capacity;
+        a->cfg.evo_grass_cap = true;
+        a->cfg.evo_grass_cap_share = 0.05;
+        a->cfg.evo_graze_rate = 0.0;
+        a->cfg.evo_grass_growth = 0.5;
+        a->cfg.evo_grass_seed = 0.1;
+        for(int k = 0; k < cells; k++) a->grass[k] = 0.5 * limit / cells;
+        a->grass_total = 0.5 * limit;
+    }
+    evo_step(w);
+    for(int q = 0; q < 4; q++){
+        evo_world* a = w->quarter_worlds[q];
+        double limit = 0.05 * a->max_agents * a->cfg.evo_capacity;
+        ok = ok && fabs(a->grass_limit - limit) < 1e-6
+                && fabs(a->grass_total - 0.725 * limit) < 1e-6;
+    }
+    evo_destroy(w);
+    return ok;
+}
+
 static int check_size_and_torus(void){
     evo_world* w = create_world(false, false, 10, 0);
     if(!w) return 0;
@@ -316,6 +369,37 @@ static int check_precision_inheritance(void){
     return seen_true && seen_false;
 }
 
+static int check_tracking_birth(bool sexual, bool tracked){
+    evo_world* w = create_world_n(false, false, 10, 0, sexual ? 2 : 1, 123);
+    if(!w) return 0;
+    w->cfg.evo_graze_rate = 0.0;
+    w->cfg.evo_min_birth_energy = w->cfg.evo_birth_overhead = 0.0;
+    int parents = 0;
+    for(int i = 0; i < w->count; i++){
+        evo_agent* p = &w->agents[i];
+        if(!p->alive || p->species != EVO_PREY) continue;
+        p->g.fertility = p->g.threshold = p->g.mutation = 0.0;
+        p->g.invest = 0.4;
+        p->g.sexual = sexual;
+        p->g.tolerance = 2.0;
+        p->energy = 8.0;
+        p->lin_track = tracked && (!sexual || parents == 1);
+        p->lin_mark = true;
+        parents++;
+    }
+    evo_step(w);
+    int found = 0, ok = 1;
+    for(int i = 0; i < w->count; i++){
+        evo_agent* p = &w->agents[i];
+        if(p->alive && p->species == EVO_PREY && p->generation > 0){
+            found++;
+            ok = ok && p->lin_track == tracked && !p->lin_mark;
+        }
+    }
+    evo_destroy(w);
+    return found == 1 && ok;
+}
+
 static int check_precision_immigration(bool fresh){
     evo_world* w = create_world(false, false, 10, 0);
     if(!w) return 0;
@@ -323,6 +407,7 @@ static int check_precision_immigration(bool fresh){
     if(!p){ evo_destroy(w); return 0; }
     p->g.grass_precision = true;
     p->g.mutation = 0.0;
+    p->lin_track = true;
     w->cfg.evo_min_prey = 2;
     w->cfg.evo_graze_rate = 0.0;
     if(fresh) w->cfg.evo_epoch_steps = 0;
@@ -333,6 +418,7 @@ static int check_precision_immigration(bool fresh){
         evo_agent* a = &w->agents[i];
         if(a == p || !a->alive || a->species != EVO_PREY) continue;
         ok = ok && a->g.grass_precision == !fresh;
+        ok = ok && a->lin_track == !fresh && !a->lin_mark;
         found++;
     }
     evo_update_stats(w);
@@ -344,6 +430,7 @@ static int check_precision_immigration(bool fresh){
 int main(void){
     if(!check_footprint()){ fprintf(stderr, "Weideflaeche fehlgeschlagen\n"); return 1; }
     if(!check_caps()){ fprintf(stderr, "Weide-Limits fehlgeschlagen\n"); return 1; }
+    if(!check_capped_regrowth()){ fprintf(stderr, "Grasgrenze und Nachwuchs fehlgeschlagen\n"); return 1; }
     if(!check_speed_penalty()){ fprintf(stderr, "Weide-Tempo fehlgeschlagen\n"); return 1; }
     if(!check_size_and_torus()){ fprintf(stderr, "Koerpergroesse/Torus fehlgeschlagen\n"); return 1; }
     if(!check_dwell(false) || !check_dwell(true)){ fprintf(stderr, "Weide-Verweilen fehlgeschlagen\n"); return 1; }
@@ -352,6 +439,9 @@ int main(void){
         fprintf(stderr, "Grassinn fehlgeschlagen\n"); return 1;
     }
     if(!check_precision_inheritance()){ fprintf(stderr, "Grassinn-Vererbung fehlgeschlagen\n"); return 1; }
+    if(!check_tracking_birth(false, true) || !check_tracking_birth(true, true) || !check_tracking_birth(true, false)){
+        fprintf(stderr, "Abstammungs-Verfolgung bei Geburt fehlgeschlagen\n"); return 1;
+    }
     if(!check_precision_immigration(false) || !check_precision_immigration(true)){
         fprintf(stderr, "Grassinn-Zuwanderung fehlgeschlagen\n"); return 1;
     }

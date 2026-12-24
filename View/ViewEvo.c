@@ -10,6 +10,7 @@
 #include "../Model/Evolution.h"
 #include "View.h"
 #include "../Control/App.h"
+#include "../Model/EvoLineage.h"
 
 // Fenster des Evolutions-Modus: links die Welt (Gras als Bild, Agenten als Kreise), rechts Kennzahlen und
 // die Populationen im Verlauf. Tempo per Schieberegler (logarithmisch 10..100 000 Steps/s, ganz rechts = maximal)
@@ -21,6 +22,7 @@ static double evo_speed = 0.0;       // Steps pro Sekunde, 0 = so schnell wie mo
 static bool evo_paused = false;
 bool view_evo_is_paused(void){ return evo_paused && app.render_running && app.evo != NULL; }
 static bool evo_dirty = true;
+void view_evo_redraw(void){ evo_dirty = true; }
 static unsigned* grass_pixels = NULL;
 static int grass_pixels_n = 0;
 static int grass_failed_n = 0;
@@ -448,6 +450,8 @@ typedef struct rs_agent{
     uint32_t fill, line;
     float heading, inner;
     unsigned char corners, star;
+    unsigned char alpha;    // 255 = deckend; kleiner: durchscheinend (Abstammungs-Markierung/-Verfolgung)
+    unsigned char emph;
 } rs_agent;
 static rs_agent* rs_ag = NULL;
 static int rs_ag_cap = 0;
@@ -474,23 +478,36 @@ static void rs_release(void){
     rs_failed_size = rs_ag_cap = rs_bucket_cap = grass_pixels_n = grass_failed_n = 0;
 }
 
-static inline void rs_put(int x, int y, int ylo, int yhi, uint32_t c){
-    if(x >= 0 && x < rs_size && y >= ylo && y < yhi && y >= 0 && y < rs_size) rs_pix[(size_t)y * rs_size + x] = c;
+static inline uint32_t rs_mix(uint32_t dst, uint32_t src, int al){
+    uint32_t r = 0;
+    for(int sh = 0; sh <= 16; sh += 8){
+        int d = (dst >> sh) & 255, s = (src >> sh) & 255;
+        r |= (uint32_t)((d * (255 - al) + s * al) / 255) << sh;
+    }
+    return r;
+}
+
+static inline void rs_put(int x, int y, int ylo, int yhi, uint32_t c, int al){
+    if(x >= 0 && x < rs_size && y >= ylo && y < yhi && y >= 0 && y < rs_size){
+        uint32_t* p = &rs_pix[(size_t)y * rs_size + x];
+        *p = al >= 255 ? c : rs_mix(*p, c, al);
+    }
 }
 
 // Linie (1 px, DDA) nur innerhalb der Zeilen [ylo, yhi)
-static void rs_line(float xa, float ya, float xb, float yb, int ylo, int yhi, uint32_t c){
+static void rs_line(float xa, float ya, float xb, float yb, int ylo, int yhi, uint32_t c, int al){
     float dx = xb - xa, dy = yb - ya;
     int n = (int)ceilf(fmaxf(fabsf(dx), fabsf(dy)));
     if(n < 1) n = 1;
     for(int k = 0; k <= n; k++){
         float t = (float)k / n;
-        rs_put((int)floorf(xa + dx * t), (int)floorf(ya + dy * t), ylo, yhi, c);
+        rs_put((int)floorf(xa + dx * t), (int)floorf(ya + dy * t), ylo, yhi, c, al);
     }
 }
 
 // Agent als gefuelltes Vieleck/Stern (gerade-ungerade-Regel je Zeile) mit 1-px-Rand, geclippt auf [ylo, yhi).
 static void rs_draw_agent(const rs_agent* a, int ylo, int yhi){
+    const int al = a->alpha;
     if(a->r < 2.0f){
         int cx = (int)floorf(a->x), cy = (int)floorf(a->y);
         float nx = cx + 0.5f - a->x, ny = cy + 0.5f - a->y;
@@ -500,14 +517,14 @@ static void rs_draw_agent(const rs_agent* a, int ylo, int yhi){
             if(dx * dx + dy * dy > a->r * a->r) return;
             if(cx < 0) cx = 0; else if(cx >= rs_size) cx = rs_size - 1;
             if(cy < 0) cy = 0; else if(cy >= rs_size) cy = rs_size - 1;
-            rs_put(cx, cy, ylo, yhi, a->fill);
+            rs_put(cx, cy, ylo, yhi, a->fill, al);
             return;
         }
         int x0 = (int)floorf(a->x - a->r), x1 = (int)floorf(a->x + a->r);
         int y0 = (int)floorf(a->y - a->r), y1 = (int)floorf(a->y + a->r);
         for(int y = y0; y <= y1; y++) for(int x = x0; x <= x1; x++){
             float dx = x + 0.5f - a->x, dy = y + 0.5f - a->y;
-            if(dx * dx + dy * dy <= a->r * a->r) rs_put(x, y, ylo, yhi, a->fill);
+            if(dx * dx + dy * dy <= a->r * a->r) rs_put(x, y, ylo, yhi, a->fill, al);
         }
         return;
     }
@@ -538,18 +555,22 @@ static void rs_draw_agent(const rs_agent* a, int ylo, int yhi){
             int xa = (int)ceilf(xs[u] - 0.5f), xb = (int)floorf(xs[u + 1] - 0.5f);
             if(xa < 0) xa = 0;
             if(xb > rs_size - 1) xb = rs_size - 1;
-            for(int x = xa; x <= xb; x++) row[x] = a->fill;
+            for(int x = xa; x <= xb; x++) row[x] = al >= 255 ? a->fill : rs_mix(row[x], a->fill, al);
         }
     }
     for(int k = 0; k < n; k++){
         int j = k + 1 < n ? k + 1 : 0;
-        rs_line(px[k], py[k], px[j], py[j], ylo, yhi, a->line);
+        rs_line(px[k], py[k], px[j], py[j], ylo, yhi, a->line, al);
     }
 }
 
 static void rs_agents(const evo_world* w){
     double scale = view_scale(), x0 = view_x0(), y0 = view_y0(), span = view_span();
     int n = w->count;
+    // Abstammungs-Hervorhebung: Markierung nur bei Pause, Verfolgung immer; alle anderen Agenten durchscheinend
+    const evo_lineage* lin = app_lineage();
+    bool mark_on = lin != NULL && view_evo_is_paused() && lin->marked && lin->mark_rec == lin->rec_count - 1;
+    bool emph_on = lin != NULL && (mark_on || lin->tracking);
     if(rs_ag_cap < n){
         free(rs_ag);
         rs_ag = malloc(sizeof(rs_agent) * (size_t)n);
@@ -561,7 +582,10 @@ static void rs_agents(const evo_world* w){
         const evo_agent* a = &w->agents[i];
         rs_agent* d = &rs_ag[i];
         d->r = -1.0f;
+        d->alpha = 255;
+        d->emph = 1;
         if(!a->alive) continue;
+        if(emph_on){ d->emph = mark_on ? a->lin_mark : a->lin_track; d->alpha = d->emph ? 255 : 56; }
         double rw = evo_radius(w, a) * EVO_RADIUS_SCALE;
         if(a->pos[0] < x0 - rw || a->pos[0] > x0 + span + rw || a->pos[1] < y0 - rw || a->pos[1] > y0 + span + rw) continue;
         d->r = (float)(rw * scale);
@@ -610,7 +634,13 @@ static void rs_agents(const evo_world* w){
     for(int st = 0; st < RS_STRIPS; st++){
         int lo = st * H, hi = (st + 1) * H;
         if(hi > rs_size) hi = rs_size;
-        for(int q = rs_bstart[st]; q < rs_bstart[st + 1]; q++) rs_draw_agent(&rs_ag[rs_bucket[q]], lo, hi);
+        // hervorgehobene Agenten zuletzt, damit durchscheinende sie nicht abdunkeln
+        for(int pass = 0; pass < (emph_on ? 2 : 1); pass++)
+            for(int q = rs_bstart[st]; q < rs_bstart[st + 1]; q++){
+                const rs_agent* ra = &rs_ag[rs_bucket[q]];
+                if(emph_on && (int)ra->emph != pass) continue;
+                rs_draw_agent(ra, lo, hi);
+            }
     }
 }
 

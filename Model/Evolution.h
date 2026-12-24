@@ -106,6 +106,7 @@ typedef struct evo_agent{
     long long  id;
     int        lin2;             // Linie des zweiten Elternteils (nur bei Paarung, sonst -1; nach einer Protokoll-Epoche wieder -1)
     int        lin;              // Abstammungs-Linie (Cluster-Linie der letzten Protokoll-Epoche), vom Elternteil geerbt; -1 = keine
+    bool       lin_track, lin_mark; // Laufzeit-Hervorhebung; kein genetisches Merkmal
 } evo_agent;
 
 // Gras-Physik eines Gebiets: die allgemeinen Werte oder (mit evo_quadrants) die eines Quadranten.

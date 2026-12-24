@@ -83,6 +83,7 @@ void view_arena_frame(arena* a, int epoch, int step);
 struct evo_world;
 void view_evo_frame(const struct evo_world* w, int epoch);
 bool view_evo_is_paused(void);
+void view_evo_redraw(void);   // Arena beim naechsten Durchlauf (auch in der Pause) neu zeichnen
 
 // ===== Gehirn-Ansicht (Evolutions-Modus, ViewBrain.c) =====
 // Pause + Klick auf einen Agenten oeffnet ein Fenster mit seinem Netz (bis zu 8 gleichzeitig).

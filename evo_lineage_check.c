@@ -27,6 +27,19 @@ static void feed(evo_lineage* L, int epoch, int rec, int k, int* nsz, int** tags
 }
 
 int main(void){
+    {
+        evo_agent a[6] = {0};
+        evo_agent* p[6];
+        int idx[6] = {0, 1, 2, 3, 4, 5};
+        int split[6] = {0, 1, 1, 2, 2, 2};
+        int merge[6] = {0, 0, 1, 1, 2, 2};
+        for(int i = 0; i < 6; i++) p[i] = &a[i];
+        a[0].lin_track = a[1].lin_track = true;
+        evo_lineage_follow_clusters(p, idx, split, 6, 3);
+        CHECK(a[0].lin_track && a[1].lin_track && a[2].lin_track && !a[3].lin_track, "Verfolgung folgt beiden Abspaltungen");
+        evo_lineage_follow_clusters(p, idx, merge, 6, 3);
+        CHECK(a[3].lin_track && !a[4].lin_track && !a[5].lin_track, "Verfolgung folgt Verschmelzung, nicht fremdem Cluster");
+    }
     evo_lineage L;
     evo_lineage_init(&L);
     memset(TR, 0, sizeof(TR));
@@ -268,57 +281,163 @@ int main(void){
             for(int s = 0; s < 150; s++) evo_step(w);
             evo_lineage_record(&R, w, e);
         }
+        {
+            evo_lin_job* j = evo_lineage_job_create(&R, EVO_LIN_LEVEL_MAX);
+            CHECK(j != NULL, "Auswahl: Neuberechnung angelegt");
+            if(j){
+                evo_lineage_job_run(j);
+                CHECK(evo_lineage_job_apply(&R, j), "Auswahl: Neuberechnung uebernommen");
+                int node = -1;
+                for(int i = 0; i < R.sp[EVO_PREY].n; i++)
+                    if(R.sp[EVO_PREY].node[i].rec == R.rec_count - 1){ node = i; break; }
+                CHECK(node >= 0, "Auswahl: aktueller Beuteknoten vorhanden");
+                if(node >= 0){
+                    int expected = R.sp[EVO_PREY].node[node].size;
+                    int marked = evo_lineage_select(&R, w, EVO_PREY, node, false);
+                    CHECK(marked == expected && R.marked, "Neuberechneter Cluster markiert genau seine lebenden IDs");
+                    int tracked = evo_lineage_select(&R, w, EVO_PREY, node, true);
+                    CHECK(tracked == expected && R.tracking && !R.marked, "Neuberechneter Cluster wird verfolgt");
+                    int actual = 0;
+                    int accurate = 1;
+                    for(int i = 0; i < w->count; i++){
+                        const evo_agent* a = &w->agents[i];
+                        if(!a->alive) continue;
+                        if(a->lin_track) actual++;
+                        int wanted = 0;
+                        if(a->species == EVO_PREY)
+                            for(int m = 0; m < R.member_count[EVO_PREY]; m++)
+                                if(R.members[EVO_PREY][m].id == a->id
+                                   && R.members[EVO_PREY][m].lineage == R.sp[EVO_PREY].node[node].lineage)
+                                    wanted = 1;
+                        if(a->lin_track != wanted) accurate = 0;
+                    }
+                    CHECK(actual == expected, "Arena-Ansicht und Viertelwelten zeigen dieselbe Auswahl");
+                    CHECK(accurate, "Jede ausgewaehlte ID gehoert zum richtigen Cluster und zur richtigen Art");
+                    evo_lineage_selection_clear(&R, w);
+                    CHECK(!R.marked && !R.tracking, "Clear Tracking loescht beide Modi");
+                }
+                evo_lineage_restore(&R);
+                int orig_node = -1;
+                for(int i = 0; i < R.sp[EVO_PREY].n; i++)
+                    if(R.sp[EVO_PREY].node[i].rec == R.rec_count - 1){ orig_node = i; break; }
+                if(orig_node >= 0){
+                    CHECK(evo_lineage_select(&R, w, EVO_PREY, orig_node, false) == R.sp[EVO_PREY].node[orig_node].size,
+                          "Standardansicht markiert den Original-Cluster");
+                    evo_lineage_selection_clear(&R, w);
+                } else CHECK(0, "Standardansicht: aktueller Knoten");
+            }
+        }
         int tagged = 0, alive = 0;
         for(int i = 0; i < w->count; i++) if(w->agents[i].alive){ alive++; if(w->agents[i].lin >= 0) tagged++; }
         printf("iso=%d alive=%d tagged=%d nodes=%d/%d\n", iso, alive, tagged, R.sp[0].n, R.sp[1].n);
         CHECK(R.rec_count == 3 && R.sp[0].n + R.sp[1].n >= 3, "Welt protokolliert");
         int two = 0;
-        for(int e2 = 4; e2 <= 12; e2++){ for(int s = 0; s < 1500; s++) evo_step(w); for(int i = 0; i < w->count; i++) if(w->agents[i].alive && w->agents[i].lin2 >= 0) two++; }
+        for(int e2 = 4; e2 <= 12; e2++){
+            for(int s = 0; s < 1500; s++) evo_step(w);
+            evo_prepare_view(w);
+            for(int i = 0; i < w->count; i++) if(w->agents[i].alive && w->agents[i].lin2 >= 0) two++;
+        }
         printf("  Agenten mit zwei Eltern-Linien: %d, Geburten %d/%d\n", two, (int)w->st[0].births, (int)w->st[1].births);
         CHECK(two > 0, "sexuelle Kinder tragen die Linie des zweiten Elternteils");
         CHECK(tagged == alive, "alle Lebenden tragen eine Linie (auch Viertelwelten)");
-        // Empfindlichkeit: Neuberechnung aus dem Genom-Puffer
-        {
-            CHECK(R.buf != NULL && R.nsnap >= 3 && !R.buf_error, "Genom-Puffer geschrieben");
-            int orig_n[2] = {R.sp[0].n, R.sp[1].n};
-            int nodes_at[3] = {0, 0, 0};
-            int levels[3] = {0, EVO_LIN_LEVEL_DEFAULT, EVO_LIN_LEVEL_MAX};
-            for(int li = 0; li < 3; li++){
-                evo_lin_job* job = evo_lineage_job_create(&R, levels[li]);
-                CHECK(job != NULL, "Job");
-                if(!job) continue;
-                evo_lineage_job_run(job);
-                CHECK(job->ok && job->done, "Neuberechnung ok");
-                CHECK(evo_lineage_job_apply(&R, job), "Neuberechnung uebernommen");
-                nodes_at[li] = R.sp[0].n + R.sp[1].n;
-                CHECK(R.sp[0].n >= 1 && R.sp[1].n >= 1 && R.level == levels[li], "beide Arten neu berechnet");
-                for(int s2 = 0; s2 < 2; s2++){
-                    int sum = 0;
-                    for(int q = 0; q < R.sp[s2].n; q++) sum += R.sp[s2].node[q].size;
-                    int expect = 0;
-                    for(int q = 0; q < R.nsnap; q++) if(R.snap[q].species == s2) expect += R.snap[q].n;
-                    CHECK(sum == expect, "jeder Agent liegt in genau einem Cluster");
-                }
-            }
+        // Empfindlichkeit: Neuberechnung aus dem Genom-Puffer
+        {
+            CHECK(R.buf != NULL && R.nsnap >= 3 && !R.buf_error, "Genom-Puffer geschrieben");
+            int orig_n[2] = {R.sp[0].n, R.sp[1].n};
+            int nodes_at[3] = {0, 0, 0};
+            int levels[3] = {0, EVO_LIN_LEVEL_DEFAULT, EVO_LIN_LEVEL_MAX};
+            for(int li = 0; li < 3; li++){
+                evo_lin_job* job = evo_lineage_job_create(&R, levels[li]);
+                CHECK(job != NULL, "Job");
+                if(!job) continue;
+                evo_lineage_job_run(job);
+                CHECK(job->ok && job->done, "Neuberechnung ok");
+                CHECK(evo_lineage_job_apply(&R, job), "Neuberechnung uebernommen");
+                nodes_at[li] = R.sp[0].n + R.sp[1].n;
+                CHECK(R.sp[0].n >= 1 && R.sp[1].n >= 1 && R.level == levels[li], "beide Arten neu berechnet");
+                for(int s2 = 0; s2 < 2; s2++){
+                    int sum = 0;
+                    for(int q = 0; q < R.sp[s2].n; q++) sum += R.sp[s2].node[q].size;
+                    int expect = 0;
+                    for(int q = 0; q < R.nsnap; q++) if(R.snap[q].species == s2) expect += R.snap[q].n;
+                    CHECK(sum == expect, "jeder Agent liegt in genau einem Cluster");
+                }
+            }
             printf("  Knoten Stufe 0/4/8: %d/%d/%d\n", nodes_at[0], nodes_at[1], nodes_at[2]);
-            CHECK(nodes_at[0] <= nodes_at[2], "grober klassifiziert: nicht mehr Knoten als fein");
-            CHECK(nodes_at[1] == orig_n[0] + orig_n[1], "Standard-Stufe: Originale unveraendert");
-            for(int s2 = 0; s2 < 2; s2++) CHECK(R.orig[s2].n == orig_n[s2] || !R.orig_valid, "Originale bleiben erhalten");
-            evo_lineage_restore(&R);
-            CHECK(!R.orig_valid && R.sp[0].n == orig_n[0] && R.sp[1].n == orig_n[1] && R.level == EVO_LIN_LEVEL_DEFAULT,
-                  "Zurueck auf Standard stellt die Originale wieder her");
-            // Aufzeichnen waehrend einer Neuberechnung veraendert nur die Originale
-            evo_lin_job* job = evo_lineage_job_create(&R, EVO_LIN_LEVEL_MAX);
-            evo_lineage_job_run(job);
-            evo_lineage_job_apply(&R, job);
-            int shown = R.sp[0].n + R.sp[1].n;
-            for(int s = 0; s < 150; s++) evo_step(w);
-            evo_lineage_record(&R, w, 4);
-            CHECK(R.sp[0].n + R.sp[1].n == shown && R.orig[0].n + R.orig[1].n > orig_n[0] + orig_n[1], "neue Epoche landet in den Originalen");
-            CHECK(evo_lineage_shown_recs(&R) == 3 && R.rec_count == 4, "Anzeige nennt ihren Umfang");
-            evo_lineage_restore(&R);
-            CHECK(R.sp[0].n + R.sp[1].n > orig_n[0] + orig_n[1], "Wiederherstellung enthaelt die neue Epoche");
-        }
+            CHECK(nodes_at[0] <= nodes_at[2], "grober klassifiziert: nicht mehr Knoten als fein");
+            CHECK(nodes_at[1] == orig_n[0] + orig_n[1], "Standard-Stufe: Originale unveraendert");
+            for(int s2 = 0; s2 < 2; s2++) CHECK(R.orig[s2].n == orig_n[s2] || !R.orig_valid, "Originale bleiben erhalten");
+            evo_lineage_restore(&R);
+            CHECK(!R.orig_valid && R.sp[0].n == orig_n[0] && R.sp[1].n == orig_n[1] && R.level == EVO_LIN_LEVEL_DEFAULT,
+                  "Zurueck auf Standard stellt die Originale wieder her");
+            // Aufzeichnen waehrend einer Neuberechnung veraendert nur die Originale
+            evo_lin_job* job = evo_lineage_job_create(&R, EVO_LIN_LEVEL_MAX);
+            evo_lineage_job_run(job);
+            evo_lineage_job_apply(&R, job);
+            int shown = R.sp[0].n + R.sp[1].n;
+            for(int s = 0; s < 150; s++) evo_step(w);
+            evo_lineage_record(&R, w, 4);
+            CHECK(R.sp[0].n + R.sp[1].n == shown && R.orig[0].n + R.orig[1].n > orig_n[0] + orig_n[1], "neue Epoche landet in den Originalen");
+            CHECK(evo_lineage_shown_recs(&R) == 3 && R.rec_count == 4, "Anzeige nennt ihren Umfang");
+            CHECK(evo_lineage_select(&R, w, EVO_PREY, R.sp[EVO_PREY].n - 1, true) < 0,
+                  "Veralteter neuberechneter Knoten kann nicht verfolgt werden");
+            evo_lineage_restore(&R);
+            CHECK(R.sp[0].n + R.sp[1].n > orig_n[0] + orig_n[1], "Wiederherstellung enthaelt die neue Epoche");
+        }
+        {
+            evo_lin_job* j = evo_lineage_job_create(&R, EVO_LIN_LEVEL_MAX);
+            CHECK(j != NULL, "Verfolgung: Neuberechnung angelegt");
+            if(j){
+                evo_lineage_job_run(j);
+                CHECK(evo_lineage_job_apply(&R, j), "Verfolgung: Neuberechnung uebernommen");
+                evo_prepare_view(w);
+                printf("  Feinste Stufe zuletzt:");
+                for(int ni = 0; ni < R.sp[EVO_PREY].n; ni++)
+                    if(R.sp[EVO_PREY].node[ni].rec == R.rec_count - 1) printf(" %d", R.sp[EVO_PREY].node[ni].size);
+                printf("\n");
+                int node = -1;
+                for(int ni = 0; ni < R.sp[EVO_PREY].n && node < 0; ni++){
+                    const evo_lin_node* nd = &R.sp[EVO_PREY].node[ni];
+                    if(nd->rec != R.rec_count - 1) continue;
+                    for(int i = 0; i < w->count && node < 0; i++){
+                        const evo_agent* a = &w->agents[i];
+                        if(!a->alive || a->species != EVO_PREY) continue;
+                        int same = 0, different = 0;
+                        for(int m = 0; m < R.member_count[EVO_PREY]; m++)
+                            if(R.members[EVO_PREY][m].id == a->id)
+                                same = R.members[EVO_PREY][m].lineage == nd->lineage;
+                        if(!same) continue;
+                        for(int x = 0; x < w->count && !different; x++){
+                            const evo_agent* b = &w->agents[x];
+                            if(!b->alive || b->species != EVO_PREY || b->lin != a->lin) continue;
+                            for(int m = 0; m < R.member_count[EVO_PREY]; m++)
+                                if(R.members[EVO_PREY][m].id == b->id
+                                   && R.members[EVO_PREY][m].lineage != nd->lineage) different = 1;
+                        }
+                        if(different) node = ni;
+                    }
+                }
+                CHECK(node >= 0, "Neuberechnung spaltet einen Original-Cluster");
+                if(node >= 0){
+                    int selected = evo_lineage_select(&R, w, EVO_PREY, node, true);
+                    CHECK(selected > 0, "Abgespaltener Cluster ausgewaehlt");
+                    int n = w->count;
+                    unsigned char* before = malloc((size_t)n);
+                    CHECK(before != NULL, "Verfolgungs-Testpuffer");
+                    if(before){
+                        for(int i = 0; i < n; i++) before[i] = w->agents[i].lin_track;
+                        evo_lineage_record(&R, w, 5);
+                        evo_prepare_view(w);
+                        int same = w->count == n && !R.tracking_error;
+                        for(int i = 0; i < n && i < w->count; i++)
+                            if(w->agents[i].lin_track != before[i]) same = 0;
+                        CHECK(same, "Verfolgung bleibt beim selben feinen Cluster, statt im Original-Cluster aufzugehen");
+                        free(before);
+                    }
+                    evo_lineage_selection_clear(&R, w);
+                }
+            }
+        }
         evo_lineage_free(&R);
         evo_destroy(w);
     }

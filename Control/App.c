@@ -23,6 +23,10 @@ const evo_lineage* app_lineage(void){
     return app_lineage_ready ? &app_lineage_data : NULL;
 }
 
+evo_lineage* app_lineage_rw(void){
+    return app_lineage_ready ? &app_lineage_data : NULL;
+}
+
 static bool evo_view_stale = true;
 
 void app_prepare_evo_view(void){

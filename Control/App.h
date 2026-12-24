@@ -37,6 +37,7 @@ void app_prepare_evo_view(void);
 // Abstammungs-Protokoll (nur im Evolutions-Modus; NULL, solange die Hauptschleife nicht laeuft)
 struct evo_lineage;
 const struct evo_lineage* app_lineage(void);
+struct evo_lineage* app_lineage_rw(void);   // schreibender Zugriff (Markierung/Verfolgung aus der Abstammungs-Ansicht)
 
 // Aus dem param_adjust_view: pending_cfg wurde von der View befuellt.
 // LIVE-Parameter wirken sofort, EPOCH-Parameter beim naechsten Epochenbeginn,

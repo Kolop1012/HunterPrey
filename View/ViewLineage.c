@@ -16,16 +16,21 @@
 // Eltern-Linie). Jeder Knoten ist ein Cluster einer Epoche, Kanten sind die beobachteten Vorfahren-Anteile.
 // Das Fenster liest das Protokoll direkt (gleicher Thread wie die Simulation, nie waehrend eines Protokoll-
 // Schritts) und merkt sich nur Linien-Nummern, nie Knoten-Indizes, weil Ausduennen diese umnummeriert.
-// Mausrad: vertikal scrollen, Umschalt: horizontal, Strg: Zoom; Ziehen verschiebt.
+// Mausrad: vertikal scrollen, Alt+Rad: horizontal, Strg+Rad: Spaltenbreite, Umschalt+Rad: Zoom um den Mauszeiger; Ziehen verschiebt.
+// Rechtsklick: Analyze; auf einem aktuellen Knoten bei Pause 'Mark in arena' und 'Track tribe'.
+// Auf leerem Grund loescht 'Clear Tracking' bei Pause beide Hervorhebungen.
 
 #define LIN_HEAD 84
 #define LIN_FOOT 96
-#define LIN_LANE 34
+#define LIN_LANE_BASE 34
+#define LIN_LANE lin_lane
+#define LIN_ZOOM ((double)lin_lane / LIN_LANE_BASE)
 #define LIN_PLOT_TOP 40
 #define LIN_PAD 22
 
 static HWND lin_window = NULL;
 static int lin_colw = 34;
+static int lin_lane = LIN_LANE_BASE;
 static int lin_xoff[2], lin_yoff[2];
 static bool lin_follow[2] = {true, true};
 static int lin_hover_species = -1, lin_hover_node = -1, lin_hover_lineage = -1;
@@ -223,7 +228,7 @@ static double body_factor(const evo_lin_node* nd, float maxbody){
 }
 
 static void draw_icon_group(HDC dc, int species, const evo_lin_node* nd, int cx, int cy, double imp, double alpha, double bodyf){
-    int R = (int)(10.0 * node_scale(imp) * bodyf + 0.5);
+    int R = (int)(10.0 * LIN_ZOOM * node_scale(imp) * bodyf + 0.5);
     if(R < 3) R = 3;
     if(imp >= 0.4){ draw_icon_spread(dc, species, nd, cx, cy, R, alpha); return; }
     // sehr kleine Arten: 2..10 kleine Koerper, die zusammen etwa den Platz eines grossen einnehmen
@@ -245,6 +250,15 @@ static void draw_disc(HDC dc, int cx, int cy, int r, COLORREF fill, COLORREF lin
     SelectObject(dc, ob);
     SelectObject(dc, op);
     DeleteObject(br);
+    DeleteObject(pen);
+}
+
+static void draw_ring(HDC dc, int cx, int cy, int r, COLORREF color){
+    HPEN pen = CreatePen(PS_SOLID, 1, color);
+    HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH)), op = SelectObject(dc, pen);
+    Ellipse(dc, cx - r, cy - r, cx + r + 1, cy + r + 1);
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
     DeleteObject(pen);
 }
 
@@ -352,16 +366,19 @@ static void draw_species(HDC dc, const evo_lineage* L, int species, int slot, in
         if(icons){
             double imp = node_importance(nd, maxsize);
             double alpha = node_alpha(imp, lit);
-            int rb = (int)(13.0 * node_scale(imp) + 0.5);
+            int rb = (int)(13.0 * LIN_ZOOM * node_scale(imp) + 0.5);
             draw_disc(dc, x, y, rb, blend_color(DASH_PANEL, col, 0.35 * alpha), blend_color(DASH_PANEL, ring, alpha));
             draw_icon_group(dc, species, nd, x, y, imp, alpha, body_factor(nd, maxbody));
         } else {
             int r = node_radius(nd);
             double imp = node_importance(nd, maxsize);
             double al = node_alpha(imp, lit);
-            draw_disc(dc, x, y, (int)(r * node_scale(imp) + 0.5), blend_color(DASH_PANEL, col, al), blend_color(DASH_PANEL, ring, al));
+            draw_disc(dc, x, y, (int)(r * LIN_ZOOM * node_scale(imp) + 0.5), blend_color(DASH_PANEL, col, al), blend_color(DASH_PANEL, ring, al));
         }
-        if(i == lin_hover_node && lin_hover_species == species) draw_disc(dc, x, y, 16, DASH_PANEL, RGB(255, 255, 255)), icons ? draw_icon(dc, species, nd, x, y, 11, 1.0) : draw_disc(dc, x, y, node_radius(nd), col, RGB(255, 255, 255));
+        if(i == lin_hover_node && lin_hover_species == species){
+            int r = (int)ceil((icons ? 13.0 : node_radius(nd)) * LIN_ZOOM * node_scale(node_importance(nd, maxsize))) + 3;
+            draw_ring(dc, x, y, r, RGB(255, 255, 255));
+        }
     }
     // Linienende: Name rechts vom letzten Knoten, Kreuz bei ausgestorbenen
     for(int l = 0; l < sp->lineages; l++){
@@ -480,7 +497,8 @@ static void draw_slider(HDC dc, const evo_lineage* L, int w){
     put_text(dc, x0 - 120, 70, font_small, DASH_TEXT_DIM, ALIGN_LEFT, L"weniger Cluster");
     put_text(dc, x1 + 12, 70, font_small, DASH_TEXT_DIM, ALIGN_LEFT, L"mehr Cluster");
     const wchar_t* note = NULL;
-    if(lin_msg) note = lin_msg;
+    if(L && L->tracking_error) note = L"Verfolgung: Cluster-Neuberechnung fehlgeschlagen; nur direkte Nachkommen";
+    else if(lin_msg) note = lin_msg;
     else if(L && L->buf_error) note = L"Genom-Puffer-Fehler: neuere Epochen sind nicht neu berechenbar";
     else if(L && L->orig_valid && L->rec_count > L->shown_recs) {
         swprintf(t, 300, L"Neuberechnung enthaelt %d von %d Epochen - Regler erneut loslassen aktualisiert", L->shown_recs, L->rec_count);
@@ -506,7 +524,7 @@ static void paint(HDC hdc, int w, int h){
         put_text(dc, 16, 8, font_bold, DASH_TEXT, ALIGN_LEFT, t);
         draw_slider(dc, L, w);
         put_text(dc, 16, 32, font_small, DASH_TEXT_DIM, ALIGN_LEFT,
-                 L"Mausrad: scrollen  ·  Umschalt+Rad: seitwaerts  ·  Strg+Rad: Zoom  ·  Ziehen: verschieben");
+                 L"Rad: vertikal  ·  Alt+Rad: seitwaerts  ·  Umschalt+Rad: Zoom  ·  Strg+Rad: Spalten  ·  Ziehen: verschieben");
         for(int slot = 0; slot < 2; slot++){
             int species = slot == 0 ? EVO_PREY : EVO_HUNTER;
             build_layout(L, species);
@@ -539,7 +557,8 @@ static void hover_at(int mx, int my){
             block_rect(slot, rc.right, rc.bottom, &b);
             plot_rect(&b, &plot);
             if(mx < plot.left || mx >= plot.right || my < plot.top || my >= plot.bottom || lay->lane == NULL) continue;
-            int best = 15 * 15;
+            int hit = (int)ceil(fmax(15.0, 16.0 * LIN_ZOOM));
+            int best = hit * hit;
             for(int i = 0; i < sp->n; i++){
                 const evo_lin_node* nd = &sp->node[i];
                 int dx = mx - node_x(&plot, species, nd->rec), dy = my - node_y(&plot, species, lay, nd->lineage);
@@ -854,12 +873,39 @@ static LRESULT CALLBACK lineage_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
     }
     if(msg == WM_RBUTTONUP){
         POINT pt = {(short)LOWORD(lp), (short)HIWORD(lp)};
+        hover_at(pt.x, pt.y);
+        evo_lineage* L = app_lineage_rw();
+        bool paused = view_evo_is_paused();
+        bool node = L != NULL && lin_hover_node >= 0 && lin_hover_species >= 0 && lin_hover_node < L->sp[lin_hover_species].n;
+        bool latest = node && L->sp[lin_hover_species].node[lin_hover_node].rec == L->rec_count - 1
+            && L->last_epoch == app.last_epoch_done;
+        bool ok = latest && (!L->orig_valid || (L->member_rec[lin_hover_species] == L->rec_count - 1
+                                                  && L->members[lin_hover_species]));
+        int msp = lin_hover_species, mn = lin_hover_node;
+        int generation = L ? L->view_gen : -1, recs = L ? L->rec_count : -1;
         ClientToScreen(hwnd, &pt);
         HMENU menu = CreatePopupMenu();
         AppendMenuW(menu, MF_STRING, 1, L"Analyze");
+        if(node){
+            AppendMenuW(menu, MF_STRING | (ok && paused ? 0 : MF_GRAYED), 2, L"Mark in arena");
+            AppendMenuW(menu, MF_STRING | (ok && paused ? 0 : MF_GRAYED), 3, L"Track tribe");
+        } else {
+            AppendMenuW(menu, MF_STRING | (paused && L != NULL ? 0 : MF_GRAYED), 4, L"Clear Tracking");
+        }
         int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, NULL);
         DestroyMenu(menu);
         if(cmd == 1) analysis_open();
+        else if((cmd == 2 || cmd == 3) && L && ok && paused && view_evo_is_paused()
+                && L == app_lineage_rw() && L->view_gen == generation && L->rec_count == recs){
+            int selected = evo_lineage_select(L, app.evo, msp, mn, cmd == 3);
+            lin_msg = selected < 0 ? L"Aufnahme ist nicht mehr aktuell" :
+                      selected == 0 ? L"Keine aufgenommenen Mitglieder leben noch" : NULL;
+            view_evo_redraw();
+            InvalidateRect(hwnd, NULL, FALSE);
+        } else if(cmd == 4 && L && paused && view_evo_is_paused() && L == app_lineage_rw()){
+            evo_lineage_selection_clear(L, app.evo);
+            view_evo_redraw();
+        }
         return 0;
     }
     if(msg == WM_LBUTTONDOWN){
@@ -892,11 +938,39 @@ static LRESULT CALLBACK lineage_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
         GetClientRect(hwnd, &rc);
         int species = slot_at(pt.y, rc.bottom) == 0 ? EVO_PREY : EVO_HUNTER;
         int notch = (short)HIWORD(wp) / WHEEL_DELTA;
+        if(notch == 0) return 0;
         if(LOWORD(wp) & MK_CONTROL){
             lin_colw += notch * 4;
             if(lin_colw < 6) lin_colw = 6;
             if(lin_colw > 90) lin_colw = 90;
         } else if(LOWORD(wp) & MK_SHIFT){
+            // Zoom um den Mauszeiger: Spaltenbreite und Zeilenhoehe gemeinsam, der Punkt unter dem Zeiger bleibt stehen
+            RECT b, plot;
+            block_rect(species == EVO_PREY ? 0 : 1, rc.right, rc.bottom, &b);
+            plot_rect(&b, &plot);
+            if(pt.x < plot.left || pt.x >= plot.right || pt.y < plot.top || pt.y >= plot.bottom) return 0;
+            double f = pow(1.15, notch);
+            int nc = (int)lround(lin_colw * f), nl = (int)lround(lin_lane * f);
+            if(nc == lin_colw) nc += notch > 0 ? 1 : -1;
+            if(nl == lin_lane) nl += notch > 0 ? 1 : -1;
+            if(nc < 6) nc = 6;
+            if(nc > 160) nc = 160;
+            if(nl < 12) nl = 12;
+            if(nl > 120) nl = 120;
+            for(int s = 0; s < 2; s++){
+                RECT other, p;
+                block_rect(s == EVO_PREY ? 0 : 1, rc.right, rc.bottom, &other);
+                plot_rect(&other, &p);
+                int ax = s == species ? pt.x : (p.left + p.right) / 2;
+                int ay = s == species ? pt.y : (p.top + p.bottom) / 2;
+                double recf = (double)(ax - p.left - LIN_PAD + lin_xoff[s]) / lin_colw;
+                double lanef = (double)(ay - p.top + lin_yoff[s]) / lin_lane;
+                lin_xoff[s] = (int)lround(recf * nc - (ax - p.left - LIN_PAD));
+                lin_yoff[s] = (int)lround(lanef * nl - (ay - p.top));
+                lin_follow[s] = false;
+            }
+            lin_colw = nc; lin_lane = nl;
+        } else if(GetKeyState(VK_MENU) < 0){
             lin_xoff[species] -= notch * 3 * lin_colw;
             lin_follow[species] = false;
         } else {
