@@ -128,6 +128,20 @@ mit `evo_arch_mutation` je Geburt um +-1 (Wachsen und Schrumpfen gleich wahrsche
 als Identitaet, das Verhalten bleibt). Ob groessere Netze lohnen, entscheiden die Kosten je Neuron und Verbindung.
 Mittelwerte stehen im Fenster, im Dashboard (Netzform je Art) und im Log.
 
+**Pumpende Hunter:** `evo_hunter_pumping` (Standard aus, Neustart) gibt jedem Hunter einen zusaetzlichen
+vererbten Netzausgang, nach den vorhandenen optionalen Ausgaengen; Prey-Netze bleiben unveraendert. Sein
+`tanh`-Wert -1..+1 entspricht 0..1 und damit linear der aktuellen Masse 0.2..5.0. Das Groessen-Gen bleibt
+unveraendert und wird weiter vererbt; bei Geburt und Zuwanderung ist es die Anfangsmasse, ab dem ersten
+Netzschritt bestimmt der Ausgang die aktuelle Masse. Radius, Tempo, Wendigkeit, Energiekapazitaet, Kosten,
+Fressgroesse und sichtbare Groesse verwenden diese Masse. Sinne sehen fuer einen Schritt die Groesse vor
+der gemeinsamen Aktualisierung; Bewegung und Fressen verwenden danach die neue Groesse.
+
+Die absolute gespeicherte Energie bleibt beim Pumpen gleich, auch wenn sie nach dem Schrumpfen ueber der
+aktuellen Kapazitaet liegt. Ueberschuss geht beim Fressen nicht verloren; solange der Speicher voll ist,
+kommt keine weitere Fressenergie hinzu. Der Energie-Sinn ist auf 1 begrenzt. Geburten behalten auch eine
+ueber der Anfangskapazitaet liegende Investition; sonstige Kosten und Geburtsverluste gelten weiterhin.
+Die optionale Epochen-Zuruecksetzung setzt Energie weiterhin ausdruecklich auf den konfigurierten Startwert.
+
 ## Verbindungen und Mutation des Netzes
 
 - Eine **Verbindung** ist ein Gewicht ungleich 0; fehlende Verbindungen sind genau 0 (Biases zaehlen nicht, jedes

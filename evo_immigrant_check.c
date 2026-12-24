@@ -532,7 +532,117 @@ static int check_size_neuron_budget(void){
     return ok;
 }
 
+static int check_hunter_pumping(void){
+    sim_config c;
+    cfg_defaults(&c);
+    const cfg_param* opt = cfg_param_find("evo_hunter_pumping");
+    int ok = opt && opt->apply == CFG_RESTART && !c.evo_hunter_pumping;
+    ok = ok && pump_mass(-1.0) == EVO_SIZE_MIN && pump_mass(1.0) == EVO_SIZE_MAX
+         && fabs(pump_mass(0.0) - 2.6) < 1e-12 && pump_mass(-2.0) == EVO_SIZE_MIN
+         && pump_mass(2.0) == EVO_SIZE_MAX;
+    for(int mate = 0; mate < 2; mate++) for(int invest = 0; invest < 2; invest++){
+        c.evo_mate_output = mate != 0;
+        c.evo_invest_output = invest != 0;
+        c.evo_hunter_pumping = true;
+        int base = 2 + mate + invest;
+        ok = ok && evo_pump_index(&c, EVO_HUNTER) == base && evo_pump_index(&c, EVO_PREY) == -1
+             && species_output_count(&c, EVO_HUNTER) == base + 1
+             && species_output_count(&c, EVO_PREY) == base
+             && evo_mate_index(&c) == (mate ? 2 : -1)
+             && evo_invest_index(&c) == (invest ? 2 + mate : -1);
+    }
+    c.evo_mode = true; c.evo_hunter_pumping = true;
+    c.evo_mate_output = c.evo_invest_output = false;
+    c.evo_start_prey = c.evo_start_hunters = 1;
+    c.evo_min_prey = c.evo_min_hunters = 0;
+    c.evo_max_agents = 16; c.evo_grid = 8;
+    c.evo_action_noise = c.evo_cost_base = c.evo_cost_move = c.evo_cost_turn = 0.0;
+    c.evo_cost_sight = c.evo_cost_neuron = c.evo_cost_synapse = 0.0;
+    c.evo_world_drift = c.evo_world_drift_all = false;
+    cfg_validate(&c);
+    evo_world* w = evo_create(&c, 43);
+    if(!w) return 0;
+    evo_agent* h = NULL;
+    for(int i = 0; i < w->count; i++) if(w->agents[i].species == EVO_HUNTER) h = &w->agents[i];
+    evo_agent* p = test_prey(w, 0);
+    if(!h || !p){ evo_destroy(w); return 0; }
+    ok = ok && h->born.L.output == 3 && p->born.L.output == 2 && h->pump_size == h->g.size;
+    h->pos[0] = h->pos[1] = 100.0;
+    p->pos[0] = p->pos[1] = 500.0;
+    h->g.fertility = p->g.fertility = 1e7;
+    h->energy = 1.0;
+    int pi = evo_pump_index(&w->eff, EVO_HUNTER);
+    for(int m = 0; m < h->brain.L.memory; m++) NN_W_OUT(&h->brain.L, &h->brain, pi, m) = 0.0f;
+    NN_B_OUT(&h->brain.L, &h->brain, pi) = 0.0f;
+    evo_step(w);
+    ok = ok && fabs(evo_mass(h) - 2.6) < 1e-6 && h->energy == 1.0 && h->g.size == 1.0;
+    evo_agent reference = *h;
+    reference.pump_size = 0.0;
+    reference.g.size = evo_mass(h);
+    ok = ok && fabs(evo_radius(w, h) - evo_radius(w, &reference)) < 1e-12
+         && fabs(evo_capacity(w, h) - evo_capacity(w, &reference)) < 1e-12
+         && fabs(evo_top_speed(w, h) - evo_top_speed(w, &reference)) < 1e-12
+         && fabs(evo_agility(w, h) - evo_agility(w, &reference)) < 1e-12;
+    NN_B_OUT(&h->brain.L, &h->brain, pi) = -20.0f;
+    evo_step(w);
+    ok = ok && fabs(evo_mass(h) - EVO_SIZE_MIN) < 1e-6 && h->energy == 1.0
+         && h->energy > evo_capacity(w, h) && fabs(h->log_size - log(evo_mass(h))) < 1e-12;
+    p->pos[0] = h->pos[0]; p->pos[1] = h->pos[1];
+    w->eff.evo_predation_size_ratio = 1.0;
+    build_grid(w);
+    ok = ok && find_prey(w, h) == -1;
+    NN_B_OUT(&h->brain.L, &h->brain, pi) = 20.0f;
+    p->pos[0] = p->pos[1] = 500.0;
+    evo_step(w);
+    ok = ok && fabs(evo_mass(h) - EVO_SIZE_MAX) < 1e-6 && h->energy == 1.0;
+    p->pos[0] = h->pos[0]; p->pos[1] = h->pos[1];
+    build_grid(w);
+    ok = ok && find_prey(w, h) >= 0;
+    h->pump_size = EVO_SIZE_MIN; h->log_size = log(h->pump_size);
+    w->eff.evo_predation_size_ratio = 10.0;
+    hunt(w);
+    ok = ok && !p->alive && h->energy == 1.0;
+    h->g.size = EVO_SIZE_MIN;
+    h->g.sexual = false;
+    h->g.fertility = h->g.threshold = h->g.mutation = 0.0;
+    h->g.invest = 0.9;
+    h->since_birth_given = 1;
+    w->eff.evo_min_birth_energy = 0.0;
+    w->eff.evo_arch_mutation = 0.0;
+    reproduce(w);
+    evo_agent* child = NULL;
+    for(int i = 0; i < w->count; i++)
+        if(w->agents[i].alive && w->agents[i].species == EVO_HUNTER && &w->agents[i] != h) child = &w->agents[i];
+    ok = ok && child && child->born.L.output == 3 && child->pump_size == child->g.size
+         && child->energy > evo_capacity(w, child)
+         && fabs(h->energy + child->energy - (1.0 - 0.9 * w->eff.evo_birth_overhead)) < 1e-10;
+    w->eff.evo_min_hunters = 3;
+    immigrate(w);
+    w->eff.evo_min_hunters = 4;
+    w->step += w->eff.evo_epoch_steps + 1;
+    immigrate(w);
+    ok = ok && w->alive_n[EVO_HUNTER] == 4;
+    for(int i = 0; i < w->count; i++){
+        evo_agent* a = &w->agents[i];
+        if(!a->alive || a->species != EVO_HUNTER) continue;
+        ok = ok && a->born.L.output == 3 && a->pump_size > 0.0;
+        int connected = 0;
+        for(int m = 0; m < a->born.L.memory; m++) if(NN_W_OUT(&a->born.L, &a->born, pi, m) != 0.0) connected = 1;
+        ok = ok && connected;
+    }
+    evo_destroy(w);
+    c.evo_hunter_pumping = false;
+    w = evo_create(&c, 43);
+    if(!w) return 0;
+    h = NULL;
+    for(int i = 0; i < w->count; i++) if(w->agents[i].species == EVO_HUNTER) h = &w->agents[i];
+    ok = ok && h && h->pump_size == 0.0 && h->born.L.output == 2 && evo_mass(h) == h->g.size;
+    evo_destroy(w);
+    return ok;
+}
+
 int main(void){
+    if(!check_hunter_pumping()){ fprintf(stderr, "Hunter-Pumpen fehlgeschlagen\n"); return 1; }
     if(!check_size_neuron_budget()){ fprintf(stderr, "Groessenabhaengige Prey-Neuronengrenze fehlgeschlagen\n"); return 1; }
     if(!check_distribution()){ fprintf(stderr, "Normalverteilung oder Streuung fehlgeschlagen\n"); return 1; }
     if(!check_genes()){ fprintf(stderr, "Gengrenzen oder einzelne Gene fehlgeschlagen\n"); return 1; }

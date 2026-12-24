@@ -41,7 +41,7 @@ typedef struct brain_view{
     int        generation, children, synapses;
     double     hebb_rate;
     bool       grass_precision;
-    int        mate_idx, invest_idx;   // Index der Ausgaenge Paarung / Investition (-1 = nicht vorhanden)
+    int        mate_idx, invest_idx, pump_idx; // Index der optionalen Ausgaenge (-1 = nicht vorhanden)
     double     invest_net;             // aktuelle Investition laut Netz
     // Knoten-Positionen (beim Zeichnen gesetzt, fuer die Maus)
     int        n_nodes;
@@ -108,6 +108,7 @@ static const wchar_t* output_name(const brain_view* v, int o){
     if(o == 1) return L"Wunsch y";
     if(o == v->mate_idx) return L"Paarung";
     if(o == v->invest_idx) return L"Investition";
+    if(o == v->pump_idx) return L"Koerpergroesse";
     return L"?";
 }
 
@@ -141,6 +142,7 @@ static void node_name(const brain_view* v, int node, wchar_t* buf, size_t size){
     if(node == v->mate_idx) swprintf(buf, size, L"Ausgang Paarung (Flanke <= 0.1 auf >= 0.9)");
     else if(node == v->invest_idx) swprintf(buf, size, L"Ausgang Investition (-1..+1 = %.0f..%.0f %% der Energie, gerade %.0f %%)",
         100 * EVO_INVEST_MIN, 100 * EVO_INVEST_MAX, 100 * v->invest_net);
+    else if(node == v->pump_idx) swprintf(buf, size, L"Ausgang Koerpergroesse (-1..+1 = Masse 0.2..5.0)");
     else swprintf(buf, size, L"Ausgang %ls", output_name(v, node));
 }
 
@@ -634,6 +636,7 @@ static void snapshot(brain_view* v, const evo_world* w, int i){
     v->grass_precision = a->g.grass_precision;
     v->mate_idx = evo_mate_index(&w->cfg);
     v->invest_idx = evo_invest_index(&w->cfg);
+    v->pump_idx = evo_pump_index(&w->cfg, a->species);
     v->invest_net = a->invest_net;
 }
 

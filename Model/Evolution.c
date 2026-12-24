@@ -329,25 +329,25 @@ static const evo_world* agent_world(const evo_world* w, const evo_agent* a){
     return w->quarter_worlds[q];
 }
 
-double evo_mass(const evo_agent* a){ return a->g.size; }
-double evo_radius(const evo_world* w, const evo_agent* a){ return agent_world(w, a)->eff.body_radius * sqrt(a->g.size); }
+double evo_mass(const evo_agent* a){ return a->pump_size > 0.0 ? a->pump_size : a->g.size; }
+double evo_radius(const evo_world* w, const evo_agent* a){ return agent_world(w, a)->eff.body_radius * sqrt(evo_mass(a)); }
 static double base_speed(const evo_world* w, int species){ return species == EVO_HUNTER ? w->eff.max_speed_hunter : w->eff.max_speed_prey; }
 // Groesse: schneller (m^0.25), aber traeger (m^-0.25). Muskel: 0 = wendig, 1 = schnell.
 double evo_top_speed(const evo_world* w, const evo_agent* a){
     w = agent_world(w, a);
-    return base_speed(w, a->species) * (0.5 + (w->eff.evo_speed_range - 0.5) * a->g.muscle) * pow(a->g.size, 0.25);
+    return base_speed(w, a->species) * (0.5 + (w->eff.evo_speed_range - 0.5) * a->g.muscle) * pow(evo_mass(a), 0.25);
 }
 double evo_agility(const evo_world* w, const evo_agent* a){
     w = agent_world(w, a);
     double base = a->species == EVO_HUNTER ? w->eff.hunter_agility : w->eff.prey_agility;
-    return clampd(base * (1.5 - a->g.muscle) * pow(a->g.size, -0.25), 0.001, 1.0);
+    return clampd(base * (1.5 - a->g.muscle) * pow(evo_mass(a), -0.25), 0.001, 1.0);
 }
 double evo_sight(const evo_world* w, const evo_agent* a){
     w = agent_world(w, a);
     double base = w->eff.sight_radius * (a->species == EVO_HUNTER ? w->eff.hunter_sight_factor : 1.0);
     return base * a->g.sight;
 }
-double evo_capacity(const evo_world* w, const evo_agent* a){ return agent_world(w, a)->eff.evo_capacity * a->g.size; }
+double evo_capacity(const evo_world* w, const evo_agent* a){ return agent_world(w, a)->eff.evo_capacity * evo_mass(a); }
 static double evo_available_speed(const evo_world* w, const evo_agent* a){
     return evo_top_speed(w, a) * energy_fraction(a->energy, evo_capacity(w, a));
 }
@@ -397,6 +397,11 @@ static bool mates_accept(const evo_genome* a, const evo_genome* b){
 void evo_genome_values(const evo_genome* g, double* v){ genome_values(g, v); }
 
 int evo_output_count(const sim_config* c){ return 2 + (c->evo_mate_output ? 1 : 0) + (c->evo_invest_output ? 1 : 0); }
+int evo_pump_index(const sim_config* c, int species){ return c->evo_hunter_pumping && species == EVO_HUNTER ? evo_output_count(c) : -1; }
+static int species_output_count(const sim_config* c, int species){ return evo_output_count(c) + (evo_pump_index(c, species) >= 0); }
+static double pump_mass(double output){
+    return EVO_SIZE_MIN + (EVO_SIZE_MAX - EVO_SIZE_MIN) * (clampd(output, -1.0, 1.0) + 1.0) * 0.5;
+}
 
 // Sensoren, Encoder-Neuronen aller Schichten, GRU-Zustaende und Ausgaenge; Gates sind keine eigenen Neuronen.
 static int prey_neuron_limit(const sim_config* c, double size){
@@ -920,6 +925,8 @@ static evo_agent* spawn_net(evo_world* w, int species, const evo_genome* g, neur
     a->species = species;
     w->alive_n[species]++;
     a->g = *g;
+    a->pump_size = species == EVO_HUNTER && w->eff.evo_hunter_pumping ? g->size : 0.0;
+    a->pump_next = a->pump_size;
     a->log_size = log(g->size);
     double r = w->eff.body_radius * sqrt(g->size);
     if(w->eff.evo_wrap){
@@ -952,8 +959,8 @@ static evo_agent* spawn_net(evo_world* w, int species, const evo_genome* g, neur
         nn_layout L = nn_make_layout(EVO_INPUT, w->eff.nn_hidden, w->eff.nn_layers, w->eff.nn_memory);
         L.input = g->inputs;
         nn_update_layout(&L);
-        if(evo_output_count(&w->eff) != L.output){
-            L.output = evo_output_count(&w->eff);   // Wunsch x, Wunsch y, [Paarungsbereitschaft], [Investition]
+        if(species_output_count(&w->eff, species) != L.output){
+            L.output = species_output_count(&w->eff, species);
             nn_update_layout(&L);
         }
         limit_prey_shape(&w->eff, species, g->size, &L);
@@ -972,7 +979,7 @@ static evo_agent* spawn_net(evo_world* w, int species, const evo_genome* g, neur
     ensure_output_connections(w, &a->born);
     if(!take) spawn_finish(a);
     double cap = evo_capacity(w, a);
-    a->energy = energy < cap ? energy : cap;
+    a->energy = a->pump_size > 0.0 || energy < cap ? energy : cap;
     a->wish[0] = a->wish[1] = 0.0;
     a->graze_cell = -1;
     a->graze_steps = 0;
@@ -1413,7 +1420,7 @@ static void build_grid(evo_world* w){
     double max_r = 0.0;
     for(int i = 0; i < w->count; i++){
         if(!w->agents[i].alive) continue;
-        if(w->agents[i].g.size > max_r) max_r = w->agents[i].g.size;
+        if(evo_mass(&w->agents[i]) > max_r) max_r = evo_mass(&w->agents[i]);
         int c = scell_of(w, w->agents[i].pos[0], w->agents[i].pos[1]);
         w->agent_cell[i] = c;
         w->cell_start[w->agents[i].species * cells + c + 1]++;
@@ -1653,7 +1660,7 @@ static int sense(const evo_world* w, int i, float* in, int active_inputs, int* r
     double top = evo_top_speed(w, a);
     t[4] = a->vel[0] / top;
     t[5] = a->vel[1] / top;
-    t[6] = a->energy / evo_capacity(w, a);
+    t[6] = a->pump_size > 0.0 ? energy_fraction(a->energy, evo_capacity(w, a)) : a->energy / evo_capacity(w, a);
     int G = w->grid;
     int gx = (int)(a->pos[0] / L * G), gy = (int)(a->pos[1] / L * G);
     gx = gx < 0 ? 0 : (gx >= G ? G - 1 : gx);
@@ -2048,7 +2055,7 @@ static int find_prey(const evo_world* w, const evo_agent* h){
                 int o = w->cell_items[q];
                 const evo_agent* p = &w->agents[o];
                 if(!p->alive || p->species != EVO_PREY) continue;
-                if(c->evo_predation_size_ratio > 0.0 && p->g.size > c->evo_predation_size_ratio * h->g.size) continue;
+                if(c->evo_predation_size_ratio > 0.0 && evo_mass(p) > c->evo_predation_size_ratio * evo_mass(h)) continue;
                 double dx = wrap_delta(w, p->pos[0] - h->pos[0]), dy = wrap_delta(w, p->pos[1] - h->pos[1]);
                 double d = sqrt(dx * dx + dy * dy);
                 if(d <= mate_distance(w, h, p) && d < best_d){ best = o; best_d = d; }
@@ -2079,9 +2086,10 @@ static void hunt(evo_world* w){
         int b = w->agents[best[i]].alive ? best[i] : find_prey(w, h);
         if(b < 0) continue;
         evo_agent* p = &w->agents[b];
-        double gain = c->evo_catch_efficiency * (p->energy + c->evo_body_value * p->g.size);
+        double gain = c->evo_catch_efficiency * (p->energy + c->evo_body_value * evo_mass(p));
         double cap = evo_capacity(w, h);
-        h->energy = h->energy + gain > cap ? cap : h->energy + gain;
+        if(h->pump_size <= 0.0 || h->energy < cap)
+            h->energy = h->energy + gain > cap ? cap : h->energy + gain;
         kill(w, p, 0);
     }
     free(best);
@@ -2140,7 +2148,7 @@ static void immigrate(evo_world* w){
                 shape.hidden = w->eff.nn_hidden;
                 shape.layers = w->eff.nn_layers;
                 shape.memory = w->eff.nn_memory;
-                shape.output = evo_output_count(&w->eff);
+                shape.output = species_output_count(&w->eff, s);
             }
             double source_sigma = g.mutation;
             double dim_sigma[3];
@@ -2303,6 +2311,7 @@ void evo_step(evo_world* w){
         // Investition und wird wie die Bewegung auf -1..1 begrenzt, bevor Hebb-Lernen ihn sieht
         if(L->output > 2) out[2] = tanhf(out[2]);
         int mi = evo_mate_index(c), ii = evo_invest_index(c);
+        int pi = evo_pump_index(c, a->species);
         memcpy(a->h_next, hn, sizeof(float) * (size_t)L->memory);
         a->wish[0] = out[0] + c->evo_action_noise * grand(&a->rng);
         a->wish[1] = out[1] + c->evo_action_noise * grand(&a->rng);
@@ -2315,15 +2324,22 @@ void evo_step(evo_world* w){
             double v = clampd(out[ii] + c->evo_action_noise * grand(&a->rng), -1.0, 1.0);
             a->invest_net = EVO_INVEST_MIN + (EVO_INVEST_MAX - EVO_INVEST_MIN) * 0.5 * (v + 1.0);
         }
+        if(pi >= 0 && pi < L->output) a->pump_next = pump_mass(out[pi]);
         if(a->g.hebb_rate > 0.0) hebb_update(&a->brain, &a->g, gm_hebb_clip(w, &a->g), in, a->h, act);
         float* t = a->h; a->h = a->h_next; a->h_next = t;
     }
 
+    // Nach allen Sinnen aktualisieren, damit parallele Nachbarn dieselbe vorherige Groesse sehen.
+    if(c->evo_hunter_pumping) w->max_radius = c->body_radius * sqrt(EVO_SIZE_MAX);
     // Bewegung + Kosten
     #pragma omp parallel for schedule(static)
     for(int i = 0; i < w->count; i++){
         evo_agent* a = &w->agents[i];
         if(!a->alive) continue;
+        if(a->pump_size > 0.0){
+            a->pump_size = a->pump_next;
+            a->log_size = log(a->pump_size);
+        }
         double full_speed = evo_top_speed(w, a);
         double top = full_speed * energy_fraction(a->energy, evo_capacity(w, a));
         double wx = a->wish[0], wy = a->wish[1];
@@ -2376,7 +2392,7 @@ void evo_step(evo_world* w){
             }
             a->pos[axis] = p;
         }
-        double m = a->g.size;
+        double m = evo_mass(a);
         double vref = base_speed(w, a->species);
         double v2 = (a->vel[0] * a->vel[0] + a->vel[1] * a->vel[1]) / (vref * vref);
         double cost = c->evo_cost_base * pow(m, 0.75)

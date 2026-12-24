@@ -70,10 +70,11 @@ _Static_assert(sizeof(((evo_genome*)0)->rate) / sizeof(double) == EVO_RATE_COUNT
 extern const char* evo_gene_names[EVO_GENES];
 void evo_genome_values(const evo_genome* g, double* v);      // die EVO_GENES Gen-Werte in der Reihenfolge von evo_gene_names
 bool evo_mates_accept(const evo_genome* a, const evo_genome* b);   // wuerden sich beide als Partner akzeptieren?
-// Netz-Ausgaenge: 0/1 = Wunsch x/y, dann (falls an) Paarungsbereitschaft, dann (falls an) Investition. -1 = nicht vorhanden.
+// Netz-Ausgaenge: Wunsch x/y, optional Paarung und Investition, zuletzt optional Hunter-Groesse.
 int  evo_output_count(const sim_config* c);
 int  evo_mate_index(const sim_config* c);
 int  evo_invest_index(const sim_config* c);
+int  evo_pump_index(const sim_config* c, int species);
 #define EVO_INVEST_MIN 0.02
 #define EVO_INVEST_MAX 0.95
 
@@ -101,7 +102,8 @@ typedef struct evo_agent{
     double     mate_previous;    // Vorwert fuer die geforderte Flanke von <= 0.1 auf >= 0.9
     bool       mate_pending;     // Flanke bleibt bis zu einer erfolgreichen Geburt vorgemerkt
     double     invest_net;       // vom Netz gewuenschte Investition 0.02..0.95 (nur mit evo_invest_output)
-    double     log_size;         // log(g.size), einmal bei der Geburt gerechnet (fuer die Groessen-Inputs)
+    double     pump_size, pump_next; // aktuelle und naechste Hunter-Masse, 0 wenn Pumpen aus
+    double     log_size;         // log der aktuellen Masse fuer Groessen-Inputs
     uint64_t   rng;
     int        generation;
     int        children;
