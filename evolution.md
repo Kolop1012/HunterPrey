@@ -197,6 +197,19 @@ geformt). Fuer Artbildung muss Sexualitaet sich lohnen oder fest sein.
 
 ## Moegliche Sinne (267 Inputs)
 
+**Neuronengrenze nach Prey-Groesse:** `evo_prey_size_neurons` (Standard aus) begrenzt ausschliesslich Prey-Netze.
+`evo_prey_neurons_min` gilt bei Gen-Groesse 0.2, `evo_prey_neurons_max` bei 5.0; dazwischen wird linear interpoliert
+und abgerundet, ausserhalb geklemmt. Die Werte duerfen auch abfallen. Gezaehlt werden Eingaben + Encoder-Breite x
+Anzahl Schichten + GRU-Zustaende + Ausgaenge; die drei GRU-Gates und Verbindungen sind keine zusaetzlichen Neuronen.
+Mindestens 11 erlauben fuenf Pflicht-Sinne, je ein Encoder- und GRU-Neuron sowie bis zu vier Ausgaenge.
+
+Bei Start, Geburten und frischer oder kopierter Zuwanderung wird das Netz auf das individuelle Budget beschraenkt,
+auch nach Formmutationen und bei einer Groessenmutation des Kinds. Wenn noetig wird zuerst die Zahl der Eingaben auf
+das Budget minus Ausgaenge und zwei Pflichtneuronen gekuerzt; danach werden GRU-Breite, Encoder-Breite und Schichtzahl
+so gekuerzt, dass die Grenze eingehalten wird. Das Eingabegen wird entsprechend angepasst. Die Ausgaenge bleiben
+verbunden. Hunter und Laeufe mit ausgeschaltetem Schalter bleiben unveraendert. Alle drei Einstellungen erfordern
+einen Neustart; sie beeinflussen Netzallokationen und werden daher nicht durch Welt-Drift verstellt.
+
 267 ist die maximale Eingabebreite, nicht die Startgroesse jedes Netzes: neue Standard-Genome haben zunaechst nur
 die fuenf Pflichtsinne. Die weiteren Sinne werden erst aktiv, wenn Vererbung und Mutation die Eingabebreite vergroessern.
 

@@ -328,6 +328,8 @@ typedef struct sim_config{
     double evo_hunger_aging;       // Altern je Step = 1 + Wert x (1 - Energie/Speicher): Hunger laesst schneller altern
     int    evo_arch_step;          // Neuronen je Formmutation
     double evo_arch_noise;         // Rauschen auf die Eingangsgewichte neuer Neuronen (x Schrittweite Gewichts-Mutation)
+    bool   evo_prey_size_neurons;  // Groesse begrenzt die Gesamtzahl der Neuronen eines Preys
+    int    evo_prey_neurons_min, evo_prey_neurons_max; // Budget bei Groesse 0.2 bzw. 5.0
     double evo_cost_base, evo_cost_move, evo_cost_turn, evo_cost_sight, evo_cost_neuron;
     double evo_capacity;           // Energiespeicher bei Groesse 1
     double evo_start_energy;       // Anteil der Kapazitaet fuer die Startagenten

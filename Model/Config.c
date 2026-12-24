@@ -212,6 +212,9 @@ static const cfg_param cfg_params[] = {
     CFG_DE(evo_hunger_aging,       "Evo: Hunger laesst altern",       CFG_LIVE,    0.0, CFG_NO_MAX, 0.0),
     CFG_IE(evo_arch_step,          "Evo: Neuronen je Formmutation",   CFG_LIVE,    1.0, CFG_NO_MAX, 1),
     CFG_DE(evo_arch_noise,         "Evo: Rauschen auf neue Neuronen", CFG_LIVE,    0.0, CFG_NO_MAX, 0.3),
+    CFG_BE(evo_prey_size_neurons,  "Evo: Prey-Groesse begrenzt Neuronen", CFG_RESTART, 0.0),
+    CFG_IE(evo_prey_neurons_min,   "Evo: Max. Neuronen bei Groesse 0.2", CFG_RESTART, 11.0, INT_MAX, 32),
+    CFG_IE(evo_prey_neurons_max,   "Evo: Max. Neuronen bei Groesse 5.0", CFG_RESTART, 11.0, INT_MAX, 256),
     CFG_DE(evo_cost_base,          "Evo: Kosten Grundumsatz",         CFG_LIVE,    0.0, CFG_NO_MAX, 0.0002),
     CFG_DE(evo_cost_move,          "Evo: Kosten Bewegung (Vollgas)",  CFG_LIVE,    0.0, CFG_NO_MAX, 0.001),
     CFG_DE(evo_cost_turn,          "Evo: Kosten Lenken/Beschleunigen",CFG_LIVE,    0.0, CFG_NO_MAX, 0.0005),
@@ -728,6 +731,9 @@ static const cfg_help_entry cfg_help[] = {
     {"evo_lineage_every", L"Nur mit \"Abstammung protokollieren\": nur jede so vielte Epoche wird festgehalten (1 = jede). Bei sehr langen Laeufen verdoppelt sich der Abstand automatisch, wenn der Speicher voll ist (2048 Eintraege je Art)."},
     {"evo_rate_mutation", L"Nur mit \"Eigene Mutationsrate je Gen\": Standardabweichung des normalverteilten Schritts (additiv, auf Rate 1 = unveraendert bezogen), mit dem jede Gen-Rate bei jeder Geburt bzw. Zuwanderung mutiert. Die Raten selbst haben keine eigene Rate (kein rekursives Wachstum). 0 = Raten bleiben wie vererbt."},
     {"evo_arch_noise", L"Neue Neuronen sind zuerst Kopien bestehender (Verhalten bleibt). Damit sie etwas Eigenes lernen koennen, bekommen ihre Eingangsgewichte Rauschen: diesen Wert x Schrittweite der Gewichts-Mutation. 0 = exakte Kopien (bleiben oft fuer immer Zwillinge)."},
+    {"evo_prey_size_neurons", L"An: die Groesse jedes Preys begrenzt seine gesamte Neuronenzahl. Gezaehlt werden Eingaben + Encoder-Breite x Schichten + GRU-Zustaende + Ausgaenge (nicht Gewichte oder einzelne GRU-Gates). Das Budget wird zwischen den beiden Grenzwerten linear interpoliert und abgerundet. Bei Geburt und Zuwanderung werden Eingaben und Netzform bei Bedarf gekuerzt. Hunter sind nicht betroffen. Neustart erforderlich."},
+    {"evo_prey_neurons_min", L"Neuronengrenze fuer Preys der minimalen Groesse 0.2; mindestens 11 fuer fuenf Pflicht-Eingaben, Encoder, GRU und bis zu vier Ausgaenge. Zwischen Groesse 0.2 und 5.0 wird linear interpoliert; Werte duerfen auch abfallen. Neustart erforderlich."},
+    {"evo_prey_neurons_max", L"Neuronengrenze fuer Preys der maximalen Groesse 5.0; mindestens 11 fuer fuenf Pflicht-Eingaben, Encoder, GRU und bis zu vier Ausgaenge. Zwischen Groesse 0.2 und 5.0 wird linear interpoliert; Werte duerfen auch abfallen. Neustart erforderlich."},
     {"evo_quadrants", L"An: die Welt ist in vier Quadranten geteilt, jeder mit eigener Gras-Physik (eigene Felder Q1 bis Q4: Energie, Wachstum, Aussaat, Fleckenzahl, Sprenkel, Fruchtbarkeits-Schwelle, Kontrast, Wanderung). Die allgemeinen Gras-Werte gelten dann nicht. Q1 = oben links, Q2 = oben rechts, Q3 = unten links, Q4 = unten rechts. Unterschiedliche Lebensraeume koennen zu verschiedenen Anpassungen fuehren."},
     {"evo_q1_grass_max", L"Quadrant 1 (oben links): Energie einer voll bewachsenen, voll fruchtbaren Zelle in diesem Quadranten."},
     {"evo_q1_grass_growth", L"Quadrant 1 (oben links): Wie schnell Gras in diesem Quadranten nachwaechst (logistisch)."},
@@ -855,7 +861,7 @@ static const cfg_group cfg_groups_evo[] = {
     {L"Fortpflanzung", "evo_mate_output evo_invest_output evo_birth_overhead evo_min_birth_energy"},
     {L"Gene (Startwerte)", "evo_mutation_start evo_sexual_start evo_threshold_start evo_invest_start evo_look_spread evo_tolerance_start evo_fertility_prey evo_fertility_hunter evo_wiring_start evo_hebb_start"},
     {L"Gehirn (Startform)", "nn_hidden nn_layers nn_memory evo_connect_start evo_init_scale evo_action_noise"},
-    {L"Mutation & Lernen im Leben", "evo_genetic_mutation evo_gene_rates evo_rate_mutation evo_weight_mutations evo_weight_sigma evo_struct_mutations evo_arch_mutation evo_arch_step evo_arch_noise evo_hebb_mut evo_hebb_clip"},
+    {L"Mutation & Lernen im Leben", "evo_prey_size_neurons evo_prey_neurons_min evo_prey_neurons_max evo_genetic_mutation evo_gene_rates evo_rate_mutation evo_weight_mutations evo_weight_sigma evo_struct_mutations evo_arch_mutation evo_arch_step evo_arch_noise evo_hebb_mut evo_hebb_clip"},
     {L"Leichter Start", "evo_baseline_steps evo_easy_target evo_easy_cost_factor evo_easy_grass_factor evo_easy_max_steps evo_easy_ramp_steps evo_survival_window"},
 };
 

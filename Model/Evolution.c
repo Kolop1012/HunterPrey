@@ -397,6 +397,30 @@ static bool mates_accept(const evo_genome* a, const evo_genome* b){
 void evo_genome_values(const evo_genome* g, double* v){ genome_values(g, v); }
 
 int evo_output_count(const sim_config* c){ return 2 + (c->evo_mate_output ? 1 : 0) + (c->evo_invest_output ? 1 : 0); }
+
+// Sensoren, Encoder-Neuronen aller Schichten, GRU-Zustaende und Ausgaenge; Gates sind keine eigenen Neuronen.
+static int prey_neuron_limit(const sim_config* c, double size){
+    double t = clampd((size - EVO_SIZE_MIN) / (EVO_SIZE_MAX - EVO_SIZE_MIN), 0.0, 1.0);
+    return (int)floor(c->evo_prey_neurons_min + t * (c->evo_prey_neurons_max - c->evo_prey_neurons_min) + 1e-9);
+}
+
+static void limit_prey_shape(const sim_config* c, int species, double size, nn_layout* shape){
+    if(species != EVO_PREY || !c->evo_prey_size_neurons) return;
+    int budget = prey_neuron_limit(c, size), room = budget - shape->output;
+    if(shape->input > room - 2) shape->input = room - 2;
+    room -= shape->input;
+    if(shape->memory > room - 1) shape->memory = room - 1;
+    if(shape->hidden > room - shape->memory) shape->hidden = room - shape->memory;
+    int layers = (room - shape->memory) / shape->hidden;
+    if(shape->layers > layers) shape->layers = layers;
+}
+
+static void limit_prey_inputs(const sim_config* c, int species, evo_genome* g){
+    if(species == EVO_PREY && c->evo_prey_size_neurons){
+        int max_inputs = prey_neuron_limit(c, g->size) - evo_output_count(c) - 2;
+        if(g->inputs > max_inputs) g->inputs = max_inputs;
+    }
+}
 int evo_mate_index(const sim_config* c){ return c->evo_mate_output ? 2 : -1; }
 int evo_invest_index(const sim_config* c){ return c->evo_invest_output ? 2 + (c->evo_mate_output ? 1 : 0) : -1; }
 
@@ -456,7 +480,7 @@ static void resize_brain_inputs(neural_net* net, int inputs, double noise, uint6
 static void clamp_meta_genes(evo_genome* g);
 
 static void clamp_genome(evo_genome* g){
-    g->size = clampd(g->size, 0.2, 5.0);
+    g->size = clampd(g->size, EVO_SIZE_MIN, EVO_SIZE_MAX);
     g->muscle = clampd(g->muscle, 0.0, 1.0);
     g->sight = clampd(g->sight, 0.1, 4.0);
     g->threshold = clampd(g->threshold, 0.05, 1.0);
@@ -743,7 +767,13 @@ static void noise_arch_growth(evo_world* w, neural_net* net, const evo_genome* g
 }
 
 // Formmutation (+-Neuronen oder Schicht). nn_reshape zieht Zufall aus rand(), daher nur seriell.
-static void mutate_arch_evo(evo_world* w, neural_net* net, const evo_genome* g){
+static void mutate_arch_evo(evo_world* w, neural_net* net, const evo_genome* g, int species){
+    if(species == EVO_PREY && w->eff.evo_prey_size_neurons){
+        nn_layout fit = net->L;
+        limit_prey_shape(&w->eff, species, g->size, &fit);
+        if(fit.hidden != net->L.hidden || fit.layers != net->L.layers || fit.memory != net->L.memory)
+            nn_reshape(net, NULL, fit.hidden, fit.layers, fit.memory);
+    }
     if(w->eff.evo_gene_rates){
         // Eigene Rate je Dimension: Breite, Schichten, GRU wuerfeln unabhaengig (Wahrscheinlichkeit = Formmutation/3 x Rate)
         double base = gm_arch_prob(w, g) / 3.0;
@@ -761,6 +791,10 @@ static void mutate_arch_evo(evo_world* w, neural_net* net, const evo_genome* g){
             M += urand(&w->rng) < 0.5 ? step : -step;
             if(M < 1) M = 1;
         }
+        nn_layout fit = net->L;
+        fit.hidden = H; fit.layers = LY; fit.memory = M;
+        limit_prey_shape(&w->eff, species, g->size, &fit);
+        H = fit.hidden; LY = fit.layers; M = fit.memory;
         if(H != H0 || M != M0 || LY != LY0) nn_reshape(net, NULL, H, LY, M);
         noise_arch_growth(w, net, g, H0, M0);
         return;
@@ -775,6 +809,10 @@ static void mutate_arch_evo(evo_world* w, neural_net* net, const evo_genome* g){
         if(kind == 0) H = H + dir * step < 2 ? 2 : H + dir * step;
         else if(kind == 1) M = M + dir * step < 1 ? 1 : M + dir * step;
         else LY = LY + dir < 1 ? 1 : LY + dir;
+        nn_layout fit = net->L;
+        fit.hidden = H; fit.layers = LY; fit.memory = M;
+        limit_prey_shape(&w->eff, species, g->size, &fit);
+        H = fit.hidden; LY = fit.layers; M = fit.memory;
         int H0 = net->L.hidden, M0 = net->L.memory;
         if(H != net->L.hidden || M != net->L.memory || LY != net->L.layers) nn_reshape(net, NULL, H, LY, M);
         noise_arch_growth(w, net, g, H0, M0);
@@ -918,6 +956,8 @@ static evo_agent* spawn_net(evo_world* w, int species, const evo_genome* g, neur
             L.output = evo_output_count(&w->eff);   // Wunsch x, Wunsch y, [Paarungsbereitschaft], [Investition]
             nn_update_layout(&L);
         }
+        limit_prey_shape(&w->eff, species, g->size, &L);
+        nn_update_layout(&L);
         nn_alloc(&a->born, &L);
         randomize_brain(&a->born, w->eff.evo_init_scale);
         if(L.output > 2){
@@ -1772,6 +1812,7 @@ static void plan_birth(const evo_world* w, birth_job* j){
     }
     double rate_mut = w->eff.evo_gene_rates ? w->eff.evo_rate_mutation : -1.0;
     mutate_genome_r(&g, sigma, rng, w->eff.evo_genetic_mutation, rate_mut);
+    limit_prey_inputs(&w->eff, j->species, &g);
     {
         // Hebb-Staerke mit der Rate des Gens (Index 9) der Eltern: g.rate wurde oben schon mutiert, daher die des Elternteils
         double hs = rate_mut >= 0.0 ? sigma * a->g.rate[9] : sigma;
@@ -1893,7 +1934,7 @@ static void reproduce(evo_world* w){
             b->children++;
         }
         w->last_birth[j->species] = w->step;
-        mutate_arch_evo(w, &j->brain, &j->g);
+        mutate_arch_evo(w, &j->brain, &j->g, j->species);
         evo_agent* child = spawn_net(w, j->species, &j->g, &j->brain, true, j->x, j->y, j->energy, j->gen);
         j->first = child != NULL ? (int)(child - w->agents) : -1;   // ab hier: Platz des Kinds
         if(child != NULL){
@@ -2107,6 +2148,8 @@ static void immigrate(evo_world* w){
             mutate_immigrant_r(&g, source_sigma, gm_hebb_mut(w, &g), &w->rng, w->eff.evo_genetic_mutation, rate_mut);
             for(int k = 0; k < 3; k++) dim_sigma[k] = rate_mut >= 0.0 ? source_sigma * g.rate[EVO_RATE_HIDDEN + k] : source_sigma;
             immigrant_shape_r(&shape, &g.inputs, source_sigma, dim_sigma, &w->rng);
+            limit_prey_shape(&w->eff, s, g.size, &shape);
+            g.inputs = shape.input;
             if(pick >= 0){
                 copy_brain(&brain, &w->agents[pick].born);
                 mutate_brain_evo(w, &brain, &g, g.mutation, &shape);

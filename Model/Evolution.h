@@ -19,6 +19,8 @@
 // Feste Kerneingaben plus Eingaben je Nachbar-Slot: Naehe-Vektor x/y, Geschwindigkeit x/y, relative Masse,
 // Aussehen (3 Werte).
 #define EVO_CORE_INPUT 5
+#define EVO_SIZE_MIN 0.2
+#define EVO_SIZE_MAX 5.0
 #define EVO_SLOT_VALUES 8
 // Anhang: 4 Wand-Abstaende, eigene Geschwindigkeit x/y, eigene Energie, Gras hier,
 // mittlere Grasdichte im Sichtfenster, Richtung zu mehr Gras x/y (rechte minus linke bzw. untere minus obere Haelfte)

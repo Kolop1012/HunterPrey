@@ -385,7 +385,155 @@ static int check_quarters(void){
     return ok;
 }
 
+static int neurons(const evo_agent* a){
+    const nn_layout* L = &a->born.L;
+    return L->input + L->hidden * L->layers + L->memory + L->output;
+}
+
+static int valid_limited_prey(const evo_world* w, const evo_agent* a){
+    const nn_layout* L = &a->born.L;
+    int ok = a->g.inputs == L->input && L->input >= EVO_CORE_INPUT
+          && L->hidden >= 1 && L->layers >= 1 && L->memory >= 1
+          && neurons(a) <= prey_neuron_limit(&w->eff, a->g.size);
+    for(int o = 0; o < L->output; o++){
+        int connected = 0;
+        for(int m = 0; m < L->memory; m++) if(NN_W_OUT(L, &a->born, o, m) != 0.0) connected = 1;
+        ok = ok && connected;
+    }
+    return ok;
+}
+
+static int check_size_neuron_budget(void){
+    sim_config c;
+    cfg_defaults(&c);
+    int ok = !c.evo_prey_size_neurons;
+    const cfg_param* opt = cfg_param_find("evo_prey_size_neurons");
+    const cfg_param* low = cfg_param_find("evo_prey_neurons_min");
+    const cfg_param* high = cfg_param_find("evo_prey_neurons_max");
+    ok = ok && opt && low && high && opt->apply == CFG_RESTART && low->apply == CFG_RESTART && high->apply == CFG_RESTART;
+    c.evo_prey_neurons_min = 1;
+    cfg_validate(&c);
+    ok = ok && c.evo_prey_neurons_min == 11;
+    c.evo_prey_size_neurons = true;
+    c.evo_prey_neurons_min = 20;
+    c.evo_prey_neurons_max = 100;
+    ok = ok && prey_neuron_limit(&c, 0.1) == 20 && prey_neuron_limit(&c, 0.2) == 20
+          && prey_neuron_limit(&c, 2.6) == 60 && prey_neuron_limit(&c, 5.0) == 100
+          && prey_neuron_limit(&c, 6.0) == 100 && prey_neuron_limit(&c, 1.4) == 40
+          && prey_neuron_limit(&c, 1.399) == 39;
+    c.evo_prey_neurons_min = 100; c.evo_prey_neurons_max = 20;
+    ok = ok && prey_neuron_limit(&c, 2.6) == 60 && prey_neuron_limit(&c, 5.0) == 20;
+    nn_layout shape = nn_make_layout(40, 8, 3, 8), old = shape;
+    shape.output = old.output = 4;
+    c.evo_prey_neurons_min = c.evo_prey_neurons_max = 11;
+    limit_prey_shape(&c, EVO_PREY, 1.0, &shape);
+    ok = ok && shape.input == 5 && shape.hidden == 1 && shape.layers == 1 && shape.memory == 1;
+    for(int inputs = EVO_CORE_INPUT; inputs <= EVO_INPUT; inputs += 7){
+        for(int budget = 11; budget < 50; budget++){
+            c.evo_prey_neurons_min = c.evo_prey_neurons_max = budget;
+            shape = nn_make_layout(inputs, 9, 7, 13);
+            shape.output = 4;
+            limit_prey_shape(&c, EVO_PREY, 1.0, &shape);
+            ok = ok && shape.input >= EVO_CORE_INPUT && shape.hidden >= 1 && shape.layers >= 1
+                 && shape.memory >= 1
+                 && shape.input + shape.hidden * shape.layers + shape.memory + shape.output <= budget;
+        }
+    }
+    shape = old;
+    limit_prey_shape(&c, EVO_HUNTER, 1.0, &shape);
+    ok = ok && shape.input == old.input && shape.hidden == old.hidden && shape.layers == old.layers && shape.memory == old.memory;
+    c.evo_prey_size_neurons = false;
+    limit_prey_shape(&c, EVO_PREY, 1.0, &shape);
+    ok = ok && shape.input == old.input && shape.hidden == old.hidden && shape.layers == old.layers && shape.memory == old.memory;
+
+    c.evo_mode = true; c.evo_prey_size_neurons = true;
+    c.evo_prey_neurons_min = c.evo_prey_neurons_max = 11;
+    c.evo_mate_output = c.evo_invest_output = true;
+    c.evo_start_prey = c.evo_start_hunters = 1;
+    c.evo_min_prey = c.evo_min_hunters = 0;
+    c.evo_max_agents = 16; c.evo_grid = 8;
+    c.nn_hidden = c.nn_memory = 8; c.nn_layers = 2;
+    cfg_validate(&c);
+    evo_world* w = evo_create(&c, 19);
+    if(!w) return 0;
+    evo_agent* parent = test_prey(w, 0);
+    evo_agent* hunter = NULL;
+    for(int i = 0; i < w->count; i++) if(w->agents[i].species == EVO_HUNTER) hunter = &w->agents[i];
+    ok = ok && parent && hunter && valid_limited_prey(w, parent) && neurons(hunter) > 11;
+    if(parent){
+        for(int gene_rates = 0; gene_rates < 2; gene_rates++){
+            w->eff.evo_gene_rates = gene_rates != 0;
+            w->eff.evo_arch_mutation = 1.0;
+            w->eff.evo_arch_step = 10;
+            for(int i = 0; i < 50; i++){
+                mutate_arch_evo(w, &parent->born, &parent->g, EVO_PREY);
+                ensure_output_connections(w, &parent->born);
+                ok = ok && valid_limited_prey(w, parent);
+            }
+        }
+        w->eff.evo_gene_rates = false;
+        parent->g.sexual = false;
+        parent->g.fertility = parent->g.threshold = 0.0;
+        parent->g.mutation = 0.0;
+        parent->g.inputs = 40;
+        parent->mate_pending = true;
+        parent->energy = 1.0;
+        w->eff.evo_min_birth_energy = 0.0;
+        w->eff.evo_arch_mutation = 1.0;
+        w->eff.evo_arch_step = 10;
+        reproduce(w);
+        evo_agent* child = test_prey(w, 1);
+        ok = ok && child && valid_limited_prey(w, child);
+        w->eff.evo_min_prey = 3;
+        immigrate(w);
+        evo_agent* copy = test_prey(w, 2);
+        ok = ok && copy && valid_limited_prey(w, copy);
+        w->eff.evo_min_prey = 4;
+        w->step = w->eff.evo_epoch_steps + 1;
+        immigrate(w);
+        evo_agent* fresh = test_prey(w, 3);
+        ok = ok && fresh && valid_limited_prey(w, fresh);
+        if(child){
+            for(int i = 0; i < w->count; i++)
+                if(w->agents[i].alive && w->agents[i].species == EVO_PREY) w->agents[i].mate_pending = false;
+            parent->g.sexual = child->g.sexual = true;
+            parent->g.tolerance = child->g.tolerance = 2.0;
+            parent->g.fertility = child->g.fertility = 0.0;
+            parent->g.threshold = child->g.threshold = 0.0;
+            parent->pos[0] = child->pos[0] = w->eff.border_length * 0.5;
+            parent->pos[1] = child->pos[1] = w->eff.border_length * 0.5;
+            parent->energy = child->energy = 1.0;
+            parent->mate_pending = child->mate_pending = true;
+            build_grid(w);
+            reproduce(w);
+            evo_agent* sexual_child = test_prey(w, 4);
+            ok = ok && sexual_child && valid_limited_prey(w, sexual_child);
+        }
+    }
+    evo_destroy(w);
+    c.evo_isolated_quarters = true;
+    c.evo_start_prey = c.evo_start_hunters = 4;
+    w = evo_create(&c, 19);
+    if(!w) return 0;
+    for(int q = 0; q < 4; q++){
+        evo_world* quarter = w->quarter_worlds[q];
+        evo_agent* prey = test_prey(quarter, 0);
+        ok = ok && prey && valid_limited_prey(quarter, prey);
+    }
+    evo_destroy(w);
+    c.evo_isolated_quarters = false;
+    c.evo_start_prey = c.evo_start_hunters = 1;
+    c.evo_prey_size_neurons = false;
+    w = evo_create(&c, 19);
+    if(!w) return 0;
+    parent = test_prey(w, 0);
+    ok = ok && parent && neurons(parent) > 11;
+    evo_destroy(w);
+    return ok;
+}
+
 int main(void){
+    if(!check_size_neuron_budget()){ fprintf(stderr, "Groessenabhaengige Prey-Neuronengrenze fehlgeschlagen\n"); return 1; }
     if(!check_distribution()){ fprintf(stderr, "Normalverteilung oder Streuung fehlgeschlagen\n"); return 1; }
     if(!check_genes()){ fprintf(stderr, "Gengrenzen oder einzelne Gene fehlgeschlagen\n"); return 1; }
     if(!check_asexual_immigrant(true)){ fprintf(stderr, "Frische asexuelle Zuwanderung fehlgeschlagen\n"); return 1; }
